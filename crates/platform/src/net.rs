@@ -15,6 +15,8 @@ use windows::Devices::Radios::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2};
+use windows::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NdisPhysicalMedium802_3, NdisPhysicalMediumUnspecified};
 use windows::Win32::NetworkManagement::WiFi::*;
 use windows::Win32::System::Registry::{RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET};
 
@@ -28,6 +30,18 @@ pub struct Wifi {
     pub connected: bool,
     /// What Windows calls it; not always the name of the network.
     pub profile: String,
+}
+/// A socket for a cable.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Wired {
+    /// What Windows or the user calls it.
+    pub name: String,
+    /// There is a cable, with something at its other end.
+    pub plugged: bool,
+    /// Bits in a second.
+    pub speed: u64,
+    /// What goes to the internet goes through it.
+    pub used: bool,
 }
 /// What a Bluetooth device was asked to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +72,7 @@ pub struct Net {
     pub vpns: Vec<Vpn>,
     /// The one that is being connected, or let go.
     pub dialing: Option<(String, bool)>,
+    pub wired: Vec<Wired>,
     pub networks: Vec<Wifi>,
     pub scanning: bool,
     /// Windows wants the location permission before it lists networks.
@@ -76,7 +91,11 @@ impl Net {
     /// Leave the switches as they are shown, because this was read before one of them was used.
     pub fn keep_switches(&mut self, shown: &Net) {
         (self.wifi, self.bluetooth) = (shown.wifi, shown.bluetooth);
-        (self.airplane, self.hotspot) = (shown.airplane, shown.hotspot);
+        (self.airplane, self.hotspot, self.flight) = (shown.airplane, shown.hotspot, shown.flight);
+    }
+    /// Whether it is in airplane mode. A radio that is switched on again by itself ends it.
+    pub fn flies(&self) -> bool {
+        self.flight && self.airplane != Some(false)
     }
     pub fn asked(&self, d: &Bluetooth) -> Option<Asked> {
         self.asked.iter().find(|a| a.device == d.container).copied()
@@ -207,12 +226,45 @@ fn watch_airplane(tx: Sender<Cmd>) {
     crate::util::thread("airplane", move || while unsafe { RegNotifyChangeKeyValue(HKEY(k as _), false, REG_NOTIFY_CHANGE_LAST_SET, None, false) }.is_ok() && tx.send(Cmd::Refresh).is_ok() {});
 }
 
+/// The sockets this computer has. Those that programs make up are left out.
+fn wired(used: Option<GUID>) -> Vec<Wired> {
+    const ETHERNET: u32 = 6;
+    const HARDWARE: u8 = 1;
+    let mut out = vec![];
+    unsafe {
+        let mut table = std::ptr::null_mut();
+        if GetIfTable2(&mut table).is_err() || table.is_null() {
+            return out;
+        }
+        for i in std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize) {
+            let real = i.InterfaceAndOperStatusFlags._bitfield & HARDWARE != 0;
+            // Some that hang on USB do not say what they are.
+            let cable = [NdisPhysicalMedium802_3, NdisPhysicalMediumUnspecified].contains(&i.PhysicalMediumType);
+            if i.Type == ETHERNET && real && cable {
+                let plugged = i.OperStatus == IfOperStatusUp;
+                out.push(Wired { name: crate::util::text(&i.Alias), plugged, speed: if plugged { i.ReceiveLinkSpeed } else { 0 }, used: used == Some(i.InterfaceGuid) });
+            }
+        }
+        FreeMibTable(table as _);
+    }
+    // A switch for virtual machines can lie in between. Then it goes through the cable all the same.
+    if used.is_some() && !out.iter().any(|w| w.used) {
+        out.iter_mut().find(|w| w.plugged).into_iter().for_each(|w| w.used = true);
+    }
+    out.sort_by(|a, b| (!a.used, !a.plugged, &a.name).cmp(&(!b.used, !b.plugged, &b.name)));
+    out
+}
+
 fn status(n: &mut Net) {
     (n.online, n.name, n.wireless, n.bars) = (false, String::new(), false, 0);
+    n.wired = wired(None);
     let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return };
     n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
     n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
     n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
+    if !n.wireless {
+        n.wired = wired(p.NetworkAdapter().and_then(|a| a.NetworkAdapterId()).ok());
+    }
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
 }
 

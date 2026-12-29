@@ -15,6 +15,9 @@ use std::rc::Rc;
 /// One screen, as Windows has them arranged.
 #[derive(Clone)]
 pub struct Screen {
+    /// What Windows calls it.
+    pub device: String,
+    pub primary: bool,
     pub id: isize,
     pub name: String,
     pub at: Rect,

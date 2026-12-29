@@ -51,7 +51,7 @@ mod tests {
         assert_eq!(progress(720.0, 360.0, 1080.0), (true, 0.5));
         assert_eq!(progress(0.0, 360.0, 1080.0), (false, 0.5));
         // Written in UTC, a day may go past midnight.
-        assert_eq!(progress(60.0, 700.0, 1420.0).0, false);
+        assert!(!progress(60.0, 700.0, 1420.0).0);
         assert_eq!(progress(10.0, 1100.0, 380.0), (true, 350.0 / 720.0));
     }
 }

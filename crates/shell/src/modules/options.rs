@@ -6,7 +6,7 @@ use crate::lang::t;
 use crate::ui::{Page, Slider, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Language, Settings};
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language, Settings};
 use smoothly_core::theme::PANEL;
 use smoothly_core::{rect, Rect};
 
@@ -108,6 +108,42 @@ fn switch<'a>(page: &mut Page<'a>, at: Rect, name: &'static str, on: bool, c: Ch
     });
 }
 
+fn called(i: Island) -> &'static str {
+    match i {
+        Island::Start => t("Inicio", "Start"),
+        Island::Apps => "Apps",
+        Island::Pill => t("Música y avisos", "Music and notices"),
+        Island::Performance => t("Rendimiento", "Performance"),
+        Island::Ai => t("IA", "AI"),
+        Island::Custom => t("Propia", "Custom"),
+        Island::Controls => t("Controles", "Controls"),
+        Island::Clock => t("Reloj", "Clock"),
+    }
+}
+/// The islands of this screen: lit when they are there.
+fn islands<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32, here: &[Island]) -> f32 {
+    let own = cx.m.settings.custom.is_set().then_some(Island::Custom);
+    let mut all: Vec<Island> = Island::ALL.into_iter().chain(own).collect();
+    all.sort();
+    let mut x = 16.0;
+    for i in all {
+        let (name, on) = (called(i), here.contains(&i));
+        let w = cx.wide(name, 13.0, 500) + 24.0;
+        if x + w > PANEL - 10.0 {
+            (x, y) = (16.0, y + 38.0);
+        }
+        page.part(rect(x, y, w, 32.0), (name, on), move |ui| {
+            let a = ui.area();
+            let r = ui.t.r.card.min(16.0);
+            ui.p.fill(a, r, if on { ui.t.light } else { ui.t.fill });
+            ui.text(name, a, TextStyle::new(13.0, 500, if on { ui.t.on_light } else { ui.t.text }).center());
+            ui.zone(a, r, Act::Choose(Choice::Island(i)), name);
+        });
+        x += w + 6.0;
+    }
+    y + 38.0
+}
+
 pub fn panel(cx: Cx) -> Page {
     let s = &cx.m.settings;
     let mut page = Page::new(PANEL, 0.0);
@@ -155,6 +191,12 @@ pub fn panel(cx: Cx) -> Page {
     y = choice(cx, &mut page, y, t("Reloj", "Clock"), vec![one("12 h", (!s.clock.h24, Choice::H24(false))), one("24 h", (s.clock.h24, Choice::H24(true)))]);
     let lang = |l| (look.language == l, Choice::Language(l));
     y = choice(cx, &mut page, y, t("Idioma", "Language"), vec![one("Español", lang(Language::Es)), one("English", lang(Language::En))]);
+    if let Some(s) = cx.m.controls.screens.iter().find(|s| s.id == cx.screen) {
+        y = page.rule(y - 6.0);
+        let name = if cx.m.controls.screens.len() > 1 { t("Islas de esta pantalla", "Islands on this screen") } else { t("Islas", "Islands") };
+        y = heading(&mut page, y, name);
+        y = islands(cx, &mut page, y - 2.0, &cx.m.settings.islands(&s.device, s.primary));
+    }
     y = page.rule(y - 6.0);
     y = heading(&mut page, y, t("Teclas y arranque", "Keys and startup"));
     let all = [

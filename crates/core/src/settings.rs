@@ -1,5 +1,6 @@
 //! The settings file. What is missing, unknown or out of range falls back to a sensible value, so a
 //! mistake in one line never costs the others.
+use crate::commands::{self, Command};
 use crate::store;
 use serde::{Deserialize, Deserializer, Serialize};
 use smoothly_shapes::color::Color;
@@ -62,10 +63,13 @@ pub enum Island {
     Pill,
     Performance,
     Ai,
+    /// What a file or a program of the user's says.
+    Custom,
     Controls,
     Clock,
 }
 impl Island {
+    /// Those everybody has, in their usual order.
     pub const ALL: [Island; 7] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Controls, Island::Clock];
 }
 
@@ -128,6 +132,26 @@ pub struct Bar {
 impl Default for Bar {
     fn default() -> Self {
         Bar { gap: 8.0, pins: None, hidden: vec![], islands: Island::ALL.to_vec() }
+    }
+}
+
+/// Where the island of one's own gets its words from: a file, or else what a program prints. See `custom`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Source {
+    pub file: String,
+    pub command: String,
+    /// Seconds from one look to the next.
+    pub every: u32,
+}
+impl Default for Source {
+    fn default() -> Self {
+        Source { file: String::new(), command: String::new(), every: 30 }
+    }
+}
+impl Source {
+    pub fn is_set(&self) -> bool {
+        !self.file.trim().is_empty() || !self.command.trim().is_empty()
     }
 }
 
@@ -200,6 +224,11 @@ pub struct Settings {
     pub keys: Keys,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     pub monitors: BTreeMap<String, Monitor>,
+    #[serde(deserialize_with = "lenient")]
+    pub custom: Source,
+    /// Not there: the usual ones.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<Command>>,
 }
 
 impl Settings {
@@ -221,6 +250,7 @@ impl Settings {
         within(&mut self.look.tint, 0.3, 0.95, 0.7);
         within(&mut self.bar.gap, 0.0, 24.0, 8.0);
         within(&mut self.notices.seconds, 2.0, 30.0, 5.0);
+        self.custom.every = self.custom.every.clamp(2, 86400);
         if self.bar.islands.is_empty() {
             self.bar.islands = Island::ALL.to_vec();
         }
@@ -242,8 +272,27 @@ impl Settings {
         match self.monitors.get(screen).and_then(|m| m.islands.clone()) {
             Some(v) => v,
             None if primary => self.bar.islands.clone(),
-            None => self.bar.islands.iter().copied().filter(|i| matches!(i, Island::Apps | Island::Clock)).collect(),
+            None => vec![Island::Apps, Island::Clock],
         }
+    }
+    /// Show an island on a screen, or no longer. The last one stays: without any there would be no way back.
+    pub fn toggle_island(&mut self, screen: &str, primary: bool, i: Island) {
+        let mut now = self.islands(screen, primary);
+        match now.iter().position(|x| *x == i) {
+            Some(_) if now.len() == 1 => return,
+            Some(at) => drop(now.remove(at)),
+            // In front of the first one that usually comes after it.
+            None => now.insert(now.iter().position(|x| *x > i).unwrap_or(now.len()), i),
+        }
+        let own = self.monitors.get(screen).is_some_and(|m| m.islands.is_some());
+        if primary && !own {
+            self.bar.islands = now;
+        } else {
+            self.monitors.entry(screen.into()).or_default().islands = Some(now);
+        }
+    }
+    pub fn commands(&self) -> Vec<Command> {
+        self.commands.clone().unwrap_or_else(|| commands::usual(self.look.language == Language::En))
     }
 }
 
@@ -275,5 +324,28 @@ mod tests {
         assert_eq!(s.islands("DISPLAY1", true), Island::ALL);
         assert_eq!(s.islands("DISPLAY2", false), [Island::Apps, Island::Clock]);
         assert_eq!(s.islands("DISPLAY9", false), [Island::Clock, Island::Pill]);
+    }
+    #[test]
+    fn islands_come_and_go_on_one_screen_only() {
+        let mut s = Settings::default();
+        s.toggle_island("A", true, Island::Ai);
+        s.toggle_island("B", false, Island::Pill);
+        assert!(!s.islands("A", true).contains(&Island::Ai));
+        assert_eq!(s.islands("B", false), [Island::Apps, Island::Pill, Island::Clock]);
+        s.toggle_island("A", true, Island::Ai);
+        assert_eq!(s.islands("A", true), Island::ALL);
+        for i in [Island::Apps, Island::Pill, Island::Clock] {
+            s.toggle_island("B", false, i);
+        }
+        assert_eq!(s.islands("B", false), [Island::Clock]);
+        assert_eq!(Settings::parse(&s.text()), s);
+    }
+    #[test]
+    fn commands_are_the_usual_ones_until_there_are_others() {
+        assert_eq!(Settings::parse("").commands().len(), 3);
+        let s = Settings::parse("[[commands]]\nname = \"Mail\"\ndo = [\"open mailto:\"]");
+        assert_eq!(s.commands()[0].parsed(), [commands::Step::Open("mailto:".into())]);
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert!(Settings::parse("commands = []").commands().is_empty());
     }
 }

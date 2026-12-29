@@ -66,6 +66,7 @@ pub enum Icon {
     Corner,
     Spacing,
     Size,
+    Scene,
 }
 
 impl Icon {
@@ -121,6 +122,7 @@ impl Icon {
             Icon::Corner => &[Line("M4.500 19.500V13a8.500 8.500 0 018.500-8.500h6.500")],
             Icon::Spacing => &[Line("M5 5v14M19 5v14M9 12h6")],
             Icon::Size => &[Line("M14 4.500h5.500V10M10 19.500H4.500V14M19.500 4.500l-6 6M4.500 19.500l6-6")],
+            Icon::Scene => &[Line("M12 3.500l2.200 6.300 6.300 2.200-6.300 2.200L12 20.500l-2.200-6.300L3.500 12l6.300-2.200z")],
             Icon::More => &[Solid("M5 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z"), Solid("M11 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z"), Solid("M17 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z")],
         }
     }

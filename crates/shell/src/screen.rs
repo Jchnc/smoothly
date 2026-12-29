@@ -281,7 +281,7 @@ impl Screen {
     /// Show what there is to see now.
     pub fn update(&mut self, v: View) -> Result<()> {
         let gfx = self.stage.gfx.clone();
-        let cx = Cx { m: v.m, fonts: &gfx.shared, hot: v.hot, screen: self.m.id };
+        let cx = Cx { m: v.m, fonts: &gfx.shared, hot: v.hot, screen: self.m.id, room: self.room.w };
         let bar = place::bar(cx, self.room, &v.m.settings.islands(&self.m.name, self.m.primary));
         let motion = if self.fresh { Motion { reduced: true, ..v.motion } } else { v.motion };
         if v.panel.is_some() || v.previews.is_some() || v.switcher || v.menu.is_some() || notes::card(cx).is_some() {
@@ -303,7 +303,7 @@ impl Screen {
             return Ok(());
         }
         let gfx = self.stage.gfx.clone();
-        let page = modules::panel(Cx { m, fonts: &gfx.shared, hot: None, screen: self.m.id }, p);
+        let page = modules::panel(Cx { m, fonts: &gfx.shared, hot: None, screen: self.m.id, room: self.room.w }, p);
         let mut s = Surface::new(&self.stage, &self.panels, m, 0.5)?;
         s.sheet.update(&page, &m.theme, self.k)?;
         self.kept.push((p, s));

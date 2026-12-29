@@ -10,6 +10,8 @@ pub struct Gpu {
     pub load: f32,
     /// Degrees Celsius, when the driver tells.
     pub heat: Option<f32>,
+    /// Bytes of its own memory: used, and all there are.
+    pub memory: Option<(u64, u64)>,
 }
 
 /// The parts of the kernel interface for graphics that are not in the usual libraries.
@@ -52,45 +54,43 @@ mod kmt {
 }
 
 /// The card with the most memory of its own: the one that does the work where there are two.
-fn card() -> Option<LUID> {
+fn card() -> Option<(LUID, u64)> {
     unsafe {
         let f: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let all = (0..).map_while(|i| f.EnumAdapters1(i).ok()).filter_map(|a| a.GetDesc1().ok());
-        all.filter(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0).max_by_key(|d| d.DedicatedVideoMemory).map(|d| d.AdapterLuid)
+        all.filter(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0).max_by_key(|d| d.DedicatedVideoMemory).map(|d| (d.AdapterLuid, d.DedicatedVideoMemory as u64))
     }
 }
 
 pub struct Meter {
-    query: PDH_HQUERY,
-    counter: PDH_HCOUNTER,
+    load: Counter,
+    /// Made when somebody asks for it.
+    memory: Option<Counter>,
+    total: u64,
     /// How the names of its engines begin.
     name: String,
     adapter: u32,
-    buffer: Vec<u64>,
 }
 
-impl Meter {
-    pub fn new() -> Option<Meter> {
-        let luid = card()?;
+/// A counter of Windows with one value for each of many things.
+struct Counter {
+    query: PDH_HQUERY,
+    counter: PDH_HCOUNTER,
+    buffer: Vec<u64>,
+}
+impl Counter {
+    fn new(path: PCWSTR) -> Option<Counter> {
+        let mut c = Counter { query: Default::default(), counter: Default::default(), buffer: vec![] };
         unsafe {
-            let (mut query, mut counter) = (PDH_HQUERY::default(), PDH_HCOUNTER::default());
-            if PdhOpenQueryW(None, 0, &mut query) != 0 {
+            if PdhOpenQueryW(None, 0, &mut c.query) != 0 || PdhAddEnglishCounterW(c.query, path, 0, &mut c.counter) != 0 {
                 return None;
             }
-            if PdhAddEnglishCounterW(query, w!("\\GPU Engine(*)\\Utilization Percentage"), 0, &mut counter) != 0 {
-                PdhCloseQuery(query);
-                return None;
-            }
-            PdhCollectQueryData(query);
-            let mut open = kmt::OpenFromLuid { luid, adapter: 0 };
-            let adapter = if kmt::open(&mut open) == 0 { open.adapter } else { 0 };
-            Some(Meter { query, counter, name: format!("luid_0x{:08X}_0x{:08X}", luid.HighPart, luid.LowPart), adapter, buffer: vec![] })
+            PdhCollectQueryData(c.query);
         }
+        Some(c)
     }
-    pub fn read(&mut self) -> Gpu {
-        Gpu { load: self.load().unwrap_or(0.0), heat: self.heat() }
-    }
-    fn load(&mut self) -> Option<f32> {
+    /// The names and values that are not zero.
+    fn read(&mut self) -> Option<Vec<(String, f64)>> {
         unsafe {
             if PdhCollectQueryData(self.query) != 0 {
                 return None;
@@ -108,11 +108,37 @@ impl Meter {
                 return None;
             }
             let list = std::slice::from_raw_parts(items, count as usize);
-            Some(busiest(
-                list.iter().filter(|i| i.FmtValue.CStatus == 0 && i.FmtValue.Anonymous.doubleValue > 0.0).filter_map(|i| Some((i.szName.to_string().ok()?, i.FmtValue.Anonymous.doubleValue))),
-                &self.name,
-            ))
+            let known = list.iter().filter(|i| i.FmtValue.CStatus == 0 && i.FmtValue.Anonymous.doubleValue > 0.0);
+            Some(known.filter_map(|i| Some((i.szName.to_string().ok()?, i.FmtValue.Anonymous.doubleValue))).collect())
         }
+    }
+}
+impl Drop for Counter {
+    fn drop(&mut self) {
+        if !self.query.is_invalid() {
+            unsafe { PdhCloseQuery(self.query) };
+        }
+    }
+}
+
+impl Meter {
+    pub fn new() -> Option<Meter> {
+        let (luid, total) = card()?;
+        let load = Counter::new(w!("\\GPU Engine(*)\\Utilization Percentage"))?;
+        let mut open = kmt::OpenFromLuid { luid, adapter: 0 };
+        let adapter = if unsafe { kmt::open(&mut open) } == 0 { open.adapter } else { 0 };
+        Some(Meter { load, memory: None, total, name: format!("luid_0x{:08X}_0x{:08X}", luid.HighPart, luid.LowPart), adapter })
+    }
+    /// `memory`: also how much of its memory is taken.
+    pub fn read(&mut self, memory: bool) -> Gpu {
+        let load = self.load.read().map_or(0.0, |all| busiest(all.into_iter(), &self.name));
+        if !memory {
+            self.memory = None;
+        } else if self.memory.is_none() {
+            self.memory = Counter::new(w!("\\GPU Adapter Memory(*)\\Dedicated Usage"));
+        }
+        let used = self.memory.as_mut().and_then(|m| m.read()).map(|all| all.iter().filter(|m| m.0.contains(&self.name)).map(|m| m.1).sum::<f64>() as u64);
+        Gpu { load, heat: self.heat(), memory: used.filter(|_| self.total > 0).map(|u| (u.min(self.total), self.total)) }
     }
     fn heat(&self) -> Option<f32> {
         if self.adapter == 0 {
@@ -126,11 +152,8 @@ impl Meter {
 }
 impl Drop for Meter {
     fn drop(&mut self) {
-        unsafe {
-            PdhCloseQuery(self.query);
-            if self.adapter != 0 {
-                kmt::close(&self.adapter);
-            }
+        if self.adapter != 0 {
+            unsafe { kmt::close(&self.adapter) };
         }
     }
 }
@@ -166,7 +189,7 @@ mod tests {
         let mut m = Meter::new().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(500));
         let t = std::time::Instant::now();
-        let g = m.read();
+        let g = m.read(true);
         eprintln!("{g:?} in {:?}", t.elapsed());
         assert!((0.0..=1.0).contains(&g.load));
     }

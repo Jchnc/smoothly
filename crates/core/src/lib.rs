@@ -4,6 +4,8 @@ pub mod bluetooth;
 pub mod bubble;
 pub mod calc;
 pub mod codes;
+pub mod commands;
+pub mod custom;
 pub mod date;
 pub mod edit;
 pub mod flow;

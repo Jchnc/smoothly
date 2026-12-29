@@ -91,16 +91,28 @@ impl Apps {
 /// Where each app has its button, from the left edge of the island.
 pub fn places(cx: Cx) -> Vec<(Task, Rect)> {
     let apps = &cx.m.apps;
+    let wide = |t: &Task| if apps.is_active(t) { 50.0 + cx.fonts.measure(&apps.short(&t.id), 13.0, 500, None).0.ceil().min(NAME) } else { BUTTON };
+    let mut all: Vec<(&Task, f32)> = apps.tasks.iter().map(|t| (t, wide(t))).collect();
+    fit(&mut all, cx.room - SIDES, |t| (apps.is_active(t), !t.windows.is_empty()));
     let mut x = ISLAND_PAD;
-    apps.tasks
-        .iter()
-        .map(|t| {
-            let w = if apps.is_active(t) { 50.0 + cx.fonts.measure(&apps.short(&t.id), 13.0, 500, None).0.ceil().min(NAME) } else { BUTTON };
+    all.into_iter()
+        .map(|(t, w)| {
             let r = rect(x, ISLAND_PAD, w, BUTTON);
             x += w + GAP;
             (t.clone(), r)
         })
         .collect()
+}
+/// What Start, the clock and the space around them need beside the apps.
+const SIDES: f32 = 270.0;
+/// Leave out what there is no room for: from the right, first apps that are not running, never the active one.
+/// `state`: is it active, is it running?
+fn fit<T>(all: &mut Vec<(T, f32)>, room: f32, state: impl Fn(&T) -> (bool, bool)) {
+    while all.iter().map(|a| a.1 + GAP).sum::<f32>() > room {
+        let last = all.iter().rposition(|a| state(&a.0) == (false, false)).or_else(|| all.iter().rposition(|a| !state(&a.0).0));
+        let Some(i) = last else { return };
+        all.remove(i);
+    }
 }
 
 pub fn island(cx: Cx) -> Page {
@@ -183,4 +195,19 @@ pub fn previews<'a>(cx: Cx<'a>, id: &str, most: f32) -> Page<'a> {
         window_card(cx, &mut page, rect(10.0 + i as f32 * (PREVIEW.0 + 8.0), 10.0, PREVIEW.0, PREVIEW.1), h, true, false);
     }
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn apps_without_room_are_left_out_from_the_right() {
+        let make = || vec![('p', 40.0), ('r', 40.0), ('p', 40.0), ('a', 90.0), ('r', 40.0)];
+        let left = |room: f32| {
+            let mut v = make();
+            fit(&mut v, room, |c| (*c == 'a', *c != 'p'));
+            v.into_iter().map(|a| a.0).collect::<String>()
+        };
+        assert_eq!([900.0, 250.0, 215.0, 100.0, 1.0].map(left), ["prpar", "prar", "rar", "a", "a"]);
+    }
 }

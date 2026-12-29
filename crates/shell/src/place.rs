@@ -20,9 +20,19 @@ pub struct Room {
     pub gap: f32,
 }
 
+/// What a narrow screen, or one with many apps open, does without: the first one first.
+const SPARE: [Island; 5] = [Island::Custom, Island::Ai, Island::Performance, Island::Pill, Island::Controls];
+
 pub fn bar<'a>(cx: Cx<'a>, room: Room, islands: &[Island]) -> Bar<'a> {
-    let pages: Vec<(Island, Page)> = islands.iter().map(|i| (*i, modules::island(cx, *i))).filter(|p| p.1.w > 0.0).collect();
-    let total = pages.iter().map(|p| p.1.w).sum::<f32>() + room.gap * pages.len().saturating_sub(1) as f32;
+    let mut pages: Vec<(Island, Page)> = islands.iter().map(|i| (*i, modules::island(cx, *i))).filter(|p| p.1.w > 0.0).collect();
+    let long = |v: &[(Island, Page)]| v.iter().map(|p| p.1.w).sum::<f32>() + room.gap * v.len().saturating_sub(1) as f32;
+    for i in SPARE {
+        if long(&pages) <= room.w - 2.0 * room.gap {
+            break;
+        }
+        pages.retain(|p| p.0 != i);
+    }
+    let total = long(&pages);
     let y = room.h - room.gap - BAR;
     // Whole units, so nothing between them is blurred at common scales.
     let mut x = ((room.w - total) / 2.0).round();

@@ -71,13 +71,21 @@ fn stop(file: &Path) -> Result<()> {
 /// Copy this program to the user's programs, with a shortcut in Start and an entry in Installed apps.
 /// Does not start it, and leaves starting with Windows as it is.
 pub fn install() -> Result<()> {
+    let to = home().join(FILE);
+    if exe() != to {
+        stop(&to)?;
+    }
+    write(&to)?;
+    println!("{}", to.display());
+    Ok(())
+}
+fn write(to: &Path) -> Result<()> {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join(FILE));
+    let from = exe();
     if from != to {
-        stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
-        std::fs::copy(&from, &to).map_err(wrong)?;
+        std::fs::copy(&from, to).map_err(wrong)?;
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", "A personal shell for Windows 11")?;
@@ -87,8 +95,8 @@ pub fn install() -> Result<()> {
         ("Publisher", APP),
         ("DisplayIcon", &path),
         ("InstallLocation", &home().to_string_lossy()),
-        ("UninstallString", &format!("{} --uninstall", command(&to))),
-        ("QuietUninstallString", &format!("{} --uninstall quiet", command(&to))),
+        ("UninstallString", &format!("{} --uninstall", command(to))),
+        ("QuietUninstallString", &format!("{} --uninstall quiet", command(to))),
     ] {
         util::reg_set_text(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
@@ -98,9 +106,8 @@ pub fn install() -> Result<()> {
     }
     // From now on Windows starts the installed copy, not the one that was downloaded.
     if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &command(&to))?;
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &command(to))?;
     }
-    println!("{path}");
     Ok(())
 }
 
@@ -110,11 +117,13 @@ pub fn uninstall(quiet: bool) -> Result<()> {
     if !quiet && ask(t("¿Quitar Smoothly de este equipo? Tus ajustes se conservan.", "Remove Smoothly from this computer? Your settings are kept."), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join(FILE);
     if let Some(pid) = call(Call::Quit) {
         guard::ended(pid, Duration::from_secs(10));
     }
     taskbar::restore();
+    remove(&home().join(FILE))
+}
+fn remove(to: &Path) -> Result<()> {
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
@@ -124,8 +133,53 @@ pub fn uninstall(quiet: bool) -> Result<()> {
         let line = format!("/C ping -n 4 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"", to.display(), home().display());
         Command::new(util::system("cmd.exe")).raw_arg(line).current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW.0).spawn().map_err(wrong)?;
     } else {
-        let _ = std::fs::remove_file(&to);
+        let _ = std::fs::remove_file(to);
         let _ = std::fs::remove_dir(home());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::w;
+    use windows::Win32::System::Registry::*;
+
+    /// With folders and a registry of its own, so nothing of the user's is touched.
+    #[test]
+    #[ignore = "redirects the registry of the whole process; run it alone"]
+    fn everything_that_is_written_goes_away_again() {
+        const TEST: windows::core::PCWSTR = w!("Software\\SmoothlyTest");
+        let dir = std::env::temp_dir().join(format!("smoothly-install-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(r"Microsoft\Windows\Start Menu\Programs")).unwrap();
+        unsafe {
+            std::env::set_var("LOCALAPPDATA", &dir);
+            std::env::set_var("APPDATA", &dir);
+            let mut key = HKEY::default();
+            RegCreateKeyW(HKEY_CURRENT_USER, TEST, &mut key).ok().unwrap();
+            RegOverridePredefKey(HKEY_CURRENT_USER, Some(key)).ok().unwrap();
+        }
+        let to = home().join(FILE);
+        assert!(to.starts_with(&dir) && !autostart());
+        write(&to).unwrap();
+        assert!(to.is_file() && shortcut().is_file() && !autostart());
+        assert_eq!(util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayName").as_deref(), Some(APP));
+        set_autostart(true).unwrap();
+        assert!(autostart());
+        // Once more, as an update does. Windows now starts the installed copy.
+        write(&to).unwrap();
+        assert_eq!(util::reg_text(HKEY_CURRENT_USER, RUN, APP), Some(command(&to)));
+        // Task Manager can switch it off without taking the entry away.
+        util::reg_set_bytes(HKEY_CURRENT_USER, APPROVED, APP, &[3, 0, 0, 0]).unwrap();
+        assert!(!autostart());
+        remove(&to).unwrap();
+        assert!(!home().exists() && !shortcut().exists() && !autostart());
+        assert_eq!(util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayName"), None);
+        assert_eq!(util::reg_text(HKEY_CURRENT_USER, RUN, APP), None);
+        unsafe {
+            RegOverridePredefKey(HKEY_CURRENT_USER, None).ok().unwrap();
+            RegDeleteTreeW(HKEY_CURRENT_USER, TEST).ok().unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

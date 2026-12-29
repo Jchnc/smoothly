@@ -1,5 +1,8 @@
 //! What the slow parts of the program say to the interface, and the work that is done out of its sight.
 use smoothly_core::agents::Agent;
+use smoothly_core::commands;
+use smoothly_core::custom::{self, Custom};
+use smoothly_core::settings::Source;
 use smoothly_core::tasks::Shortcut;
 use smoothly_core::usage::{self, Plan};
 use smoothly_core::{search, tasks};
@@ -11,11 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+use windows::Win32::System::Threading::{WaitForSingleObject, CREATE_NO_WINDOW, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub enum Msg {
@@ -38,6 +41,8 @@ pub enum Msg {
     Limits(Vec<Plan>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
+    /// What the user's own island is to show.
+    Custom(Option<Custom>),
     /// The wallpaper may have changed.
     DesktopChanged,
     /// A small picture of each screen's desktop.
@@ -132,7 +137,7 @@ pub fn stats(link: &Link) -> Sender<bool> {
                 top = next;
             }
             let now = s.sample(false, false);
-            let gpu = g.get_or_insert_with(os::gpu::Meter::new).as_mut().map(|m| m.read());
+            let gpu = g.get_or_insert_with(os::gpu::Meter::new).as_mut().map(|m| m.read(top));
             let list = if top {
                 Some(s.top(5, true))
             } else {
@@ -198,6 +203,42 @@ pub fn agents(link: &Link) {
         let rows = os::agents::root().and_then(|r| os::agents::read(&r));
         link.send(Msg::Agents(rows.map(|r| smoothly_core::agents::agents(&r))));
     });
+}
+/// Look at what the user's own island gets its words from.
+pub fn custom(link: &Link, from: Source) {
+    // A slow program is not started again while it still runs.
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, SeqCst) {
+        return;
+    }
+    link.job("custom", move |link| {
+        let text = if from.file.trim().is_empty() { printed(&from.command) } else { few(std::fs::File::open(from.file.trim())) };
+        link.send(Msg::Custom(text.and_then(|t| custom::parse(&t))));
+        BUSY.store(false, SeqCst);
+    });
+}
+/// Nothing that fits on the bar is longer than this.
+fn few(from: std::io::Result<impl std::io::Read>) -> Option<String> {
+    use std::io::Read;
+    let mut b = vec![];
+    from.ok()?.take(16 << 10).read_to_end(&mut b).ok()?;
+    Some(String::from_utf8_lossy(&b).into_owned())
+}
+/// What a program prints within a reasonable time.
+fn printed(line: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const PATIENCE: Duration = Duration::from_secs(10);
+    let (program, args) = commands::split(line)?;
+    let mut child = Command::new(program).raw_arg(args).creation_flags(CREATE_NO_WINDOW.0).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+    let out = child.stdout.take()?;
+    let (tx, rx) = channel();
+    thread("printed", move || drop(tx.send(few(Ok(out)))));
+    let text = rx.recv_timeout(PATIENCE).ok().flatten();
+    // It has said what there was to say, or never will.
+    let _ = child.kill();
+    let _ = child.wait();
+    text
 }
 /// A small picture of every desktop, for the screens in the controls.
 pub fn walls(link: &Link, screens: Vec<Monitor>) {

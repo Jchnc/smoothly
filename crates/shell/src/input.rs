@@ -5,9 +5,11 @@ use crate::icon::Icon;
 use crate::install;
 use crate::lang::t;
 use crate::modules::menu::{Menu, Of};
+use crate::modules::switcher::Switcher;
 use crate::modules::{pill, start::Goal};
 use crate::screen::Id;
 use crate::win::{self, Button, Ev, Ime};
+use smoothly_core::commands::{Command, Step};
 use smoothly_core::edit::Move;
 use smoothly_core::settings::Island;
 use smoothly_core::tasks;
@@ -488,7 +490,7 @@ impl App {
                 self.m.notes.toasts.clear();
                 let _ = self.to.notes.send(notify::Cmd::Clear);
             }
-            Act::Choose(c) => self.choice(c),
+            Act::Choose(c) => self.choice(c, screen),
 
             Act::Month(by) => self.m.calendar.month += by,
             Act::Today => self.m.calendar.month = 0,
@@ -501,7 +503,7 @@ impl App {
             }
         }
     }
-    fn choice(&mut self, c: Choice) {
+    fn choice(&mut self, c: Choice, screen: isize) {
         if c == Choice::Autostart {
             let on = !self.m.autostart;
             match install::set_autostart(on) {
@@ -510,6 +512,7 @@ impl App {
             }
             return;
         }
+        let on = self.screen(screen).map(|s| (s.m.name.clone(), s.m.primary));
         self.set(|s| match c {
             Choice::Accent(v) => s.look.accent = format!("#{v:06x}"),
             Choice::Glass(g) => s.look.glass = g,
@@ -520,7 +523,52 @@ impl App {
             Choice::WinKey => s.keys.win ^= true,
             Choice::AltTab => s.keys.alt_tab ^= true,
             Choice::VolumeKeys => s.keys.volume ^= true,
+            Choice::Island(i) => {
+                if let Some((name, primary)) = on {
+                    s.toggle_island(&name, primary, i);
+                }
+            }
             Choice::Autostart => {}
+        });
+    }
+    /// Do what a command of the user's says, one step after the other.
+    fn command(&mut self, c: Command) {
+        for step in c.parsed() {
+            let m = &mut self.m;
+            match step {
+                Step::Open(what) => self.start(what, String::new()),
+                Step::Run(program, args) => self.start(program, args),
+                Step::Volume(v) => {
+                    let s = &mut m.controls.sound;
+                    if s.muted {
+                        let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                    }
+                    (s.volume, s.muted) = (v, false);
+                    let _ = self.to.audio.send(audio::Cmd::Volume(v));
+                }
+                Step::Brightness(v) => {
+                    for s in m.controls.screens.iter_mut().filter(|s| s.light.is_some()) {
+                        s.light = Some(v);
+                        let _ = self.to.light.send(power::Cmd::Set(s.id, v));
+                    }
+                }
+                Step::DoNotDisturb(on) => {
+                    if m.settings.notices.do_not_disturb != on {
+                        self.switch(Switch::DoNotDisturb);
+                    }
+                }
+                Step::NightLight(on) => util::thread("night", move || night::switch(on)),
+                Step::Microphone(on) => {
+                    let _ = self.to.audio.send(audio::Cmd::MuteMicrophones(!on));
+                }
+            }
+        }
+        self.say(Icon::Scene, &c.name);
+    }
+    fn start(&self, what: String, args: String) {
+        wins::let_forward();
+        util::thread("open", move || {
+            util::run(&what, &args, false);
         });
     }
     fn switch(&mut self, s: Switch) {
@@ -602,7 +650,7 @@ impl App {
         self.shown.menu.is_none() && self.shown.panel.is_some_and(|p| p.1 == Panel::Start)
     }
     fn typed(&mut self) {
-        self.m.start.look(&self.m.apps);
+        self.m.start.look(&self.m.apps, &self.m.settings);
         self.focus = None;
         self.dirty = true;
     }
@@ -629,6 +677,11 @@ impl App {
                 self.act(Act::Launch(id), 0);
             }
             Goal::Open(f) => self.act(Act::Open(f), 0),
+            Goal::Command(c) => {
+                // What it opens is to have the keyboard, not what was there before.
+                self.close(!c.parsed().iter().any(|s| matches!(s, Step::Open(_) | Step::Run(..))));
+                self.command(c);
+            }
             Goal::Copy(v) => {
                 self.close(true);
                 if clipboard::write(&v) {
@@ -778,8 +831,7 @@ impl App {
                     self.close(false);
                     self.windows();
                     let stacked: Vec<isize> = self.m.apps.windows.iter().map(|w| w.hwnd).collect();
-                    self.m.switcher.windows = tasks::by_use(&stacked, &self.m.apps.recent);
-                    self.m.switcher.at = 0;
+                    self.m.switcher = Switcher::new(tasks::by_use(&stacked, &self.m.apps.recent));
                     keys::SWITCHING.store(true, Relaxed);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
@@ -797,7 +849,14 @@ impl App {
                     self.m.switcher.step(false);
                     self.dirty = true;
                 }
-                _ => {}
+                _ => {
+                    let apps = &self.m.apps;
+                    let words = |h: isize| {
+                        let title = apps.windows.iter().find(|w| w.hwnd == h).map(|w| w.title.clone()).unwrap_or_default();
+                        format!("{} {title}", apps.owner.get(&h).map(|id| apps.name(id)).unwrap_or_default())
+                    };
+                    self.dirty |= self.m.switcher.typed(k, words);
+                }
             },
             Key::SwitchDone => {
                 let to = self.m.switcher.windows.get(self.m.switcher.at).copied();

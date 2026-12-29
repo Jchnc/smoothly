@@ -162,6 +162,19 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
     }
+    // Once it has begun, a movement is the business of Windows: it goes on while we are busy with something else.
+    shown.panel = Some(Panel::Controls);
+    shown.previews = None;
+    m.panel = shown.panel;
+    screen.update(view(&m, &shown))?;
+    wait(&mut screen, Instant::now() + Duration::from_millis(20));
+    let mut frames = vec![];
+    for _ in 0..5 {
+        frames.extend(capture(at.x, at.y, w, h).map(|p| p.bgra));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let moved = frames.windows(2).filter(|f| f[0] != f[1]).count();
+    log += &format!("while the thread was blocked: {moved} of {} frames differ\n", frames.len().saturating_sub(1));
     let _ = std::fs::write(dir.join("times.txt"), log);
     drop(screen);
     win::destroy(ground);

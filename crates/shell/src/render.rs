@@ -49,8 +49,8 @@ impl Studio {
         let sharp = sample::shared(self.sharp.clone());
         let bgra = self.gfx.offscreen(w, h, self.scale, |p| {
             p.image(&sharp, rect(0.0, 0.0, ROOM.w, ROOM.h), 0.0, 1.0);
-            let cx = Cx { m, fonts: p.shared(), hot: hot.as_ref(), screen: 1 };
-            let bar = place::bar(cx, ROOM, &Island::ALL);
+            let cx = Cx { m, fonts: p.shared(), hot: hot.as_ref(), screen: 1, room: ROOM.w };
+            let bar = place::bar(cx, ROOM, &m.settings.bar.islands);
             for (i, at, page) in &bar.islands {
                 if *i != Island::Pill {
                     self.glass(p, &m.theme, *at, m.theme.r.island, page);
@@ -114,12 +114,15 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     m.panel = Some(Panel::Start);
     m.start.field.set("ca");
-    m.start.look(&m.apps);
+    m.start.look(&m.apps, &m.settings);
     s.shot(dir, "search", &m, None, nothing)?;
     m.start.field.set("12,5*4");
     m.start.comma = true;
-    m.start.look(&m.apps);
+    m.start.look(&m.apps, &m.settings);
     s.shot(dir, "calculator", &m, None, nothing)?;
+    m.start.field.set("noche");
+    m.start.look(&m.apps, &m.settings);
+    s.shot(dir, "command", &m, None, nothing)?;
     m.panel = Some(Panel::Music);
     m.timer.start(0);
     m.media.now = 9 * 60_000;
@@ -163,6 +166,36 @@ pub fn run(args: &[String]) -> Result<()> {
     m.panel = Some(Panel::Ai);
     m.pill.flash = None;
     s.shot(dir, "ai-agent", &m, None, nothing)?;
+
+    // An island of one's own, in its different forms.
+    m.panel = Some(Panel::Settings);
+    m.settings.custom.file = "x".into();
+    m.settings.bar.islands = vec![Island::Start, Island::Pill, Island::Custom, Island::Controls, Island::Clock];
+    for (name, text) in [
+        ("custom", r#"{"text": "3 abiertas", "detail": "Incidencias", "value": 0.4}"#),
+        ("custom-hot", r#"{"text": "92 %", "detail": "Disco D", "value": 0.92, "hot": true}"#),
+        ("custom-plain", r#"{"text": "21 °C"}"#),
+    ] {
+        m.custom = smoothly_core::custom::parse(text);
+        s.shot(dir, name, &m, None, nothing)?;
+    }
+    // A bar that is too long for the screen.
+    m.panel = None;
+    m.settings.bar.islands = Island::ALL.into_iter().chain([Island::Custom]).collect();
+    let many: Vec<_> = (0..6).flat_map(|_| m.apps.tasks.clone()).collect();
+    let few = std::mem::replace(&mut m.apps.tasks, many);
+    s.shot(dir, "narrow", &m, None, nothing)?;
+    m.apps.tasks = few;
+    m.settings = Default::default();
+    m.switcher = switcher::Switcher::new(vec![1, 2, 4, 5, 3]);
+    // The letters of a name that two of the windows have.
+    "chr".bytes().for_each(|c| {
+        m.switcher.typed(c.to_ascii_uppercase() as u16, |h| if h < 3 { "Chrome".into() } else { String::new() });
+    });
+    s.shot(dir, "switcher-typed", &m, None, |s, p, cx, _| {
+        let page = switcher::page(cx, ROOM.w, ROOM.h);
+        s.glass(p, cx.t(), rect((ROOM.w - page.w) / 2.0, 120.0, page.w, page.h), cx.t().r.panel, &page);
+    })?;
 
     let mut m = Model::new(m.settings.clone());
     m.now = 1_000_000_000;

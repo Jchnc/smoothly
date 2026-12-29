@@ -48,6 +48,7 @@ pub enum Tick {
     Flash,
     Limits,
     Agents,
+    Custom,
     /// Look at the list of windows again.
     Windows,
     /// See whether something is in full screen.
@@ -208,7 +209,7 @@ impl App {
         link::watch_data(&a.link);
         link::apps(&a.link);
         a.walls();
-        for (t, ms) in [(Tick::Minute, 0), (Tick::Limits, 300), (Tick::Agents, 300), (Tick::Look, 0), (Tick::Stats, 0), (Tick::Second, 0), (Tick::Prepare, 1500)] {
+        for (t, ms) in [(Tick::Minute, 0), (Tick::Limits, 300), (Tick::Agents, 300), (Tick::Custom, 100), (Tick::Look, 0), (Tick::Stats, 0), (Tick::Second, 0), (Tick::Prepare, 1500)] {
             a.after(t, ms);
         }
         Ok(a)
@@ -341,7 +342,7 @@ impl App {
         self.screen(id).map_or(self.main(), |s| s.m.id)
     }
     fn build(&mut self) -> Result<()> {
-        let all = util::monitors();
+        let all = self.monitors();
         self.shown = Shown::default();
         (self.hover, self.over, self.held, self.focus) = (None, None, None, None);
         self.screens.clear();
@@ -349,7 +350,7 @@ impl App {
         link::ICON.store((48.0 * fine).ceil() as i32, Relaxed);
         for m in &all {
             // Beside the taskbar of Windows, or whatever is in its place, the bar stands on it.
-            let lift = if self.run.trial { taskbar::work_area(m.id).map_or(0, |w| (m.y + m.h - w.3).max(0)) } else { 0 };
+            let lift = if self.run.trial { taskbar::work_area(m.id).or_else(|| taskbar::work_area(all[0].id)).map_or(0, |w| (m.y + m.h - w.3).max(0)) } else { 0 };
             self.screens.push(Screen::new(&self.gfx, &self.m, m, lift)?);
         }
         self.name_screens(&all);
@@ -359,6 +360,18 @@ impl App {
             s.vanish(self.covered.contains(&s.m.id));
         }
         Ok(())
+    }
+    /// The monitors there are. A trial can cut the main one into several, to see how the bars share the work:
+    /// `SMOOTHLY_SPLIT=3`.
+    fn monitors(&self) -> Vec<Monitor> {
+        let all = util::monitors();
+        let n = std::env::var("SMOOTHLY_SPLIT").ok().and_then(|n| n.parse::<i32>().ok()).filter(|n| self.run.trial && (2..=4).contains(n));
+        match (n, all.first()) {
+            (Some(n), Some(main)) => (0..n)
+                .map(|i| Monitor { id: if i == 0 { main.id } else { -(i as isize) }, name: format!("{} {i}", main.name), x: main.x + main.w / n * i, w: main.w / n, primary: i == 0, ..main.clone() })
+                .collect(),
+            _ => all,
+        }
     }
     fn name_screens(&mut self, all: &[Monitor]) {
         let c = &mut self.m.controls;
@@ -371,6 +384,8 @@ impl App {
                 let before = old.iter().find(|s| s.id == m.id);
                 let own = self.m.settings.monitors.get(&m.name).map(|o| o.name.clone()).filter(|n| !n.is_empty());
                 controls::Screen {
+                    device: m.name.clone(),
+                    primary: m.primary,
                     id: m.id,
                     name: own.unwrap_or(name),
                     at: rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32),
@@ -473,7 +488,9 @@ impl App {
         // These are part of everything that was ever painted or measured.
         let anew = a.size != b.size || a.font != b.font || a.language != b.language;
         let (look, keys) = (now.look != before.look || now.bar.gap != before.bar.gap, now.keys != before.keys);
-        let named = now.monitors != before.monitors;
+        let names = |s: &Settings| s.monitors.iter().map(|m| (m.0.clone(), m.1.name.clone())).filter(|m| !m.1.is_empty()).collect::<Vec<_>>();
+        let named = names(now) != names(before);
+        let custom = now.custom != before.custom || now.bar.islands != before.bar.islands || now.monitors != before.monitors;
         self.dirty = true;
         if look || named || now.clock.place != before.clock.place {
             self.look_changed();
@@ -490,6 +507,9 @@ impl App {
         }
         if keys {
             self.take_keys();
+        }
+        if custom {
+            self.later(Tick::Custom, 0);
         }
         self.windows();
     }
@@ -633,7 +653,7 @@ impl App {
                 self.visible = on;
                 if on {
                     self.after(Tick::Display, 1500);
-                    for t in [Tick::Look, Tick::Minute, Tick::Stats, Tick::Second, Tick::Agents] {
+                    for t in [Tick::Look, Tick::Minute, Tick::Stats, Tick::Second, Tick::Agents, Tick::Custom] {
                         self.later(t, 0);
                     }
                 }
@@ -792,6 +812,12 @@ impl App {
             }
             Msg::Limits(all) => self.m.ai.plans = all,
             Msg::Agents(all) => self.m.ai.agents = all.unwrap_or_default(),
+            Msg::Custom(c) => {
+                if self.m.custom == c {
+                    return;
+                }
+                self.m.custom = c;
+            }
             Msg::DesktopChanged => return self.walls(),
             Msg::Walls(all) => {
                 for (id, p) in all {
@@ -883,13 +909,26 @@ impl App {
                 }
                 self.after(Tick::Agents, if self.visible { 2000 } else { 30_000 });
             }
+            Tick::Custom => {
+                let s = &self.m.settings;
+                let shows = self.visible && self.screens.iter().any(|x| s.islands(&x.m.name, x.m.primary).contains(&Island::Custom));
+                if !s.custom.is_set() {
+                    self.m.custom = None;
+                    self.dirty = true;
+                    return;
+                }
+                if shows {
+                    link::custom(&self.link, s.custom.clone());
+                }
+                self.after(Tick::Custom, s.custom.every as u64 * 1000);
+            }
             Tick::Windows => {
                 self.windows();
                 self.look_around();
             }
             Tick::Look => self.look_around(),
             Tick::Display => {
-                let now = util::monitors();
+                let now = self.monitors();
                 let same = now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m);
                 if self.gfx.recover() || !same {
                     self.rebuild();

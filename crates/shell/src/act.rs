@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Language};
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,6 +52,8 @@ pub enum Choice {
     AltTab,
     VolumeKeys,
     Autostart,
+    /// On the screen where it is chosen.
+    Island(Island),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

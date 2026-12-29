@@ -27,7 +27,8 @@ impl Performance {
     pub fn hear(&mut self, stats: Stats, gpu: Option<Gpu>, top: Option<Vec<Process>>) {
         self.stats = stats;
         if let Some(g) = gpu {
-            self.gpu = g;
+            // The memory is only asked for while somebody looks.
+            self.gpu = Gpu { memory: g.memory.or(self.gpu.memory), ..g };
             self.past.push_back(g.load);
             while self.past.len() > PAST {
                 self.past.pop_front();
@@ -169,14 +170,16 @@ pub fn panel(cx: Cx) -> Page {
     page.live.push((rect(24.0, 73.0, 300.0, 78.0), Live::Columns { values: bars, gap, radius: cx.t().r.floor, least: 3.0 }));
 
     let past: Vec<f32> = m.last(PAST).into_iter().map(lift).collect();
-    let heat = m.gpu.heat.map(|h| h.round() as i32);
-    page.part(rect(10.0, 172.0, 328.0, 96.0), (past.iter().map(|v| (v * 200.0) as i32).collect::<Vec<_>>(), heat, hot(gpu)), move |ui| {
+    let heat = m.gpu.heat.map(|h| format!("{} °C", h.round()));
+    let memory = m.gpu.memory.map(|(used, all)| format!("{:.1} {} {:.0} GB", gigabytes(used), t("de", "of"), gigabytes(all)));
+    let below = heat.into_iter().chain(memory).collect::<Vec<_>>().join(" · ");
+    let below = if below.is_empty() { t("ahora mismo", "right now").into() } else { below };
+    page.part(rect(10.0, 172.0, 328.0, 96.0), (past.iter().map(|v| (v * 200.0) as i32).collect::<Vec<_>>(), below.clone(), hot(gpu)), move |ui| {
         let (a, th) = (ui.area(), ui.t);
         ui.card(a);
         let past = &past;
         ui.p.round_clip(a.inset(1.0, 1.0), th.r.card - 1.0, |p| line(p, rect(1.0, 52.0, a.w - 2.0, 38.0), past, 1.6, if hot(gpu) { th.accent } else { th.light }, 0.18));
         ui.text(t("Gráfica", "Graphics"), rect(14.0, 12.0, 200.0, 18.0), TextStyle::new(13.0, 500, th.text));
-        let below = heat.map_or(t("ahora mismo", "right now").to_string(), |h| format!("{h} °C"));
         ui.text(&below, rect(14.0, 30.0, 200.0, 18.0), TextStyle::new(13.0, 400, th.dim));
     });
     page.part(rect(214.0, 184.0, 110.0, 36.0), gpu, big(format!("{gpu} %"), hot(gpu)));
@@ -229,7 +232,7 @@ mod tests {
     fn the_past_is_as_long_as_the_chart() {
         let mut p = Performance::default();
         for i in 0..100 {
-            p.hear(Stats::default(), Some(Gpu { load: i as f32 / 100.0, heat: None }), None);
+            p.hear(Stats::default(), Some(Gpu { load: i as f32 / 100.0, heat: None, memory: None }), None);
         }
         assert_eq!((p.past.len(), p.last(2)), (PAST, vec![0.98, 0.99]));
         p.past.truncate(1);

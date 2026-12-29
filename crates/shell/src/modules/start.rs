@@ -6,6 +6,7 @@ use crate::lang::t;
 use crate::ui::{Art, Live, Page};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::rgb;
+use smoothly_core::commands::{Command, Step};
 use smoothly_core::edit::TextBox;
 use smoothly_core::habits::Habits;
 use smoothly_core::settings::Settings;
@@ -39,6 +40,7 @@ pub enum Goal {
     Open(String),
     /// The result of a calculation, to be copied.
     Copy(String),
+    Command(Command),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -46,6 +48,23 @@ pub struct Hit {
     pub below: String,
     pub goal: Goal,
     pub icon: Option<Icon>,
+}
+
+/// What a command does, in words.
+fn told(c: &Command) -> String {
+    let switched = |on: bool, (es, end): (&str, char), en: &str| t(format!("{es} {}activad{end}", if on { "" } else { "des" }), format!("{en} {}", if on { "on" } else { "off" }));
+    let share = |v: f32| (v * 100.0).round();
+    let one = |s: &Step| match s {
+        Step::Open(what) | Step::Run(what, _) => format!("{} {}", t("abrir", "open"), what.rsplit(['\\', '/']).find(|p| !p.is_empty()).unwrap_or(what)),
+        Step::Volume(v) => format!("{} {} %", t("volumen", "volume"), share(*v)),
+        Step::Brightness(v) => format!("{} {} %", t("brillo", "brightness"), share(*v)),
+        Step::DoNotDisturb(v) => switched(*v, ("no molestar", 'o'), "do not disturb"),
+        Step::NightLight(v) => switched(*v, ("luz nocturna", 'a'), "night light"),
+        Step::Microphone(v) => switched(*v, ("micrófono", 'o'), "microphone"),
+    };
+    let all = c.parsed().iter().map(one).collect::<Vec<_>>().join(" · ");
+    let mut letters = all.chars();
+    letters.next().map(|f| f.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 pub struct Start {
@@ -78,11 +97,11 @@ impl Start {
         self.at = if up { (self.at + 1).min(last) } else { self.at.saturating_sub(1) };
     }
     /// Look again for what the field says.
-    pub fn look(&mut self, apps: &Apps) {
+    pub fn look(&mut self, apps: &Apps, settings: &Settings) {
         self.at = 0;
-        self.hits = self.find(apps);
+        self.hits = self.find(apps, settings);
     }
-    fn find(&self, apps: &Apps) -> Vec<Hit> {
+    fn find(&self, apps: &Apps, settings: &Settings) -> Vec<Hit> {
         let q = self.field.display_text();
         let q = q.trim();
         if q.is_empty() {
@@ -101,6 +120,12 @@ impl Start {
         for r in &self.recent {
             if let Some(s) = search::score_exact(q, &r.name) {
                 found.push((s - 30, Hit { name: r.name.clone(), below: r.place(), goal: Goal::Open(r.path.clone()), icon: None }));
+            }
+        }
+        for c in settings.commands() {
+            // One that does nothing we understand is not worth showing. No slips: it acts at once.
+            if let Some(s) = search::score_exact(q, &c.name).filter(|_| !c.parsed().is_empty()) {
+                found.push((s + 20, Hit { name: c.name.clone(), below: told(&c), goal: Goal::Command(c), icon: Some(Icon::Scene) }));
             }
         }
         found.sort_by_key(|f| std::cmp::Reverse(f.0));
@@ -200,6 +225,7 @@ fn hit<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, i: usize, h: &'a Hit) {
     let art = match (&h.icon, &h.goal) {
         (Some(i), _) => Art::Tile(*i, rgb(0x43474a)),
         (None, Goal::App(id) | Goal::Open(id) | Goal::Copy(id)) => cx.m.pictures.art(id),
+        (None, Goal::Command(_)) => Art::Tile(Icon::Scene, rgb(0x43474a)),
     };
     page.part(at, (chosen, art.key(), &h.name, &h.below), move |ui| {
         let (a, th) = (ui.area(), ui.t);
@@ -292,21 +318,32 @@ mod tests {
     fn the_app_that_is_used_comes_first_and_the_web_last() {
         let mut s = Start { used: vec!["cal".into()], ..Default::default() };
         s.field.set("cal");
-        s.look(&apps());
+        s.look(&apps(), &Settings::default());
         assert_eq!(names(&s), ["Calendario", "Calculadora", "Buscar “cal”"]);
         s.field.set("  ");
-        s.look(&apps());
+        s.look(&apps(), &Settings::default());
         assert!(s.hits.is_empty());
     }
     #[test]
     fn it_calculates_and_opens_addresses() {
         let mut s = Start::default();
         s.field.set("12*4");
-        s.look(&apps());
+        s.look(&apps(), &Settings::default());
         assert_eq!((s.hits[0].name.as_str(), &s.hits[0].goal), ("48", &Goal::Copy("48".into())));
         s.field.set("github.com/rust-lang");
-        s.look(&apps());
+        s.look(&apps(), &Settings::default());
         assert_eq!(s.hits[0].goal, Goal::Open("https://github.com/rust-lang".into()));
+    }
+    #[test]
+    fn commands_are_found_and_say_what_they_do() {
+        let mut s = Start::default();
+        s.field.set("noche");
+        s.look(&apps(), &Settings::default());
+        assert_eq!((s.hits[0].name.as_str(), s.hits[0].below.as_str()), ("Noche", "No molestar activado · luz nocturna activada · volumen 20 %"));
+        assert!(matches!(&s.hits[0].goal, Goal::Command(c) if c.steps.len() == 3));
+        let none = Settings { commands: Some(vec![Command { name: "Noche".into(), steps: vec!["dance".into()] }]), ..Default::default() };
+        s.look(&apps(), &none);
+        assert_eq!(s.hits.len(), 1);
     }
     #[test]
     fn the_selection_stays_within_the_list() {
@@ -314,7 +351,7 @@ mod tests {
         s.step(true);
         assert_eq!(s.at, 0);
         s.field.set("cal");
-        s.look(&apps());
+        s.look(&apps(), &Settings::default());
         (0..9).for_each(|_| s.step(true));
         assert_eq!(s.at, 2);
         s.step(false);

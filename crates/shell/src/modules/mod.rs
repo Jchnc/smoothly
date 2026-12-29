@@ -4,6 +4,7 @@ pub mod ai;
 pub mod apps;
 pub mod calendar;
 pub mod controls;
+pub mod custom;
 pub mod media;
 pub mod menu;
 pub mod notes;
@@ -81,6 +82,7 @@ pub struct Model {
     pub timer: timer::Timer,
     pub performance: performance::Performance,
     pub ai: ai::Ai,
+    pub custom: Option<smoothly_core::custom::Custom>,
     pub controls: controls::Controls,
     pub notes: notes::Notes,
     pub calendar: calendar::Calendar,
@@ -107,6 +109,7 @@ impl Model {
             timer: Default::default(),
             performance: Default::default(),
             ai: Default::default(),
+            custom: None,
             controls: Default::default(),
             notes: Default::default(),
             calendar: Default::default(),
@@ -131,6 +134,8 @@ pub struct Cx<'a> {
     pub hot: Option<&'a Act>,
     /// The screen it is for.
     pub screen: isize,
+    /// How wide that is, in units.
+    pub room: f32,
 }
 impl<'a> Cx<'a> {
     pub fn t(&self) -> &'a Theme {
@@ -171,6 +176,7 @@ pub fn island<'a>(cx: Cx<'a>, i: Island) -> Page<'a> {
         Island::Apps => apps::island(cx),
         Island::Performance => performance::island(cx),
         Island::Ai => ai::island(cx),
+        Island::Custom => custom::island(cx),
         Island::Controls => controls::island(cx),
         Island::Clock => calendar::island(cx),
         Island::Pill => Page::new(pill::WIDTH, theme::BAR),

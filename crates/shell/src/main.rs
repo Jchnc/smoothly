@@ -72,6 +72,7 @@ fn main() {
         "--try" => run(app::Run { trial: true }),
         "--render" => prepare().and_then(|_queue| render::run(&args[1..])),
         "--stage" => prepare().and_then(|_queue| stage::run(&args[1..], false)),
+        "--bench" => prepare().and_then(|_queue| stage::bench()),
         "--film" => prepare().and_then(|_queue| stage::run(&args[1..], true)),
         "--guard" => {
             guard::detach(arg(1).parse().unwrap_or(0), arg(2) == "--try");

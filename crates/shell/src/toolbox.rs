@@ -21,8 +21,6 @@ use std::path::PathBuf;
 const FOLDS: u64 = 280;
 /// A capture is said for longer than other things: something can be done with it.
 const SAYS: u64 = 4500;
-/// Between two looks of the magnifying glass.
-pub const LOOKS: u64 = 16;
 
 /// A capture that has been copied.
 pub struct Taken {
@@ -129,14 +127,7 @@ impl App {
     /// What is open has gone: begin.
     pub fn begin(&mut self) {
         self.overlay.gone = None;
-        let Some(w) = self.overlay.wanted.take() else {
-            // The magnifying glass shows what is there now.
-            if let Some(s) = self.overlay.snip.as_mut().filter(|s| s.runs()) {
-                let _ = s.follow();
-                self.later(Tick::Snip, LOOKS);
-            }
-            return;
-        };
+        let Some(w) = self.overlay.wanted.take() else { return };
         let monitors: Vec<Monitor> = self.screens.iter().map(|s| s.m.clone()).collect();
         match w {
             Wanted::Aim(aim) => {
@@ -144,9 +135,6 @@ impl App {
                 match Snip::new(&self.gfx, self.m.theme, self.motion, self.m.settings.look.size, &monitors, aim, util::cursor()) {
                     Ok(s) => {
                         s.focus();
-                        if s.runs() {
-                            self.later(Tick::Snip, LOOKS);
-                        }
                         self.overlay.snip = Some(s);
                     }
                     Err(e) => eprintln!("snip: {e}"),
@@ -221,7 +209,7 @@ impl App {
         };
         let monitors: Vec<Monitor> = self.screens.iter().map(|s| s.m.clone()).collect();
         // Around a whole screen there is nothing to be told apart.
-        let edge = if whole { None } else { Edge::new(&self.gfx, &self.m.theme, self.m.settings.look.size, &monitors, a).ok() };
+        let edge = if whole { None } else { Edge::new(&self.gfx, self.m.settings.look.size, &monitors, a).ok() };
         self.overlay.film = Some((film::start(a, to, self.link.post(Msg::Filmed)), edge));
         self.m.tools.film = Some(self.clock());
         self.later(Tick::Second, 0);

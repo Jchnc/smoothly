@@ -296,11 +296,6 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
             wait(screen, Instant::now() + Duration::from_millis(ms));
             capture(at.x, at.y, w, h).map_or(Ok(()), |p| save_png(&dir.join(format!("{name}-{n}.png")), &p))
         };
-        if *aim == Aim::Zoom {
-            wait(&mut screen, Instant::now() + Duration::from_millis(100));
-            snip.follow()?;
-            snip.reveal();
-        }
         take(&mut screen, "a", 250)?;
         if path.len() > 1 {
             let (x, y) = first;
@@ -315,7 +310,7 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
         snip.leave();
         take(&mut screen, "c", 60)?;
     }
-    let edge = Edge::new(&gfx, &m.theme, 1.0, std::slice::from_ref(&at), smoothly_platform::screen::Area::new(at.x + 300, at.y + 150, 500, 300))?;
+    let edge = Edge::new(&gfx, 1.0, std::slice::from_ref(&at), smoothly_platform::screen::Area::new(at.x + 300, at.y + 150, 500, 300))?;
     edge.reveal();
     wait(&mut screen, Instant::now() + Duration::from_millis(300));
     if let Some(p) = capture(at.x, at.y, w, h) {
@@ -339,5 +334,49 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
     drop(screen);
     win::destroy(ground);
     win::destroy(unused);
+    Ok(())
+}
+
+/// How long each tool that lies over the screen takes to come, and to follow the pointer.
+pub fn bench() -> Result<()> {
+    let main = util::monitors().into_iter().find(|m| m.primary).ok_or_else(Error::from_thread)?;
+    win::register()?;
+    let gfx = Gfx::new()?;
+    let m = sample::model(&gfx, 2);
+    let motion = view(&m, &Shown::default()).motion;
+    let pump = |until: Instant| unsafe {
+        let mut g = MSG::default();
+        loop {
+            while PeekMessageW(&mut g, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&g);
+            }
+            if Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+    };
+    for (name, aim) in [("area", Aim::Area(Use::Capture)), ("window", Aim::Window(Use::Capture)), ("measure", Aim::Measure), ("color", Aim::Color), ("zoom", Aim::Zoom)] {
+        let since = Instant::now();
+        let mut s = Snip::new(&gfx, m.theme, motion, 1.0, std::slice::from_ref(&main), aim, (main.x + 300, main.y + 200))?;
+        let came = since.elapsed();
+        pump(Instant::now() + Duration::from_millis(300));
+        if matches!(aim, Aim::Area(_)) {
+            s.input(&Ev::Press(0, Button::Left, main.x + 300, main.y + 200));
+        }
+        println!("begin {name}");
+        let mut took = vec![];
+        for i in 0..500 {
+            let a = i as f32 / 40.0;
+            let at = (main.x + main.w / 2 + (a.cos() * main.w as f32 * 0.4) as i32, main.y + main.h / 2 + (a.sin() * main.h as f32 * 0.4) as i32);
+            let t = Instant::now();
+            s.input(&Ev::Move(0, at.0, at.1));
+            took.push(t.elapsed().as_secs_f32() * 1000.0);
+            pump(t + Duration::from_millis(4));
+        }
+        took.sort_by(f32::total_cmp);
+        println!("{name}: comes in {:.0} ms, follows in {:.2} ms, slowest {:.2} ms", came.as_secs_f32() * 1000.0, took[took.len() / 2], took[took.len() - 5]);
+        s.leave();
+    }
     Ok(())
 }

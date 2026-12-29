@@ -174,6 +174,10 @@ impl Layer {
             Ok(())
         }
     }
+    /// A finished picture, pixel for pixel.
+    pub fn still(&self, w: u32, h: u32, bgra: &[u8]) -> Result<()> {
+        self.paint(w as f32, h as f32, 1.0, |p| p.raw(w, h, bgra))
+    }
     /// Pixels that scale with the visual, for things that get magnified.
     pub fn stretch(&self) -> Result<()> {
         self.brush.SetStretch(CompositionStretch::Fill)
@@ -181,6 +185,17 @@ impl Layer {
     /// The device was replaced since this was painted.
     pub fn stale(&self) -> bool {
         self.painted.get() != self.gfx.generation()
+    }
+    /// The same picture for somewhere else, as large as it is.
+    pub fn again(&self) -> Result<CompositionSurfaceBrush> {
+        let b = self.gfx.compositor.CreateSurfaceBrush()?;
+        if let Some(s) = &*self.surface.borrow() {
+            b.SetSurface(s)?;
+        }
+        b.SetStretch(CompositionStretch::None)?;
+        b.SetHorizontalAlignmentRatio(0.0)?;
+        b.SetVerticalAlignmentRatio(0.0)?;
+        Ok(b)
     }
     pub fn brush(&self) -> &CompositionSurfaceBrush {
         &self.brush

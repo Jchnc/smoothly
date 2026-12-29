@@ -125,6 +125,14 @@ pub fn grab(a: Area) -> Option<Pixels> {
     c.look(a.x, a.y, false).then(|| c.pixels())
 }
 
+/// Several parts at the same moment.
+pub fn grab_all(of: &[Area]) -> Vec<Option<Pixels>> {
+    std::thread::scope(|s| {
+        let all: Vec<_> = of.iter().map(|a| s.spawn(|| grab(*a))).collect();
+        all.into_iter().map(|t| t.join().ok().flatten()).collect()
+    })
+}
+
 /// Where Windows keeps captures, or films. It is made if it is not there yet.
 pub fn folder(films: bool) -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{FOLDERID_Screenshots, FOLDERID_Videos};
@@ -165,8 +173,12 @@ impl Pixels {
     }
     pub fn crop(&self, a: Area) -> Pixels {
         let Some(a) = a.within(&Area::new(0, 0, self.w as i32, self.h as i32)) else { return Pixels { w: 0, h: 0, bgra: vec![] } };
-        let row = |y: i32| ((y as usize * self.w as usize + a.x as usize) * 4, a.w as usize * 4);
-        let bgra = (a.y..a.y + a.h).flat_map(|y| self.bgra[row(y).0..row(y).0 + row(y).1].iter().copied()).collect();
+        let long = a.w as usize * 4;
+        let mut bgra = Vec::with_capacity(long * a.h as usize);
+        for y in a.y..a.y + a.h {
+            let from = (y as usize * self.w as usize + a.x as usize) * 4;
+            bgra.extend_from_slice(&self.bgra[from..from + long]);
+        }
         Pixels { w: a.w as u32, h: a.h as u32, bgra }
     }
     /// From one point to where the colour changes on each side: how large what lies there is.

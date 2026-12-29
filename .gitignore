@@ -4,3 +4,4 @@
 # Personal notes
 *.local.md
 private.local.txt
+/design/

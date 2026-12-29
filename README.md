@@ -1,40 +1,83 @@
+<div align="center">
+
 # Smoothly
 
-A personal shell for Windows 11: a floating bar of glass islands, and a panel that springs out of each one.
-Written in Rust. The program decides where things go; the Windows compositor moves them.
+**The Windows 11 taskbar, as islands of glass.**
 
-## Build
+A floating bar where every island opens one thing, and springs back when you are done with it.
 
-Needs Rust 1.90+ and the Visual Studio Build Tools with a Windows SDK.
+[**Download for Windows 11**](https://github.com/Jchnc/smoothly/releases/latest/download/smoothly.exe) · [All releases](https://github.com/Jchnc/smoothly/releases) · [Report a problem](https://github.com/Jchnc/smoothly/issues)
 
-```
-cargo build --profile fast        # day-to-day
-cargo build --release             # what gets installed
-cargo test --workspace
-```
+<img src="docs/smoothly.gif" width="100%" alt="The bar: Start, music, performance, controls and a notification open one after another, islands join, and the rounding changes live">
 
-## Run
+</div>
 
-```
-smoothly --try                    # beside the Windows taskbar: hides nothing, takes no keys
-smoothly --restore                # bring the Windows taskbar back
-smoothly --install                # copy it to your programs, with a shortcut in Start
-smoothly --render out             # paint every panel to PNG files with sample data
-smoothly --help
-```
+## What it does
 
-Settings live in `%LOCALAPPDATA%\Smoothly\settings.toml`. Most of them are in the settings panel: right-click the bar.
-Right-click Start for the tools of Windows; shutting down is at the foot of its panel, or a word away in the search.
-Drag an island between two others to move it, or onto another one to make the two one piece of glass; the menu of an island, or the page of the islands in the settings, joins and parts them too.
-The strip at the end of the bar clears the desktop and brings the windows back.
-Turn the wheel over the media island to change the volume. The pins in the performance panel choose what its island shows. Monitors that take no brightness commands are dimmed with a
-veil that stays out of screenshots.
-The file is read again whenever it changes. Set `SMOOTHLY_HOME` to use another folder.
+| | |
+|---|---|
+| **Start** | Apps, recent files and one search for apps, files, Windows settings, sums and your own commands |
+| **Music** | What is playing, volume with the wheel, and notifications that stay inside the bar |
+| **Performance** | Processor, graphics, memory, disk and network. Pin the ones you want on the bar |
+| **AI assistants** | What is left of your Claude and Codex limits, and whether it lasts at this pace |
+| **Controls** | Sound, a mixer per app, brightness of every monitor, Bluetooth, night light |
+| **Clock** | Notifications, calendar and a timer |
+| **Alt + Tab** | Live windows; type to filter them |
 
-### Commands and scenes
+<p align="center">
+  <img src="docs/start.webp" width="32%" alt="Start">
+  <img src="docs/performance.webp" width="32%" alt="Performance">
+  <img src="docs/controls.webp" width="32%" alt="Controls">
+  <img src="docs/ai.webp" width="32%" alt="AI assistants">
+  <img src="docs/calendar.webp" width="32%" alt="Notifications and calendar">
+  <img src="docs/settings.webp" width="32%" alt="Settings">
+</p>
+
+**Make it yours.** Accent, rounding, darkness and size change while you drag. Drop an island onto another one to make
+the two a single piece of glass, or between two to move it. Each monitor has its own islands. English and Spanish.
+
+**Light.** Native Rust, no browser inside. The Windows compositor moves everything, so the animations go on even while the
+program is busy.
+
+**It stays.** A small second process watches over the bar: if it ever fails or hangs, it starts again, and if it cannot,
+your Windows taskbar comes back.
+
+## Install
+
+1. Download [`smoothly.exe`](https://github.com/Jchnc/smoothly/releases/latest/download/smoothly.exe) and open it.
+2. Choose **Yes** to install it, or **No** to try it beside the Windows taskbar without changing anything.
+
+It installs for your user alone and needs no administrator rights. Remove it like any other app, from *Installed apps*.
+
+> [!NOTE]
+> The program is not signed, so Windows may say *"Windows protected your PC"*. Choose **More info → Run anyway**.
+> Each release is built from this repository by [GitHub Actions](.github/workflows/release.yml) and lists its SHA-256.
+
+It takes the place of the taskbar, so close other programs that do the same, such as Smooth, before you start it.
+
+### Updates
+
+Smoothly looks for a new version every few hours, checks it against the SHA-256 that GitHub gives, and puts it in place at
+the next start, or right away if you choose *Update* in the menu of the bar. If a new version keeps failing, the one before
+comes back by itself. You can switch this off in *Settings → System*.
+
+### Privacy
+
+No account and no telemetry. By itself it connects to one place, GitHub, to look for updates.
+Your settings stay in `%LOCALAPPDATA%\Smoothly`.
+
+## Good to know
+
+- Right-click the bar for its menu and settings, an island to join or hide it, and Start for the tools of Windows.
+- The strip at the end of the bar shows the desktop, and brings the windows back.
+- Monitors that take no brightness commands are dimmed with a veil that stays out of screenshots.
+- If the taskbar of Windows is ever missing, run `smoothly --restore`.
+
+<details>
+<summary><b>Commands and scenes</b></summary>
 
 Type the name of a command in Start to run it. *Work*, *Game* and *Night* are there from the beginning; a list of your
-own replaces them:
+own in `settings.toml` replaces them. The file is read again whenever it changes.
 
 ```toml
 [[commands]]
@@ -49,7 +92,10 @@ do = ['open D:\Notes', 'run "C:\Tools\editor.exe" --new']
 Steps: `open <file, folder or address>`, `run <program> <arguments>`, `volume 0–100`, `brightness 0–100`,
 `do-not-disturb on|off`, `night-light on|off`, `microphone on|off`.
 
-### An island of your own
+</details>
+
+<details>
+<summary><b>An island of your own</b></summary>
 
 It shows what a file contains or a program prints, as JSON. Only `text` is needed:
 
@@ -63,13 +109,24 @@ file = 'D:\status.json'       # or: command = 'powershell -NoProfile -File D:\st
 every = 30                    # seconds
 ```
 
-Then switch it on for the screens you want, in the settings panel.
+Then switch it on for the screens you want, in the settings.
 
-### Trying several screens
+</details>
 
-`SMOOTHLY_SPLIT=3 smoothly --try` cuts the main monitor into three.
+## Build it
 
-## Layout
+Needs Rust 1.90 or later and the Visual Studio Build Tools with a Windows SDK.
+
+```
+cargo build --profile fast               # for daily work
+cargo test --workspace
+target\fast\smoothly.exe --try           # beside the Windows taskbar: hides nothing, takes no keys
+target\fast\smoothly.exe --render out    # every panel as a picture, with invented data
+target\fast\smoothly.exe --help
+```
+
+`SMOOTHLY_HOME` uses another folder for the settings, and `SMOOTHLY_SPLIT=3` cuts the main monitor into three to try
+several screens. To publish a version, set it in `Cargo.toml` and push a tag such as `v1.2.3`.
 
 | Crate | Purpose |
 |---|---|
@@ -80,8 +137,7 @@ Then switch it on for the screens you want, in the settings panel.
 | `platform` | Everything asked of Windows, one module per feature |
 | `shell` | The bar, its islands and their panels |
 
-`PLAN.md` holds the plan (Spanish) and `design/islas-vivas.html` the approved design.
+## Licence and thanks
 
-## Licence
-
-GPL-3.0. Built on parts of [Smooth](https://github.com/fursonek/smooth); see `NOTICE.md`.
+[GPL-3.0](LICENSE). Smoothly started from parts of [Smooth](https://github.com/fursonek/smooth), the project that
+inspired it; [NOTICE.md](NOTICE.md) says which.

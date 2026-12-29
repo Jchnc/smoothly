@@ -1,0 +1,26 @@
+# Push a tag such as v1.2.3, the same as the version in Cargo.toml, and it is built and published.
+# Every installed copy finds it there within a few hours.
+name: Release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag names this version
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: cargo test --workspace
+      - run: ./tools/release.ps1
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd target/dist/release
+          sha256sum smoothly.exe | sed 's/\*/ /' > smoothly.exe.sha256
+          gh release create "$GITHUB_REF_NAME" smoothly.exe smoothly.exe.sha256 --verify-tag --title "Smoothly ${GITHUB_REF_NAME#v}" --generate-notes

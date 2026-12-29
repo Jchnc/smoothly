@@ -5,22 +5,39 @@ on:
   push:
     tags: ['v*.*.*']
 permissions:
-  contents: write
+  contents: read
 jobs:
-  release:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --workspace
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - name: The tag names this version
         shell: bash
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      - run: cargo test --workspace
       - run: ./tools/release.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: smoothly
+          path: target/dist/release/smoothly.exe
+          if-no-files-found: error
+  publish:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: smoothly
       - name: Publish
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          cd target/dist/release
-          sha256sum smoothly.exe | sed 's/\*/ /' > smoothly.exe.sha256
+          sha256sum smoothly.exe > smoothly.exe.sha256
           gh release create "$GITHUB_REF_NAME" smoothly.exe smoothly.exe.sha256 --verify-tag --title "Smoothly ${GITHUB_REF_NAME#v}" --generate-notes

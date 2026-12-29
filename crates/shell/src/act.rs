@@ -212,6 +212,8 @@ pub enum Act {
     Join(isize, Island, Island),
     /// Give an island glass of its own.
     Split(isize, Island),
+    /// All that share their glass with this one get their own.
+    Scatter(isize, Island),
     /// Whose islands the settings are about.
     SettingsFor(isize),
     EditSettings,

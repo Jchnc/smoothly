@@ -26,8 +26,8 @@ pub struct Ties {
     pub island: Option<Island>,
     /// Its neighbours on glass of their own, to the left and to the right.
     pub beside: Vec<Island>,
-    /// It shares its glass already.
-    pub joined: bool,
+    /// How many there are on its glass.
+    pub together: usize,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
@@ -64,8 +64,11 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
                 let name = super::options::called(*i).1;
                 out.push((Icon::Link, t(format!("Unir con {name}"), format!("Join with {name}")), Act::Join(ties.screen, own, *i)));
             }
-            if ties.joined {
+            if ties.together > 1 {
                 out.push((Icon::Cut, t("Separar esta isla", "Give it its own glass").into(), Act::Split(ties.screen, own)));
+            }
+            if ties.together > 2 {
+                out.push((Icon::Cut, t("Separar todas", "Part all of them").into(), Act::Scatter(ties.screen, own)));
             }
         }
         if let State::Ready(v) = m.update {

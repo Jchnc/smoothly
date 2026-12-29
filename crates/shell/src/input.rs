@@ -9,12 +9,13 @@ use crate::lang::t;
 use crate::modules::menu::{Menu, Of, Ties};
 use crate::modules::switcher::Switcher;
 use crate::modules::{jobs, pill, start, start::Goal};
-use crate::place::{self, Aim};
+use crate::place::{self, Aim, Load};
 use crate::screen::Id;
 use crate::win::{self, Button, Cursor, Ev, Ime};
 use smoothly_core::commands::{Command, Step};
 use smoothly_core::edit::Move;
 use smoothly_core::jobs::{From, Jobs};
+use smoothly_core::rect;
 use smoothly_core::settings::{flip, Island, Look, Row};
 use smoothly_core::tasks;
 use smoothly_platform::keys::{self, Key};
@@ -45,7 +46,7 @@ impl App {
         match e {
             Ev::Move(h, x, y) => {
                 self.pointer = Some((h, x, y));
-                if self.carry(x) {
+                if self.carry(x, y) {
                     return;
                 }
                 match self.held.clone() {
@@ -298,7 +299,7 @@ impl App {
         let left = at(own.first()).and_then(|n| n.checked_sub(1));
         let right = at(own.last()).map(|n| n + 1);
         let beside = [left, right].into_iter().flatten().filter_map(|n| all.get(n)).map(|a| a.0).collect();
-        Ties { screen, island: Some(island), beside, joined: own.len() > 1 }
+        Ties { screen, island: Some(island), beside, together: own.iter().filter(|i| **i != Island::Bubble).count() }
     }
     fn press(&mut self, h: isize, b: Button, x: i32, y: i32) {
         // It closes the menu that a program shows over the panel, as a click beside any menu does.
@@ -311,8 +312,14 @@ impl App {
         }
         // Any island can be taken by any part of it.
         if let (Button::Left, Some((screen, Id::Island(island)))) = (b, self.over) {
-            let inside = self.screen(screen).and_then(|s| Some(s.point(x, y).0 - s.plate(island)?.1.x));
-            self.grip = inside.map(|inside| Grip { screen, island, plan: Default::default(), aim: Aim::Home, joined: false, from: x, inside, carried: None });
+            // One that shares its glass comes out alone. With Shift all of them come along.
+            let taken = self.screen(screen).and_then(|s| {
+                let (on, at) = s.plate(island)?;
+                let whole = win::held(VK_SHIFT) || on.iter().filter(|i| **i != Island::Bubble).count() < 2;
+                let own = if whole { at } else { s.plan().islands.iter().find(|i| i.0 == island)?.1 };
+                Some((whole, s.point(x, y).0 - own.x))
+            });
+            self.grip = taken.map(|(whole, inside)| Grip { screen, island, whole, plan: Default::default(), aim: Aim::Home, joined: false, from: (x, y), inside, carried: None });
             win::capture(Some(h));
         }
         let Some((screen, hit)) = self.hover.clone() else {
@@ -339,24 +346,31 @@ impl App {
         }
     }
     /// The island that is held comes along. Returns whether there is one.
-    fn carry(&mut self, x: i32) -> bool {
+    fn carry(&mut self, x: i32, y: i32) -> bool {
         let Some(g) = self.grip.clone() else { return false };
         let Some((s, name, primary)) = self.screen(g.screen).map(|s| (s, s.m.name.clone(), s.m.primary)) else { return false };
-        let at = s.point(x, 0).0;
-        if g.carried.is_none() && (at - s.point(g.from, 0).0).abs() < TAKEN {
+        let ((at, high), from) = (s.point(x, y), s.point(g.from.0, g.from.1));
+        let by = (at - from.0, high - from.1);
+        if g.carried.is_none() && by.0.abs() < TAKEN && (g.whole || by.1 > -TAKEN) {
             return false;
         }
         let plan = if g.carried.is_none() { s.plan() } else { g.plan };
-        let aim = plan.aim(g.island, at);
-        let own = s.plate(g.island).map_or(0.0, |p| p.1.w);
-        let left = (at - g.inside).min(s.room.w - s.room.gap - own).max(s.room.gap);
+        let aim = plan.aim(Load { island: g.island, whole: g.whole, by }, at);
         let before = g.carried.as_ref().map(|c| c.0.clone());
         let joined = g.joined && aim.joins();
         let row = match before {
             // The others stay as they are until it is clear that it is no passing by.
             Some(row) if aim.joins() && !joined => row,
             _ if aim.joins() && !joined => self.m.settings.row(&name, primary),
-            _ => place::put_down(&self.m.settings.row(&name, primary), g.island, aim),
+            _ => place::put_down(&self.m.settings.row(&name, primary), g.island, g.whole, aim),
+        };
+        let glass = plan.plates.iter().find(|p| p.0.contains(&g.island)).map_or(rect(at, 0.0, 0.0, 0.0), |p| p.1);
+        let left = if !g.whole && row.block(g.island).len() > 1 {
+            // It still holds on to the others.
+            place::give(glass.x, by.0)
+        } else {
+            let own = if g.whole { glass.w } else { plan.islands.iter().find(|i| i.0 == g.island).map_or(0.0, |i| i.1.w) };
+            (at - g.inside).min(s.room.w - s.room.gap - own).max(s.room.gap)
         };
         if g.carried.is_none() {
             let _ = s.lift(g.island);
@@ -383,7 +397,7 @@ impl App {
     pub fn fuse(&mut self) {
         let Some(g) = self.grip.clone().filter(|g| g.aim.joins()) else { return };
         let (Some((_, left)), Some(row)) = (g.carried, self.row_of(g.screen)) else { return };
-        self.grip = Some(Grip { joined: true, carried: Some((place::put_down(&row, g.island, g.aim), left)), ..g });
+        self.grip = Some(Grip { joined: true, carried: Some((place::put_down(&row, g.island, g.whole, g.aim), left)), ..g });
         self.dirty = true;
     }
     fn row_of(&self, screen: isize) -> Option<Row> {
@@ -398,7 +412,7 @@ impl App {
             return false;
         }
         // It counts what it is let go over, however short that was.
-        self.arrange(g.screen, |r| *r = place::put_down(r, g.island, g.aim));
+        self.arrange(g.screen, |r| *r = place::put_down(r, g.island, g.whole, g.aim));
         self.dirty = true;
         self.point();
         true
@@ -742,6 +756,7 @@ impl App {
             }
             Act::Join(screen, a, b) => self.arrange(screen, |r| if r.block(a).contains(&b) { r.cut(a, b) } else { r.connect(a, b) }),
             Act::Split(screen, i) => self.arrange(screen, |r| r.split(i)),
+            Act::Scatter(screen, i) => self.arrange(screen, |r| r.scatter(i)),
             Act::SettingsFor(s) => self.m.options.screen = Some(s),
             Act::EditSettings => {
                 self.close(false);

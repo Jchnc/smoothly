@@ -140,6 +140,16 @@ impl Row {
             let last = block.iter().rfind(|x| **x != i).and_then(|l| self.islands.iter().position(|x| x == l));
             self.islands.insert(last.map_or(0, |l| l + 1), i);
         }
+        self.free(i);
+    }
+    /// Give glass of its own to every one of those that share it with this one.
+    pub fn scatter(&mut self, i: Island) {
+        let block = self.block(i);
+        self.joined.iter_mut().for_each(|j| j.retain(|x| !block.contains(x)));
+        self.mend();
+    }
+    /// Take one out of the glass it shares, wherever it goes then. The others stay together.
+    pub fn free(&mut self, i: Island) {
         self.joined.iter_mut().for_each(|j| j.retain(|x| *x != i));
         self.mend();
     }
@@ -724,6 +734,9 @@ mod tests {
         assert_eq!((s.block(Performance), s.block(Ai)), (vec![Performance, Tray], vec![Ai]));
         s.split(Tray);
         assert_eq!(s.joined, Vec::<Vec<Island>>::new());
+        let mut apart = r.clone();
+        apart.scatter(Ai);
+        assert_eq!((apart.islands, apart.joined.len()), (r.islands.clone(), 0));
         // One that is hidden comes back to its own, and no stranger gets between them.
         r.toggle(Ai);
         r.toggle(Ai);

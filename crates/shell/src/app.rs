@@ -121,12 +121,14 @@ pub struct Held {
 pub struct Grip {
     pub screen: isize,
     pub island: Island,
+    /// All of its glass comes along, and not only the island itself.
+    pub whole: bool,
     pub plan: Plan,
     /// What letting go of it now would do, and whether that is shown as one piece of glass already.
     pub aim: Aim,
     pub joined: bool,
-    /// Where it was taken, on the desktop, and how far from its left end in units.
-    pub from: i32,
+    /// Where it was taken, on the desktop, and how far from the left end of what moves, in units.
+    pub from: (i32, i32),
     pub inside: f32,
     /// The order meanwhile, and where its left end is. Not there: it has not been moved yet.
     pub carried: Option<(Row, f32)>,

@@ -139,12 +139,72 @@ pub struct Plan {
 }
 /// This share of a piece of glass at either end is for going past it, and no more than so many units.
 const EDGE: (f32, f32) = (0.2, 26.0);
+/// So far an island has to be pulled away from those it shares its glass with, before it comes off.
+const TUG: f32 = 22.0;
+/// How much of that the glass gives way until then.
+const GIVES: f32 = 0.3;
+
+/// What is being carried.
+#[derive(Clone, Copy, Debug)]
+pub struct Load {
+    pub island: Island,
+    /// All of its glass, and not only the island itself.
+    pub whole: bool,
+    /// How far the pointer has come since, to the right and down.
+    pub by: (f32, f32),
+}
+/// Where the glass is while one of its islands is pulled at, but not hard enough yet.
+pub fn give(x: f32, by: f32) -> f32 {
+    x + by.clamp(-TUG, TUG) * GIVES
+}
 impl Plan {
+    /// What it does to an island to be pulled at while it still is above its own glass.
+    fn pulled(&self, l: Load, x: f32, (on, at): (&[Island], Rect), rest: &[Island]) -> Aim {
+        let (first, last) = (rest[0], rest[rest.len() - 1]);
+        let (leads, ends) = (on[0] == l.island, on[on.len() - 1] == l.island);
+        // Away from the others, or up and out of the row.
+        let (left, right, up) = (leads && l.by.0 < -TUG, ends && l.by.0 > TUG, l.by.1 < -TUG);
+        if left || up && !ends && (leads || x < at.cx()) {
+            return Aim::Before(first);
+        }
+        if right || up {
+            return Aim::After(last);
+        }
+        let mut on = self.islands.iter().filter(|i| on.contains(&i.0) && i.0 != Island::Bubble);
+        let Some((i, r)) = on.find(|i| x <= i.1.right()).copied() else { return Aim::Home };
+        if i == l.island {
+            return Aim::Home;
+        }
+        let edge = (at.w * EDGE.0).min(EDGE.1);
+        if x < at.x + edge {
+            return Aim::Before(first);
+        }
+        if x > at.right() - edge {
+            return Aim::After(last);
+        }
+        // Among its own it only changes places.
+        let own = self.islands.iter().find(|i| i.0 == l.island).map_or(x, |i| i.1.cx());
+        match x < r.cx() {
+            true if own < x && rest.iter().find(|b| self.right_of(**b, own)) == Some(&i) => Aim::Home,
+            false if own > x && rest.iter().rfind(|b| !self.right_of(**b, own)) == Some(&i) => Aim::Home,
+            true => Aim::Left(i),
+            false => Aim::Right(i),
+        }
+    }
+    fn right_of(&self, i: Island, x: f32) -> bool {
+        self.islands.iter().any(|a| a.0 == i && a.1.x > x)
+    }
     /// What an island that is carried is meant for, with the pointer at `x`: the glass under it, or a gap.
-    pub fn aim(&self, carried: Island, x: f32) -> Aim {
+    pub fn aim(&self, l: Load, x: f32) -> Aim {
+        let carried = l.island;
         let mut last = None;
         for (on, at) in &self.plates {
-            let (own, first, end) = (on.contains(&carried), on[0], on[on.len() - 1]);
+            let rest: Vec<Island> = on.iter().copied().filter(|i| on.contains(&carried) && !l.whole && *i != carried && *i != Island::Bubble).collect();
+            // Those it was taken from are like any other glass, but for what is above itself.
+            let (own, first, end) = match rest[..] {
+                [] => (on.contains(&carried), on[0], on[on.len() - 1]),
+                [first, ..] => (false, first, rest[rest.len() - 1]),
+            };
             if x < at.x {
                 // In the gap before it, or before them all.
                 return match last {
@@ -154,6 +214,9 @@ impl Plan {
                 };
             }
             if x <= at.right() {
+                if !rest.is_empty() {
+                    return self.pulled(l, x, (on, *at), &rest);
+                }
                 let edge = (at.w * EDGE.0).min(EDGE.1);
                 return if own {
                     Aim::Home
@@ -176,16 +239,19 @@ impl Plan {
         last.unwrap_or(Aim::Home)
     }
 }
-/// The row once the glass with `carried` has been let go there.
-pub fn put_down(row: &Row, carried: Island, aim: Aim) -> Row {
-    let own = row.block(carried);
+/// The row once `carried`, or the `whole` glass with it, has been let go there.
+pub fn put_down(row: &Row, carried: Island, whole: bool, aim: Aim) -> Row {
+    let own = if whole { row.block(carried) } else { vec![carried] };
     let (i, after) = match aim {
         Aim::Home => return row.clone(),
         Aim::Before(i) | Aim::Left(i) => (i, false),
         Aim::After(i) | Aim::Right(i) => (i, true),
     };
-    let other = row.block(i);
     let mut out = row.clone();
+    if !whole {
+        out.free(carried);
+    }
+    let other = out.block(i);
     out.islands.retain(|x| !own.contains(x));
     let Some(at) = out.islands.iter().position(|x| *x == i) else { return row.clone() };
     let at = at + after as usize;
@@ -261,12 +327,52 @@ mod tests {
         }
         p
     }
+    fn all(island: Island) -> Load {
+        Load { island, whole: true, by: (0.0, 0.0) }
+    }
+    /// Pull `i` out of its glass by so much, starting from its middle.
+    fn pull(row: &Row, i: Island, by: (f32, f32)) -> Row {
+        let p = plan(row);
+        let x = p.islands.iter().find(|a| a.0 == i).unwrap().1.cx() + by.0;
+        put_down(row, i, false, p.aim(Load { island: i, whole: false, by }, x))
+    }
+    #[test]
+    fn an_island_comes_off_its_glass_with_a_little_pull() {
+        use Island::*;
+        let row = Row { islands: vec![Start, Tray, Controls, Clock, Desktop], joined: vec![vec![Tray, Controls, Clock]] };
+        // They stand at 0, 110, 210, 310 and 420. A tremble changes nothing.
+        for i in [Tray, Controls, Clock] {
+            assert!([(9.0, 0.0), (-9.0, 0.0), (0.0, -9.0), (0.0, 60.0)].into_iter().all(|by| pull(&row, i, by) == row));
+            // Up and out it always comes off, and the others stay together.
+            let up = pull(&row, i, (0.0, -30.0));
+            assert_eq!((up.block(i), up.joined.len(), up.joined[0].len()), (vec![i], 1, 2));
+        }
+        // Away from the others it comes off right where it is.
+        let (l, r) = (pull(&row, Tray, (-30.0, 0.0)), pull(&row, Clock, (30.0, 0.0)));
+        assert!(l.islands == row.islands && r.islands == row.islands);
+        assert_eq!((l.joined, r.joined), (vec![vec![Controls, Clock]], vec![vec![Tray, Controls]]));
+        // And it goes to any other place from there, alone.
+        let far = pull(&row, Clock, (999.0, 0.0));
+        assert_eq!((far.islands, far.joined), (vec![Start, Tray, Controls, Desktop, Clock], vec![vec![Tray, Controls]]));
+        assert_eq!(pull(&row, Tray, (-110.0 + 10.0, 0.0)).block(Tray), [Start, Tray]);
+    }
+    #[test]
+    fn islands_change_places_on_the_glass_they_share() {
+        use Island::*;
+        let row = Row { islands: vec![Tray, Controls, Clock], joined: vec![vec![Tray, Controls, Clock]] };
+        let to = |i, x| pull(&row, i, (x, 0.0));
+        assert_eq!(to(Tray, 80.0), row, "still before the middle of the next one");
+        assert_eq!(to(Tray, 120.0).block(Tray), [Controls, Tray, Clock]);
+        assert_eq!(to(Clock, -120.0).block(Tray), [Tray, Clock, Controls]);
+        // Past the end it is on its own.
+        assert_eq!((to(Tray, 240.0).islands, to(Tray, 240.0).joined), (vec![Controls, Clock, Tray], vec![vec![Controls, Clock]]));
+    }
     #[test]
     fn an_island_goes_past_others_or_becomes_one_with_them() {
         use Island::*;
         let row = Row { islands: vec![Start, Apps, Tray, Clock], joined: vec![] };
         // They stand at 0, 110, 220 and 330.
-        let to = |x: f32| put_down(&row, Start, plan(&row).aim(Start, x));
+        let to = |x: f32| put_down(&row, Start, true, plan(&row).aim(all(Start), x));
         assert!([-50.0, 50.0, 105.0].into_iter().all(|x| to(x) == row));
         assert_eq!(to(115.0).islands, row.islands);
         assert_eq!(to(205.0).islands, [Apps, Start, Tray, Clock]);
@@ -276,20 +382,20 @@ mod tests {
         assert_eq!(to(150.0).block(Start), [Start, Apps]);
         assert_eq!(to(170.0).block(Start), [Apps, Start]);
         assert_eq!(to(350.0 + 20.0).block(Start), [Start, Clock]);
-        assert_eq!(plan(&row).aim(Clock, 215.0), Aim::Before(Tray));
+        assert_eq!(plan(&row).aim(all(Clock), 215.0), Aim::Before(Tray));
     }
     #[test]
     fn islands_that_share_glass_travel_together() {
         use Island::*;
         let row = Row { islands: vec![Start, Apps, Tray, Clock], joined: vec![vec![Apps, Tray]] };
-        assert_eq!(put_down(&row, Tray, plan(&row).aim(Tray, 999.0)).islands, [Start, Clock, Apps, Tray]);
+        assert_eq!(put_down(&row, Tray, true, plan(&row).aim(all(Tray), 999.0)).islands, [Start, Clock, Apps, Tray]);
         for x in 0..45 {
-            let to = put_down(&row, Clock, plan(&row).aim(Clock, x as f32 * 10.0));
+            let to = put_down(&row, Clock, true, plan(&row).aim(all(Clock), x as f32 * 10.0));
             // Nobody gets between the two without becoming one of them.
             assert!(to.block(Apps) == [Apps, Tray] || to.block(Apps).contains(&Clock) && to.block(Apps).contains(&Tray));
             assert_eq!(to.islands.len(), 4);
         }
-        assert_eq!(put_down(&row, Clock, Aim::Right(Apps)).block(Apps), [Apps, Clock, Tray]);
+        assert_eq!(put_down(&row, Clock, true, Aim::Right(Apps)).block(Apps), [Apps, Clock, Tray]);
     }
     #[test]
     fn one_that_is_wider_than_the_bar_stays_on_the_screen() {

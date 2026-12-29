@@ -8,7 +8,7 @@ use crate::sheet::{px, Sheet};
 use crate::ui::{Page, Zone};
 use crate::win;
 use smoothly_compose::glass::{fade, put, steer};
-use smoothly_compose::{Backdrop, Blob, Form, Gfx, Glass, GlassStyle, Pulse, Shape, Skin, Thumbs};
+use smoothly_compose::{Backdrop, Blob, Form, Gfx, Glass, GlassStyle, Shape, Skin, Thumbs};
 use smoothly_core::color::Color;
 use smoothly_core::settings::{GlassKind, Island, Row};
 use smoothly_core::{layout, rect, Rect};
@@ -231,7 +231,6 @@ pub struct Screen {
     haunt: ContainerVisual,
     /// What the bar told last while it rested.
     told: Option<u32>,
-    pulse: Rc<Pulse>,
     /// Kept when they close, so the next time only what has changed is painted.
     kept: Vec<(Panel, Surface)>,
     panel: Option<Panel>,
@@ -304,7 +303,6 @@ impl Screen {
             ghosts: vec![],
             haunt,
             told: None,
-            pulse: Rc::new(Pulse::new(gfx)?),
             kept: vec![],
             panel: None,
             previews: None,
@@ -593,7 +591,7 @@ impl Screen {
                 };
                 let isle = &mut self.isles[n];
                 isle.sheet.motion = lively;
-                isle.sheet.pulse = Some((self.pulse.clone(), if cx.m.settings.cover.on { cx.m.settings.cover.reach } else { 0.0 }));
+                isle.sheet.reach = if cx.m.settings.cover.on { cx.m.settings.cover.reach } else { 0.0 };
                 isle.sheet.settled = self.fresh;
                 if *island == Island::Pill {
                     isle.sheet.update(&pill::page(cx, at.w), t, k)?;
@@ -644,7 +642,7 @@ impl Screen {
     /// What can be heard now, from the deep to the high.
     pub fn beat(&self, deep: f32) {
         if !self.gone {
-            let _ = self.pulse.set(deep);
+            let _ = self.isles.iter().try_for_each(|i| i.sheet.beat(deep));
         }
     }
     fn plain(&self) -> Result<Glass> {

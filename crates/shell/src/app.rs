@@ -1101,8 +1101,8 @@ impl App {
             Msg::Key(k) => return self.key_of_windows(k),
             Msg::Beat(l) => {
                 return self.screens.iter().for_each(|s| {
-                    // The loud beats, more than what lies between them.
-                    let deep = l[0] * 0.7 + l[1] * 0.3;
+                    // Many songs have nothing in the lowest part. The loud beats count more than what lies between them.
+                    let deep = l[0].max(l[1]);
                     s.beat(deep * deep)
                 });
             }

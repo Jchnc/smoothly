@@ -5,10 +5,10 @@ use smoothly_compose::glass::{fade, go, put, scale};
 use smoothly_compose::live::{Columns, Dance, Flow, Line, LineLook, Meter, Ring};
 use smoothly_compose::parts::{Caret, Frame, Marquee};
 use smoothly_compose::play;
-use smoothly_compose::{Gfx, Layer, Pulse};
+use smoothly_compose::{Gfx, Layer};
 use smoothly_core::theme::Theme;
 use smoothly_core::{rect, Rect};
-use smoothly_motion::Motion;
+use smoothly_motion::{Motion, Spring};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -57,6 +57,9 @@ struct Mover {
     now: Live,
     thing: Moving,
 }
+const SWELL: Spring = Spring::new(30.0, 1.0);
+const SETTLE: Spring = Spring::new(9.0, 1.0);
+
 impl Moving {
     fn visual(&self) -> Result<Visual> {
         match self {
@@ -92,8 +95,9 @@ pub struct Sheet {
     window: Option<(Rect, f32)>,
     scrolled: f32,
     look: Option<Theme>,
-    /// What parts of it follow, and by how much.
-    pub pulse: Option<(Rc<Pulse>, f32)>,
+    /// By how much of its size a part grows that beats with the music, at most.
+    pub reach: f32,
+    beat: Cell<f32>,
     /// What is made anew stands where it belongs at once: it was there before, only in another size.
     pub settled: bool,
     pub motion: Motion,
@@ -136,7 +140,8 @@ impl Sheet {
             window: None,
             scrolled: 0.0,
             look: None,
-            pulse: None,
+            reach: 0.0,
+            beat: Cell::new(0.0),
             settled: false,
             motion: Motion::default(),
             painted: 0,
@@ -220,10 +225,12 @@ impl Sheet {
                 let (dx, dy) = (part.at.x - s.at.x, part.at.y - s.at.y);
                 s.zones.iter_mut().for_each(|z| z.at = z.at.offset(dx, dy));
             }
-            let beats = self.pulse.as_ref().filter(|_| part.beats && !self.motion.reduced);
-            let reach = beats.map_or(0.0, |p| p.1);
-            if let Some((p, _)) = self.pulse.as_ref().filter(|_| s.beats != reach || resized && reach > 0.0) {
-                p.lead(&s.layer.visual.cast()?, (to.w / 2.0 + EDGE, to.h / 2.0 + EDGE), reach)?;
+            let reach = if part.beats && !self.motion.reduced { self.reach } else { 0.0 };
+            if s.beats != reach || resized && reach > 0.0 {
+                s.layer.visual.SetCenterPoint(v3(to.w / 2.0 + EDGE, to.h / 2.0 + EDGE))?;
+                if reach == 0.0 {
+                    scale(&s.layer.visual, None, 1.0, None, Duration::ZERO)?;
+                }
                 s.beats = reach;
             }
             (s.at, s.key) = (part.at, part.key);
@@ -422,6 +429,16 @@ impl Sheet {
         s.layer.visual.SetCenterPoint(v3(at.w / 2.0 + EDGE, at.h + EDGE))?;
         play::hop(&s.layer.visual.cast()?, at.y - EDGE, 5.0 * k, time)
     }
+    /// How strong the deep part of the music is, 0 to 1. What beats grows with it around its middle.
+    pub fn beat(&self, deep: f32) -> Result<()> {
+        let was = self.beat.replace(deep);
+        if was == deep {
+            return Ok(());
+        }
+        // It swells with a beat, and takes its time to settle again. That way it breathes instead of trembling.
+        let pace = if deep > was { SWELL } else { SETTLE };
+        self.slots.iter().filter(|s| s.beats > 0.0).try_for_each(|s| scale(&s.layer.visual, None, 1.0 + deep * s.beats, Some(pace), Duration::ZERO))
+    }
     /// Icons come a little closer to the pointer.
     fn approach(&self, z: Option<&Zone>, m: Motion) -> Result<()> {
         let icon = z.filter(|z| matches!(z.act, Act::App(_) | Act::Tray(_) | Act::Launch(_)) && z.at.w < 140.0);
@@ -459,7 +476,7 @@ impl Sheet {
     pub fn scrolls_at(&self, x: f32, y: f32) -> bool {
         self.window.is_some_and(|(w, total)| total > w.h && w.contains(x, y))
     }
-    fn scroll_to(&mut self, to: f32, on: Option<smoothly_motion::Spring>) -> Result<()> {
+    fn scroll_to(&mut self, to: f32, on: Option<Spring>) -> Result<()> {
         let most = self.window.map_or(0.0, |(w, total)| (total - w.h).max(0.0));
         let to = to.clamp(0.0, most);
         if to != self.scrolled || on.is_none() {

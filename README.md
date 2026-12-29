@@ -42,7 +42,13 @@ to move all of them. Each monitor has its own islands. English and Spanish.
 with the bass. When you leave, the bar becomes one small piece with the time, until you come back. All of it can be changed
 or switched off under *Settings → Effects*.
 
-**Out of the way.** Let the bar slide below the edge of the screen and come back when the pointer gets near. You choose how
+**Wherever you want it.** The bar stands on any edge of the screen, at its start, in the middle, at its end or spread along all
+of it, and each monitor has its own place. On the left or right it is a slim column whose islands stretch when you point at
+them to tell you more: *Settings → Bar*.
+
+<img src="docs/column.jpg" width="100%" alt="The bar as a column on the left edge, with the panel of performance open beside it">
+
+**Out of the way.** Let the bar slide past the edge of the screen and come back when the pointer gets near. You choose how
 near, how long it waits, and on which monitors: *Settings → Effects → Hide*.
 
 **Light.** Native Rust, no browser inside. The Windows compositor moves everything, so the animations go on even while the

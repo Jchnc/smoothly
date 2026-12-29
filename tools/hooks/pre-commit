@@ -1,0 +1,19 @@
+#!/bin/sh
+# Keep whoever builds this out of the repository: their user name, home folder and mail addresses.
+# Further words, one per line, can go into the ignored file private.local.txt.
+root=$(git rev-parse --show-toplevel)
+words=$(mktemp)
+trap 'rm -f "$words"' EXIT
+{
+    [ "${#USERNAME}" -gt 3 ] && printf '%s\n' "$USERNAME"
+    [ -f "$root/private.local.txt" ] && grep -v '^[[:space:]]*$' "$root/private.local.txt"
+} > "$words"
+found=$(git diff --cached -U0 | grep '^+' | grep -v '^+++')
+if [ -s "$words" ] && printf '%s\n' "$found" | grep -iF -f "$words" >&2; then
+    echo "pre-commit: something personal is about to be committed" >&2
+    exit 1
+fi
+if printf '%s\n' "$found" | grep -iE '[a-z0-9._-]+@(gmail|outlook|hotmail|yahoo|icloud|proton)\.[a-z]+' >&2; then
+    echo "pre-commit: a mail address is about to be committed" >&2
+    exit 1
+fi

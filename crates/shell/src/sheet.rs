@@ -39,6 +39,7 @@ struct Slot {
     flown: bool,
     /// How much it grows with the music.
     beats: f32,
+    turn: i32,
     zones: Vec<Zone>,
 }
 enum Moving {
@@ -198,7 +199,7 @@ impl Sheet {
                 }
                 let layer = self.gfx.layer()?;
                 self.home(part.scrolls, part.ground).Children()?.InsertAtTop(&layer.visual)?;
-                let slot = Slot { layer, at: Rect::default(), key: 0, scrolls: part.scrolls, ground: part.ground, flown: false, beats: 0.0, zones: vec![] };
+                let slot = Slot { layer, at: Rect::default(), key: 0, scrolls: part.scrolls, ground: part.ground, flown: false, beats: 0.0, turn: part.turn, zones: vec![] };
                 if i < self.slots.len() {
                     self.slots[i] = slot;
                 } else {
@@ -224,6 +225,13 @@ impl Sheet {
             } else if s.at != part.at {
                 let (dx, dy) = (part.at.x - s.at.x, part.at.y - s.at.y);
                 s.zones.iter_mut().for_each(|z| z.at = z.at.offset(dx, dy));
+            }
+            let turned = part.turn - std::mem::replace(&mut s.turn, part.turn);
+            if turned != 0 && !self.motion.reduced {
+                let (y, far) = (to.y - EDGE, (12.0 * k).round() * turned.signum() as f32);
+                fade(&s.layer.visual, Some(0.0), 1.0, self.motion.content_in(), Duration::ZERO)?;
+                go(&s.layer.visual, h!("Offset.Y"), Some(y + far), y, self.motion.follow(), Duration::ZERO)?;
+                s.flown = true;
             }
             let reach = if part.beats && !self.motion.reduced { self.reach } else { 0.0 };
             if s.beats != reach || resized && reach > 0.0 {

@@ -42,6 +42,9 @@ to move all of them. Each monitor has its own islands. English and Spanish.
 with the bass. When you leave, the bar becomes one small piece with the time, until you come back. All of it can be changed
 or switched off under *Settings → Effects*.
 
+**Out of the way.** Let the bar slide below the edge of the screen and come back when the pointer gets near. You choose how
+near, how long it waits, and on which monitors: *Settings → Effects → Hide*.
+
 **Light.** Native Rust, no browser inside. The Windows compositor moves everything, so the animations go on even while the
 program is busy.
 
@@ -72,9 +75,17 @@ comes back by itself. You can switch this off in *Settings → System*.
 No account and no telemetry. By itself it connects to one place, GitHub, to look for updates.
 Your settings stay in `%LOCALAPPDATA%\Smoothly`.
 
+The first time you open the list of networks, Windows asks whether Smoothly may use your location. It asks that of every
+program that looks for Wi-Fi networks. Smoothly uses it for nothing else, and works without it.
+
 ## Good to know
 
 - Right-click the bar for its menu and settings, an island to join, separate or hide it, and Start for the tools of Windows.
+- *Controls* has a card for the network: cables, and the Wi-Fi networks nearby. Airplane mode is a button above it.
+  Windows prefers the cable for as long as one is plugged in.
+- An island for the language of the keyboard is there from the start if you type with more than one. Otherwise add it in
+  *Settings → Islands*. Turn the wheel over it to change to the next one.
+- Turn the wheel over the calendar to go through the months.
 - The strip at the end of the bar shows the desktop, and brings the windows back.
 - Monitors that take no brightness commands are dimmed with a veil that stays out of screenshots.
 - If the taskbar of Windows is ever missing, run `smoothly --restore`.

@@ -34,6 +34,8 @@ pub struct Part<'a> {
     pub ground: bool,
     /// It grows a little with the music.
     pub beats: bool,
+    /// Which of many that follow each other it shows. It comes in from the side where that one is.
+    pub turn: i32,
     pub draw: Box<dyn Fn(&mut Ui) + 'a>,
 }
 
@@ -143,15 +145,15 @@ impl<'a> Page<'a> {
     }
     /// Something to paint, and all that its look depends on.
     pub fn part(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
-        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: false, beats: false, draw: Box::new(draw) });
+        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: false, beats: false, turn: 0, draw: Box::new(draw) });
     }
     /// The same below what glides.
     pub fn ground(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
-        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: true, beats: false, draw: Box::new(draw) });
+        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: true, beats: false, turn: 0, draw: Box::new(draw) });
     }
     /// The same in the scrolling window; `at` is where it would be without scrolling.
     pub fn scrolled(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
-        self.parts.push(Part { at, key: key(&depends), scrolls: true, ground: false, beats: false, draw: Box::new(draw) });
+        self.parts.push(Part { at, key: key(&depends), scrolls: true, ground: false, beats: false, turn: 0, draw: Box::new(draw) });
     }
     /// A line across the panel, with its usual space around it. Returns where things go on.
     pub fn rule(&mut self, y: f32) -> f32 {

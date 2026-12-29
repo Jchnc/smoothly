@@ -108,6 +108,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let nothing = |_: &Studio, _: &mut Painter, _: Cx, _: &place::Bar| {};
     let mut m = make(2);
+    m.settings.bar.islands.insert(7, Island::Language);
     for (p, name) in [
         (Panel::Start, "start"),
         (Panel::Music, "music"),
@@ -115,6 +116,7 @@ pub fn run(args: &[String]) -> Result<()> {
         (Panel::Ai, "ai"),
         (Panel::Controls, "controls"),
         (Panel::Tray, "tray"),
+        (Panel::Language, "language"),
         (Panel::Calendar, "calendar"),
         (Panel::Settings, "settings"),
     ] {
@@ -126,7 +128,7 @@ pub fn run(args: &[String]) -> Result<()> {
         s.shot(dir, name, &m, None, nothing)?;
     }
     m.options.tab = Tab::Effects;
-    for (effect, name) in [(Effect::Tasks, "effects-tasks"), (Effect::Rest, "effects-rest"), (Effect::Cover, "effects-cover"), (Effect::Tools, "effects-tools")] {
+    for (effect, name) in [(Effect::Tasks, "effects-tasks"), (Effect::Rest, "effects-rest"), (Effect::Cover, "effects-cover"), (Effect::Hide, "effects-hide"), (Effect::Tools, "effects-tools")] {
         m.options.effect = effect;
         s.shot(dir, name, &m, None, nothing)?;
     }
@@ -135,10 +137,17 @@ pub fn run(args: &[String]) -> Result<()> {
     s.shot(dir, "performance-all", &m, None, nothing)?;
     m.settings.bar.stats = usual;
     m.panel = Some(Panel::Controls);
-    for (fold, name) in [(Fold::Outputs, "controls-outputs"), (Fold::Mixer, "controls-mixer")] {
+    for (fold, name) in [(Fold::Network, "controls-network"), (Fold::Outputs, "controls-outputs"), (Fold::Mixer, "controls-mixer")] {
         m.controls.fold = Some(fold);
         s.shot(dir, name, &m, None, nothing)?;
     }
+    m.controls.fold = Some(Fold::Network);
+    m.controls.password = Some(modules::controls::Password { ssid: "Casa 5G".into(), ..Default::default() });
+    if let Some(p) = &mut m.controls.password {
+        p.field.set("secreto");
+    }
+    s.shot(dir, "controls-password", &m, None, nothing)?;
+    m.controls.password = None;
     m.panel = Some(Panel::Tools);
     s.shot(dir, "tools", &m, None, nothing)?;
     m.tools = sample::tools(&s.gfx);

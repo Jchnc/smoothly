@@ -21,8 +21,15 @@ pub struct Room {
     pub gap: f32,
 }
 
+/// Whether a point is near the bar. While that is hidden, only what is below `edge` counts. `far`: so much more of everything.
+pub fn near(bar: Rect, edge: Option<f32>, (x, y): (f32, f32), far: f32) -> bool {
+    const AROUND: f32 = 24.0;
+    let out = AROUND + far;
+    y >= edge.map_or(bar.y - out, |e| e - far) && x >= bar.x - out && x <= bar.right() + out
+}
+
 /// What a narrow screen, or one with many apps open, does without: the first one first.
-const SPARE: [Island; 6] = [Island::Custom, Island::Ai, Island::Performance, Island::Pill, Island::Tray, Island::Controls];
+const SPARE: [Island; 7] = [Island::Custom, Island::Ai, Island::Performance, Island::Pill, Island::Language, Island::Tray, Island::Controls];
 
 pub fn bar<'a>(cx: Cx<'a>, room: Room, row: &Row) -> Bar<'a> {
     let mut pages: Vec<(Island, Page)> = row.islands.iter().map(|i| (*i, modules::island(cx, *i))).filter(|p| p.1.w > 0.0).collect();
@@ -294,6 +301,17 @@ pub fn form(pill: Rect, bar: Rect, gap: f32, t: &smoothly_core::theme::Theme) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_hidden_bar_comes_back_from_the_edge_alone() {
+        let bar = rect(400.0, 952.0, 800.0, 48.0);
+        // In sight it stays while the pointer is around it, also below.
+        assert!(near(bar, None, (600.0, 940.0), 0.0) && near(bar, None, (600.0, 1007.0), 0.0));
+        assert!(!near(bar, None, (600.0, 900.0), 0.0) && !near(bar, None, (300.0, 970.0), 0.0));
+        let edge = Some(996.0);
+        assert!(near(bar, edge, (600.0, 1007.0), 0.0) && near(bar, edge, (390.0, 996.0), 0.0));
+        assert!(!near(bar, edge, (600.0, 970.0), 0.0) && !near(bar, edge, (200.0, 1007.0), 0.0));
+        assert!(near(bar, edge, (600.0, 800.0), 220.0));
+    }
     const ROOM: Room = Room { w: 1000.0, h: 600.0, gap: 8.0 };
     fn two() -> Bar<'static> {
         let y = 544.0;

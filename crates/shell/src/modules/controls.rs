@@ -1,4 +1,5 @@
 //! Sound, screens, switches and what runs in the background.
+use super::parts::{Field, Mark, Row, FIELD};
 use super::{single, Cx};
 use crate::act::{Act, Fold, Panel, Switch, Tab};
 use crate::icon::Icon;
@@ -6,10 +7,11 @@ use crate::lang::t;
 use crate::ui::{Art, Page, Slider};
 use smoothly_compose::{Bitmap, TextStyle};
 use smoothly_core::color::Color;
+use smoothly_core::edit::TextBox;
 use smoothly_core::theme::PANEL;
 use smoothly_core::{rect, Rect};
 use smoothly_platform::audio::{Session, Sound};
-use smoothly_platform::net::Net;
+use smoothly_platform::net::{Net, Wifi, Wired};
 use smoothly_platform::tray;
 use std::rc::Rc;
 
@@ -29,10 +31,22 @@ pub struct Screen {
     pub wall: Option<Rc<Bitmap>>,
 }
 
+/// A network whose password is being typed.
+#[derive(Default)]
+pub struct Password {
+    pub ssid: String,
+    pub field: TextBox,
+    /// It can be read.
+    pub plain: bool,
+}
+
 #[derive(Default)]
 pub struct Controls {
     pub sound: Sound,
     pub net: Net,
+    /// How many times something that sends was switched here.
+    pub switched: u32,
+    pub password: Option<Password>,
     pub screens: Vec<Screen>,
     /// The one that is adjusted where there are many.
     pub picked: Option<isize>,
@@ -98,6 +112,7 @@ pub fn volume_icon(v: f32) -> Icon {
 }
 fn net_icon(n: &Net) -> Icon {
     match (n.online, n.wireless) {
+        (false, _) if n.flies() => Icon::Plane,
         (false, _) => Icon::Offline,
         (_, true) => Icon::Wifi,
         _ => Icon::Network,
@@ -251,48 +266,124 @@ fn head<'a>(page: &mut Page<'a>, y: f32, fold: Fold, open: bool, icon: Icon, wor
         ui.zone(a, th.r.card, Act::Fold(fold), &words.0);
     });
 }
+/// 1 Gbps, as those who sell cables write it.
+fn speed(bits: u64) -> String {
+    let m = bits as f64 / 1e6;
+    if m >= 1000.0 {
+        format!("{} Gbps", ((m / 100.0).round() / 10.0).to_string().replace('.', t(",", ".")))
+    } else {
+        format!("{m:.0} Mbps")
+    }
+}
+fn cable(w: &Wired) -> Row {
+    let detail = match (w.used, w.plugged) {
+        (true, _) => format!("{} · {}", t("En uso", "In use"), speed(w.speed)),
+        (_, true) => format!("{} · {}", t("Conectado", "Connected"), speed(w.speed)),
+        _ => t("Sin cable", "No cable").into(),
+    };
+    // Windows takes the cable by itself once there is nothing else.
+    let act = (w.plugged && !w.used).then_some(Act::LeaveWifi);
+    Row { mark: Mark::Icon(Icon::Network), name: w.name.clone(), detail, on: w.used, act, aside: None }
+}
+fn network(n: &Net, w: &Wifi) -> Row {
+    let joining = n.joining.as_deref() == Some(&w.ssid);
+    let detail = if w.connected {
+        if n.wireless {
+            t("En uso", "In use")
+        } else {
+            t("Conectada, pero se usa el cable", "Connected, but the cable is used")
+        }
+    } else if joining {
+        t("Conectando…", "Connecting…")
+    } else if n.failed.as_deref() == Some(&w.ssid) {
+        t("No se pudo conectar", "Could not connect")
+    } else if w.known {
+        t("Guardada", "Saved")
+    } else if w.secure {
+        t("Con contraseña", "With a password")
+    } else {
+        t("Abierta", "Open")
+    };
+    let mark = Mark::Signal(match w.signal {
+        0..=39 => 1,
+        40..=69 => 2,
+        _ => 3,
+    });
+    let act = (!w.connected && !joining).then(|| Act::Wifi(w.ssid.clone()));
+    let aside = w.connected.then(|| (t("Salir", "Leave"), Act::LeaveWifi));
+    Row { mark, name: w.ssid.clone(), detail: detail.into(), on: w.connected && n.wireless, act, aside }
+}
+/// What the computer is connected with, and what else there is: cables first, then what can be received.
+fn networks<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
+    const EACH: f32 = 46.0;
+    let (m, n) = (&cx.m.controls, &cx.m.controls.net);
+    let open = m.fold == Some(Fold::Network);
+    let says = match (n.online, n.wireless) {
+        (false, _) if n.flies() => t("Modo avión", "Airplane mode").into(),
+        (false, _) => t("Sin conexión", "Not connected").into(),
+        (_, true) => n.name.clone(),
+        _ => n.wired.iter().find(|w| w.used).map_or("Ethernet".into(), |w| w.name.clone()),
+    };
+    let words = (t("Red", "Network").to_string(), says);
+    if let Some(p) = m.password.as_ref().filter(|_| open) {
+        page.part(rect(10.0, y, PANEL - 20.0, HEAD + FIELD + 8.0 + 36.0 + 8.0), "card", |ui| ui.card(ui.area()));
+        head(page, y, Fold::Network, open, Icon::Wifi, (t("Contraseña", "Password").to_string(), p.ssid.clone()), vec![]);
+        let at = rect(18.0, y + HEAD, PANEL - 36.0, FIELD);
+        let plain = p.plain;
+        let field = Field { text: &p.field, icon: Icon::Lock, hint: t("Contraseña", "Password"), name: t("Contraseña", "Password"), secret: !plain };
+        field.lay(cx, page, at, 28.0);
+        page.part(rect(at.right() - 40.0, at.y + 5.0, 36.0, 36.0), plain, move |ui| {
+            let col = if plain { ui.t.accent } else { ui.t.dim };
+            ui.icon(Icon::Eye, ui.area(), 18.0, col);
+            ui.zone(ui.area(), ui.t.r.inner, Act::Peek, t("Mostrar la contraseña", "Show the password"));
+        });
+        let (top, each) = (at.bottom() + 8.0, (at.w - 6.0) / 2.0);
+        for (i, (label, first, act)) in [(t("Cancelar", "Cancel"), false, Act::CancelWifi), (t("Conectar", "Connect"), true, Act::JoinWifi)].into_iter().enumerate() {
+            page.part(rect(at.x + i as f32 * (each + 6.0), top, each, 36.0), label, move |ui| ui.button(ui.area(), label, first, act.clone()));
+        }
+        return top + 36.0 + 8.0;
+    }
+    let mut rows: Vec<Row> = n.wired.iter().map(cable).collect();
+    let note = |icon, name: &str, detail: &str, act| Row { mark: Mark::Icon(icon), name: name.into(), detail: detail.into(), on: false, act, aside: None };
+    match n.wifi {
+        None => {}
+        Some(false) => rows.push(note(Icon::Wifi, t("El Wi-Fi está apagado", "Wi-Fi is off"), t("Clic para encenderlo", "Click to switch it on"), Some(Act::Switch(Switch::Wifi)))),
+        Some(true) if n.blocked => {
+            let page = Act::Open("ms-settings:privacy-location".into());
+            rows.push(note(Icon::Shield, t("Windows no deja ver las redes", "Windows hides the networks"), t("Clic para permitir la ubicación", "Click to allow the location"), Some(page)));
+        }
+        Some(true) if n.networks.is_empty() => {
+            rows.push(note(Icon::Wifi, if n.scanning { t("Buscando redes…", "Looking for networks…") } else { t("Ninguna red cerca", "No network nearby") }, "", None));
+        }
+        Some(true) => rows.extend(n.networks.iter().map(|w| network(n, w))),
+    }
+    let inner = rows.len() as f32 * EACH;
+    let end = unfolds(page, y, open, seen(cx, inner, EACH), inner);
+    head(page, y, Fold::Network, open, net_icon(n), words, vec![]);
+    for (i, row) in rows.into_iter().enumerate().filter(|_| open) {
+        row.lay(cx, page, rect(16.0, y + HEAD + i as f32 * EACH, PANEL - 32.0, EACH - 2.0), true);
+    }
+    end
+}
+/// As many rows as the screen has room for beside everything else. Half a row says that there are more.
+fn seen(cx: Cx, inner: f32, row: f32) -> f32 {
+    inner.min((((cx.tall - 700.0) / row).floor().clamp(2.0, 7.0) + 0.5) * row)
+}
 /// Where the sound comes out, and who makes how much of it.
 fn sound<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
     const OUTPUT: f32 = 46.0;
     const PLAYER: f32 = 52.0;
     let m = &cx.m.controls;
-    // As many rows as the screen has room for beside everything else. Half a row says that there are more.
-    let seen = |inner: f32, row: f32| inner.min((((cx.tall - 600.0) / row).floor().clamp(2.0, 7.0) + 0.5) * row);
     if let Some(d) = m.output() {
         let open = m.fold == Some(Fold::Outputs);
         let sign = |phones| if phones { Icon::Headphones } else { Icon::Speaker };
         let inner = m.sound.devices.len() as f32 * OUTPUT;
-        let end = unfolds(page, y, open, seen(inner, OUTPUT), inner);
+        let end = unfolds(page, y, open, seen(cx, inner, OUTPUT), inner);
         head(page, y, Fold::Outputs, open, sign(d.headphones), (t("Suena en", "Plays on").into(), output_name(&d.name).0), vec![]);
         for (i, o) in m.sound.devices.iter().enumerate().filter(|_| open) {
-            let on = o.id == m.sound.device;
-            let (name, of) = output_name(&o.name);
-            let (phones, id) = (o.headphones, o.id.clone());
-            let at = rect(16.0, y + HEAD + i as f32 * OUTPUT, PANEL - 32.0, OUTPUT - 2.0);
-            let words = if of.is_empty() { rect(41.0, 0.0, at.w - 77.0, at.h) } else { rect(41.0, 6.0, at.w - 77.0, 17.0) };
-            let col = if on { cx.t().on_accent } else { cx.t().text };
-            let passes = cx.pass_scrolled(page, words.offset(at.x, at.y), &name, TextStyle::new(13.0, 500, col), on || cx.over(&Act::Output(id.clone())));
-            page.scrolled(at, (on, &o.name, phones, passes), move |ui| {
-                let (a, th) = (ui.area(), ui.t);
-                let (ink, second) = if on { (th.on_accent, th.on_accent.alpha(0.78)) } else { (th.text, th.dim) };
-                if on {
-                    ui.p.fill(a, th.r.inner, th.accent);
-                }
-                ui.icon(sign(phones), rect(8.0, 0.0, 20.0, a.h), 18.0, ink);
-                let w = a.w - 41.0 - 36.0;
-                if !passes {
-                    ui.text(&name, words, TextStyle::new(13.0, 500, ink));
-                }
-                if !of.is_empty() {
-                    ui.text(&of, rect(41.0, 23.0, w, 15.0), TextStyle::new(12.0, 400, second));
-                }
-                if on {
-                    ui.icon(Icon::Check, rect(a.w - 30.0, 0.0, 18.0, a.h), 18.0, ink);
-                    ui.quiet(a, Act::Output(id.clone()), &name);
-                } else {
-                    ui.zone(a, th.r.inner, Act::Output(id.clone()), &name);
-                }
-            });
+            let (name, detail) = output_name(&o.name);
+            let row = Row { mark: Mark::Icon(sign(o.headphones)), name, detail, on: o.id == m.sound.device, act: Some(Act::Output(o.id.clone())), aside: None };
+            row.lay(cx, page, rect(16.0, y + HEAD + i as f32 * OUTPUT, PANEL - 32.0, OUTPUT - 2.0), true);
         }
         y = end + 8.0;
     }
@@ -300,7 +391,7 @@ fn sound<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
     if !all.is_empty() {
         let open = m.fold == Some(Fold::Mixer);
         let inner = all.len() as f32 * PLAYER;
-        let end = unfolds(page, y, open, seen(inner, PLAYER), inner);
+        let end = unfolds(page, y, open, seen(cx, inner, PLAYER), inner);
         let playing: Vec<&&Session> = all.iter().filter(|s| s.playing && !s.exe.is_empty()).collect();
         let says = match playing.len() {
             0 => t("Nada suena ahora", "Nothing is playing").to_string(),
@@ -339,19 +430,27 @@ fn sound<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
 
 /// Lights that go on and off with a click.
 fn switches<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
+    const GAP: f32 = 8.0;
     let m = &cx.m.controls;
     let quiet = cx.m.settings.notices.do_not_disturb;
     let all = [
+        (Switch::Wifi, Icon::Wifi, "Wi-Fi", m.net.wifi),
         (Switch::Bluetooth, Icon::Bluetooth, "Bluetooth", m.net.bluetooth),
+        (Switch::Airplane, Icon::Plane, t("Modo avión", "Airplane mode"), m.net.airplane.map(|_| m.net.flies())),
         (Switch::DoNotDisturb, if quiet { Icon::Moon } else { Icon::Bell }, t("No molestar", "Do not disturb"), Some(quiet)),
         (Switch::NightLight, Icon::Warm, t("Luz nocturna", "Night light"), m.night),
         (Switch::Microphone, if m.sound.quiet == Some(true) { Icon::MicrophoneOff } else { Icon::Microphone }, t("Micrófono", "Microphone"), m.sound.quiet.map(|q| !q)),
     ];
+    // A low screen has room for the signs alone.
+    let named = cx.tall >= 860.0;
+    let (columns, high) = if named { (3, 78.0) } else { (6, 46.0) };
+    let w = (PANEL - 20.0 - GAP * (columns as f32 - 1.0)) / columns as f32;
     for (i, (which, icon, name, on)) in all.into_iter().enumerate() {
-        page.part(rect(10.0 + i as f32 * 84.0, y, 76.0, 70.0), (icon, name, on), move |ui| {
+        let at = rect(10.0 + (i % columns) as f32 * (w + GAP), y + (i / columns) as f32 * high, w, if named { 66.0 } else { high });
+        page.part(at, (icon, name, on, named), move |ui| {
             let th = ui.t;
             // As wide as the cards below, so all edges line up.
-            let a = rect(0.0, 0.0, 76.0, 46.0);
+            let a = rect(0.0, 0.0, w, 46.0);
             let lit = on == Some(true);
             let r = if lit { th.r.card } else { th.r.round };
             ui.p.fill(a, r, if lit { th.accent } else { th.fill });
@@ -361,13 +460,19 @@ fn switches<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
                 None => th.text.alpha(0.35),
             };
             ui.icon(icon, a, 19.0, ink);
-            ui.text(name, rect(-4.0, 53.0, 84.0, 16.0), TextStyle::new(12.0, 400, if lit { th.text } else { th.dim }).center());
+            if named {
+                ui.text(name, rect(0.0, 50.0, w, 16.0), TextStyle::new(12.0, 400, if lit { th.text } else { th.dim }).center());
+            }
             if on.is_some() {
                 ui.zone(a, r, Act::Switch(which), name);
             }
         });
     }
-    y + 70.0
+    if named {
+        y + high + 66.0
+    } else {
+        y + high
+    }
 }
 
 /// First what goes on and off, then what can be heard, then what can be seen.
@@ -375,19 +480,8 @@ pub fn panel(cx: Cx) -> Page {
     let m = &cx.m.controls;
     let mut page = Page::new(PANEL, 0.0);
     let y = super::title(&mut page, t("Controles", "Controls").into(), Some(Tab::Look));
-    let (icon, online, wireless, name) = (net_icon(&m.net), m.net.online, m.net.wireless, m.net.name.clone());
-    page.part(rect(110.0, 10.0, PANEL - 110.0 - 50.0, 32.0), (icon, name.clone()), move |ui| {
-        let (a, th) = (ui.area(), ui.t);
-        let text = match (online, wireless) {
-            (false, _) => t("Sin conexión", "Not connected"),
-            (_, true) => name.as_str(),
-            _ => "Ethernet",
-        };
-        let w = ui.p.measure(text, 13.0, 400).ceil().min(a.w - 26.0) + 1.0;
-        ui.icon(icon, rect(a.w - w - 24.0, 0.0, 18.0, a.h), 17.0, if online { th.dim } else { th.warn });
-        ui.text(text, rect(a.w - w, 0.0, w, a.h), TextStyle::new(13.0, 400, th.dim));
-    });
     let y = switches(cx, &mut page, y + 2.0);
+    let y = networks(cx, &mut page, y + 12.0);
     let y = page.rule(y);
     let y = super::heading(&mut page, y, t("Sonido", "Sound"));
     let v = m.volume();
@@ -413,6 +507,23 @@ mod tests {
         let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing };
         let sound = Sound { sessions: vec![s("", true), s(r"C:\z\b.exe", true), s(r"D:\A.exe", false)], ..Default::default() };
         assert_eq!(sessions(&sound).iter().map(|s| s.exe.as_str()).collect::<Vec<_>>(), [r"D:\A.exe", r"C:\z\b.exe", ""]);
+    }
+    #[test]
+    fn a_network_says_how_it_is() {
+        assert_eq!((speed(100_000_000), speed(1_000_000_000)), ("100 Mbps".to_string(), "1 Gbps".to_string()));
+        assert_eq!(speed(2_500_000_000), t("2,5 Gbps", "2.5 Gbps"));
+        let spare = cable(&Wired { name: "Ethernet".into(), plugged: true, speed: 1_000_000_000, used: false });
+        assert_eq!(spare.act, Some(Act::LeaveWifi), "the cable is used once the network is left");
+        let mut n = Net {
+            wireless: true,
+            networks: vec![Wifi { ssid: "a".into(), connected: true, ..Default::default() }, Wifi { ssid: "b".into(), secure: true, ..Default::default() }],
+            ..Default::default()
+        };
+        let row = |n: &Net, i: usize| network(n, &n.networks[i]);
+        assert!(row(&n, 0).on && row(&n, 0).act.is_none() && row(&n, 0).aside.is_some());
+        assert_eq!(row(&n, 1).act, Some(Act::Wifi("b".into())));
+        n.joining = Some("b".into());
+        assert!(row(&n, 1).act.is_none(), "it is on its way already");
     }
     #[test]
     fn outputs_have_names_one_can_read() {

@@ -1,5 +1,5 @@
 //! What the mouse and the keyboard do.
-use crate::act::{Act, Choice, Effect, Panel, PowerAct, Switch};
+use crate::act::{Act, Choice, Effect, Fold, Panel, PowerAct, Switch};
 use crate::app::file_of_settings;
 use crate::app::{App, Grip, Guest, Held, Tick};
 use crate::drop;
@@ -8,19 +8,19 @@ use crate::install;
 use crate::lang::t;
 use crate::modules::menu::{Menu, Of, Ties};
 use crate::modules::switcher::Switcher;
-use crate::modules::{jobs, pill, start, start::Goal};
+use crate::modules::{controls::Password, jobs, pill, start, start::Goal};
 use crate::place::{self, Aim, Load};
 use crate::screen::Id;
 use crate::win::{self, Button, Cursor, Ev, Ime};
 use smoothly_core::commands::{Command, Step};
-use smoothly_core::edit::Move;
+use smoothly_core::edit::{Move, TextBox};
 use smoothly_core::jobs::{From, Jobs};
 use smoothly_core::rect;
 use smoothly_core::settings::{flip, Island, Look, Row};
 use smoothly_core::tasks;
 use smoothly_platform::keys::{self, Key};
 use smoothly_platform::util::{self, session};
-use smoothly_platform::{agents, apps, audio, clipboard, media, net, night, notify, taskbar, tray, wins};
+use smoothly_platform::{agents, apps, audio, clipboard, keyboard, media, net, night, notify, taskbar, tray, wins};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 use windows::Win32::Foundation::RECT;
@@ -94,14 +94,16 @@ impl App {
             }
             Ev::Key(k) => self.key(VIRTUAL_KEY(k)),
             Ev::Char(c) => {
+                let on_button = self.focus.is_some();
                 let typed = !c.is_control() && !(win::held(VK_CONTROL) && !win::held(VK_MENU));
-                if typed && self.typing() {
-                    self.m.start.field.insert(&c.to_string());
+                // With the keyboard on a button the space bar presses that.
+                if let Some(f) = self.field().filter(|_| typed && !(c == ' ' && on_button)) {
+                    f.insert(&c.to_string());
                     self.typed();
                 }
             }
-            Ev::Ime(i) if self.typing() => {
-                let f = &mut self.m.start.field;
+            Ev::Ime(i) => {
+                let Some(f) = self.field() else { return };
                 match i {
                     Ime::Preedit(s, at) => f.set_preedit(&s, at),
                     Ime::Commit(s) => f.commit_preedit(&s),
@@ -129,6 +131,7 @@ impl App {
         win::cursor(match &hit {
             Some((_, h)) if h.zone.act == Act::Field => Cursor::Text,
             Some((_, h)) if h.zone.drag => Cursor::Slide,
+            Some((_, h)) if h.zone.act == Act::Days => Cursor::Arrow,
             Some(_) => Cursor::Hand,
             None => Cursor::Arrow,
         });
@@ -495,6 +498,19 @@ impl App {
         let steps = if w.fine { w.delta.signum() } else { w.delta / 120 * NOTCH };
         let Some((screen, id)) = self.over else { return };
         let on = self.hover.as_ref().map(|h| h.1.zone.act.clone());
+        if id == Id::Island(Island::Language) {
+            let (n, front) = (self.notches(w.delta), wins::foreground());
+            if n != 0 && !self.ours(front) {
+                let _ = self.to.keyboard.send(keyboard::Ask::Next(front, -n));
+            }
+            return;
+        }
+        if matches!(on, Some(Act::Days | Act::Month(_) | Act::Today)) {
+            let n = self.notches(w.delta);
+            self.m.calendar.month -= n;
+            self.dirty |= n != 0;
+            return;
+        }
         if matches!(id, Id::Island(Island::Controls | Island::Pill)) || on == Some(Act::Volume) {
             return self.volume(steps);
         }
@@ -514,6 +530,16 @@ impl App {
                 self.point();
             }
         }
+    }
+    /// How many whole notches that makes, together with what was left over. Touchpads tell of the smallest parts of one.
+    fn notches(&mut self, delta: i32) -> i32 {
+        if self.turned.signum() == -delta.signum() {
+            self.turned = 0;
+        }
+        self.turned += delta;
+        let n = self.turned / 120;
+        self.turned -= n * 120;
+        n
     }
     /// Louder or softer by hundredths.
     fn volume(&mut self, by: i32) {
@@ -613,7 +639,7 @@ impl App {
         // What opens a panel keeps the keyboard.
         self.close_menu(!matches!(a, Act::Toggle(_) | Act::Settings(_)));
         match a {
-            Act::Field => {}
+            Act::Field | Act::Days => {}
             // The mouse says where it was clicked. This is the keyboard.
             Act::Tray(i) => {
                 let place = self.screen(screen).and_then(|s| s.zones(Id::Panel).into_iter().find(|z| z.act == Act::Tray(i)).and_then(|z| s.place(Id::Panel, &z)));
@@ -734,7 +760,44 @@ impl App {
                 self.m.controls.sound.device = d.clone();
                 let _ = self.to.audio.send(audio::Cmd::Device(d));
             }
-            Act::Fold(f) => self.m.controls.fold = (self.m.controls.fold != Some(f)).then_some(f),
+            Act::Fold(f) => {
+                let c = &mut self.m.controls;
+                (c.fold, c.password) = ((c.fold != Some(f)).then_some(f), None);
+                if c.fold == Some(Fold::Network) {
+                    self.later(Tick::Networks, 0);
+                }
+            }
+            Act::Wifi(ssid) => {
+                let c = &mut self.m.controls;
+                let Some(w) = c.net.networks.iter().find(|w| w.ssid == ssid) else { return };
+                if w.secure && (!w.known || c.net.failed.as_ref() == Some(&ssid)) {
+                    c.password = Some(Password { ssid, ..Default::default() });
+                    self.focus = None;
+                } else {
+                    self.connect(ssid, None);
+                }
+            }
+            Act::JoinWifi => {
+                if self.m.controls.password.as_ref().is_some_and(|p| !p.field.is_empty()) {
+                    if let Some(p) = self.m.controls.password.take() {
+                        self.connect(p.ssid, Some(p.field.display_text()));
+                    }
+                    self.focus = None;
+                }
+            }
+            Act::CancelWifi => (self.m.controls.password, self.focus) = (None, None),
+            Act::Peek => self.m.controls.password.iter_mut().for_each(|p| p.plain ^= true),
+            Act::LeaveWifi => {
+                let _ = self.to.net.send(net::Cmd::Disconnect);
+            }
+            Act::Layout(id) => {
+                let front = wins::foreground();
+                let to = if self.ours(front) { self.before } else { front };
+                self.close(true);
+                if to != 0 {
+                    let _ = self.to.keyboard.send(keyboard::Ask::Choose(to, id));
+                }
+            }
             Act::AppMute(exe) => {
                 if let Some(s) = self.m.controls.sound.sessions.iter_mut().find(|s| s.exe == exe) {
                     s.muted ^= true;
@@ -862,6 +925,9 @@ impl App {
             Choice::CoverOn => s.cover.on ^= true,
             Choice::CoverGames => s.cover.rests_in_games ^= true,
             Choice::CoverBattery => s.cover.rests_on_battery ^= true,
+            Choice::HideOn => s.hide.on ^= true,
+            Choice::HideScreens(w) => s.hide.screens = w,
+            Choice::HideNotices => s.hide.notices ^= true,
             Choice::ToolsWide(w) => s.tools.wide = w,
             Choice::ToolPin(x) => s.tools.pin(x),
             Choice::ToolKeys => s.tools.keys ^= true,
@@ -918,8 +984,27 @@ impl App {
     fn switch(&mut self, s: Switch) {
         let c = &mut self.m.controls;
         match s {
+            Switch::Wifi => {
+                if let Some(on) = c.net.wifi {
+                    c.net.wifi = Some(!on);
+                    c.switched += 1;
+                    let _ = self.to.net.send(net::Cmd::WifiPower(!on));
+                    if !on {
+                        self.later(Tick::Networks, 2000);
+                    }
+                }
+            }
+            Switch::Airplane => {
+                if c.net.airplane.is_some() {
+                    let on = !c.net.flies();
+                    (c.net.flight, c.net.airplane) = (on, Some(on));
+                    c.switched += 1;
+                    let _ = self.to.net.send(net::Cmd::Airplane(on));
+                }
+            }
             Switch::Bluetooth => {
                 if let Some(on) = c.net.bluetooth {
+                    c.switched += 1;
                     c.net.bluetooth = Some(!on);
                     let _ = self.to.net.send(net::Cmd::BluetoothPower(!on));
                 }
@@ -992,10 +1077,34 @@ impl App {
 
     // The keyboard.
 
+    /// The search is being typed into.
     fn typing(&self) -> bool {
         self.shown.menu.is_none() && self.shown.panel.is_some_and(|p| p.1 == Panel::Start)
     }
+    /// The password of a network is.
+    fn secret(&self) -> bool {
+        self.shown.menu.is_none() && self.shown.panel.is_some_and(|p| p.1 == Panel::Controls) && self.m.controls.password.is_some()
+    }
+    /// What is being typed into.
+    fn field(&mut self) -> Option<&mut TextBox> {
+        if self.typing() {
+            Some(&mut self.m.start.field)
+        } else if self.secret() {
+            self.m.controls.password.as_mut().map(|p| &mut p.field)
+        } else {
+            None
+        }
+    }
+    fn connect(&mut self, ssid: String, password: Option<String>) {
+        let n = &mut self.m.controls.net;
+        (n.joining, n.failed) = (Some(ssid.clone()), None);
+        let _ = self.to.net.send(net::Cmd::Connect(ssid, password));
+    }
     fn typed(&mut self) {
+        if self.secret() {
+            (self.focus, self.dirty) = (None, true);
+            return;
+        }
         self.m.start.look(&self.m.apps, &self.m.settings);
         // Once typing pauses.
         self.later(Tick::Files, 90);
@@ -1004,6 +1113,9 @@ impl App {
     }
     /// Tell the input method where its window goes.
     fn place_ime(&self) {
+        if !self.typing() {
+            return;
+        }
         let Some(s) = self.shown.panel.and_then(|p| self.screen(p.0)) else { return };
         let field = s.zones(Id::Panel).into_iter().find(|z| z.act == Act::Field).and_then(|z| s.place(Id::Panel, &z));
         if let Some(r) = field {
@@ -1051,6 +1163,9 @@ impl App {
         match k {
             VK_ESCAPE if id == Id::Menu => return self.close_menu(true),
             VK_ESCAPE => {
+                if self.secret() {
+                    return self.act(Act::CancelWifi, screen);
+                }
                 // First what was typed goes, then what was opened in the panel, then the panel.
                 if self.typing() {
                     let s = &mut self.m.start;
@@ -1087,15 +1202,28 @@ impl App {
             VK_LEFT | VK_RIGHT if self.focus.is_some() => return self.nudge(screen, if k == VK_LEFT { -0.05 } else { 0.05 }),
             _ => {}
         }
-        if !self.typing() || id == Id::Menu {
+        let secret = self.secret();
+        if !self.typing() && !secret || id == Id::Menu {
             return match k {
                 VK_DOWN | VK_RIGHT => self.move_focus(1),
                 VK_UP | VK_LEFT => self.move_focus(-1),
                 _ => {}
             };
         }
+        if secret {
+            match k {
+                VK_RETURN => return self.act(Act::JoinWifi, screen),
+                VK_UP | VK_DOWN => return self.move_focus(if k == VK_UP { -1 } else { 1 }),
+                // It is not to be found anywhere else.
+                VK_C | VK_X if ctrl => return,
+                _ => {}
+            }
+        }
         let s = &mut self.m.start;
-        let f = &mut s.field;
+        let f = match &mut self.m.controls.password {
+            Some(p) if secret => &mut p.field,
+            _ => &mut s.field,
+        };
         let near = |a, b| if ctrl { a } else { b };
         match k {
             VK_RETURN => return self.choose(),
@@ -1122,6 +1250,7 @@ impl App {
                 f.insert("");
             }
             VK_V if ctrl => match clipboard::read() {
+                Some(s) if secret => f.insert(s.lines().next().unwrap_or_default()),
                 // One line is all there is room for.
                 Some(s) => f.insert(&s.split_whitespace().collect::<Vec<_>>().join(" ")),
                 None => return,
@@ -1143,7 +1272,7 @@ impl App {
     fn move_focus(&mut self, by: isize) {
         let Some((s, id)) = self.keyed().and_then(|(s, id)| Some((self.screen(s)?, id))) else { return };
         let zones = s.zones(id);
-        let stops: Vec<usize> = zones.iter().enumerate().filter(|(_, z)| !matches!(z.act, Act::Field | Act::Mute)).map(|z| z.0).collect();
+        let stops: Vec<usize> = zones.iter().enumerate().filter(|(_, z)| !matches!(z.act, Act::Field | Act::Mute | Act::Days)).map(|z| z.0).collect();
         if stops.is_empty() {
             return;
         }
@@ -1244,7 +1373,8 @@ impl App {
                 }
             }
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
-            Key::Clips | Key::Language => {}
+            Key::Language => self.look_at_keyboard(),
+            Key::Clips => {}
         }
     }
     /// What Windows does with Win and a letter. Only asked for when Windows did not get to see the keys.

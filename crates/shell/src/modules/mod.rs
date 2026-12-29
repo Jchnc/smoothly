@@ -6,11 +6,13 @@ pub mod calendar;
 pub mod controls;
 pub mod custom;
 pub mod jobs;
+pub mod language;
 pub mod media;
 pub mod menu;
 pub mod notes;
 pub mod options;
 pub mod pages;
+pub mod parts;
 pub mod performance;
 pub mod pill;
 pub mod rest;
@@ -99,6 +101,8 @@ pub struct Model {
     pub ai: ai::Ai,
     pub custom: Option<smoothly_core::custom::Custom>,
     pub controls: controls::Controls,
+    /// What the window in front is typed into with.
+    pub keyboard: smoothly_platform::keyboard::Now,
     pub options: options::Options,
     pub notes: notes::Notes,
     pub calendar: calendar::Calendar,
@@ -135,6 +139,7 @@ impl Model {
             ai: Default::default(),
             custom: None,
             controls: Default::default(),
+            keyboard: Default::default(),
             options: Default::default(),
             notes: Default::default(),
             calendar: Default::default(),
@@ -246,6 +251,7 @@ pub fn island<'a>(cx: Cx<'a>, i: Island) -> Page<'a> {
         Island::Ai => ai::island(cx),
         Island::Custom => custom::island(cx),
         Island::Tray => tray::island(cx),
+        Island::Language => language::island(cx),
         Island::Controls => controls::island(cx),
         Island::Clock => calendar::island(cx),
         Island::Desktop => desktop(),
@@ -263,6 +269,7 @@ pub fn panel<'a>(cx: Cx<'a>, p: Panel) -> Page<'a> {
         Panel::Ai => ai::panel(cx),
         Panel::Tray => tray::panel(cx),
         Panel::Tools => tools::panel(cx),
+        Panel::Language => language::panel(cx),
         Panel::Controls => controls::panel(cx),
         Panel::Calendar => calendar::panel(cx),
         Panel::Settings => options::panel(cx),
@@ -279,6 +286,7 @@ pub fn home(m: &Model, p: Panel) -> Island {
         Panel::Ai => Island::Ai,
         Panel::Controls | Panel::Settings => Island::Controls,
         Panel::Tray => Island::Tray,
+        Panel::Language => Island::Language,
         Panel::Tools => Island::Tools,
         Panel::Calendar => Island::Clock,
     }

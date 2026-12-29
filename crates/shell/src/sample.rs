@@ -17,6 +17,7 @@ use smoothly_platform::audio::{Device, Session, Sound};
 use smoothly_platform::gpu::Gpu;
 use smoothly_platform::image::Pixels;
 use smoothly_platform::media::Track;
+use smoothly_platform::net;
 use smoothly_platform::notify::Note;
 use smoothly_platform::stats::{Process, Stats};
 use smoothly_platform::tray;
@@ -195,7 +196,12 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
         ],
     };
     c.net.online = true;
-    c.net.bluetooth = Some(true);
+    (c.net.wifi, c.net.bluetooth, c.net.airplane) = (Some(true), Some(true), Some(false));
+    c.net.wired = vec![net::Wired { name: "Ethernet".into(), plugged: true, speed: 1_000_000_000, used: true }];
+    c.net.networks =
+        [(t("Casa", "Home"), 92, true, true), (t("Casa 5G", "Home 5G"), 74, true, false), (t("Vecinos", "Neighbours"), 48, true, false), (t("Cafetería", "Coffee shop"), 21, false, false)]
+            .map(|(n, signal, secure, known)| net::Wifi { ssid: n.into(), signal, secure, known, connected: false, profile: n.into() })
+            .to_vec();
     c.night = Some(false);
     let wall = |w: u32, h: u32| {
         let p = picture(g, w, h, |p| wallpaper(p, rect(0.0, 0.0, w as f32, h as f32)));
@@ -238,6 +244,12 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
         });
         m.pictures.put(format!("face:{n}"), Some(p));
     }
+    let layout = |id, name: &str, short: &str| smoothly_core::keyboard::Layout { id, name: name.into(), short: short.into(), ..Default::default() };
+    m.keyboard = smoothly_platform::keyboard::Now {
+        layouts: vec![layout(1, t("español, Latinoamericano", "Spanish, Latin American"), "ES"), layout(2, t("inglés, Internacional", "English, International"), "EN")],
+        id: 1,
+        ..Default::default()
+    };
     m.notes.all = vec![note(1, m.utc - 12 * 60), note(2, m.utc - 64 * 60)];
     m.notes.seen = false;
     m.calendar.place = Some((-12.05, -77.04));

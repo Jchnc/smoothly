@@ -25,6 +25,7 @@ pub enum Msg {
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Sound(os::audio::Sound),
+    Keyboard(smoothly_platform::keyboard::Now),
     Net(os::net::Net),
     Lights(Vec<os::power::Screen>),
     Notes(os::notify::Event),

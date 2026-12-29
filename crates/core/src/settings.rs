@@ -69,6 +69,8 @@ pub enum Island {
     Custom,
     /// Programs that work in the background.
     Tray,
+    /// What the keyboard types.
+    Language,
     Controls,
     Clock,
     /// The strip at the end that clears the desktop.
@@ -81,8 +83,11 @@ pub enum Island {
     Rest,
 }
 impl Island {
-    /// Those everybody has, in their usual order.
-    pub const ALL: [Island; 10] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tools, Island::Tray, Island::Controls, Island::Clock, Island::Desktop];
+    /// Those there are for everybody, in their usual order.
+    pub const ALL: [Island; 11] =
+        [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tools, Island::Tray, Island::Language, Island::Controls, Island::Clock, Island::Desktop];
+    /// Those that are shown until somebody chooses.
+    pub const USUAL: [Island; 10] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tools, Island::Tray, Island::Controls, Island::Clock, Island::Desktop];
 }
 
 /// The islands of a screen from left to right, and which of them share one piece of glass.
@@ -286,7 +291,7 @@ pub struct Bar {
 }
 impl Default for Bar {
     fn default() -> Self {
-        Bar { gap: 8.0, pins: None, hidden: vec![], islands: Island::ALL.to_vec(), joined: vec![], app_name: true, stats: Stat::USUAL.to_vec() }
+        Bar { gap: 8.0, pins: None, hidden: vec![], islands: Island::USUAL.to_vec(), joined: vec![], app_name: true, stats: Stat::USUAL.to_vec() }
     }
 }
 
@@ -470,6 +475,26 @@ impl Default for Rest {
     }
 }
 
+/// The bar stays below the edge of the screen until the pointer comes near.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hide {
+    pub on: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub screens: Which,
+    /// So near to the edge it has to come.
+    pub reach: f32,
+    /// Seconds the bar stays once the pointer has gone.
+    pub after: f32,
+    /// It also comes for what has something to say.
+    pub notices: bool,
+}
+impl Default for Hide {
+    fn default() -> Self {
+        Hide { on: false, screens: Which::All, reach: 12.0, after: 0.6, notices: false }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {
@@ -562,6 +587,8 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub rest: Rest,
     #[serde(deserialize_with = "lenient")]
+    pub hide: Hide,
+    #[serde(deserialize_with = "lenient")]
     pub tools: Tools,
     #[serde(deserialize_with = "lenient")]
     pub updates: Updates,
@@ -597,6 +624,8 @@ impl Settings {
         within(&mut self.cover.reach, 0.02, 0.1, 0.06);
         within(&mut self.rest.minutes, 1.0, 30.0, 3.0);
         within(&mut self.rest.dim, 0.0, 0.6, 0.0);
+        within(&mut self.hide.reach, 2.0, 80.0, 12.0);
+        within(&mut self.hide.after, 0.2, 5.0, 0.6);
         self.tasks.shows.sort();
         self.tasks.shows.dedup();
         self.rest.shows.sort();
@@ -610,7 +639,7 @@ impl Settings {
         });
         self.custom.every = self.custom.every.clamp(2, 86400);
         if self.bar.islands.is_empty() {
-            self.bar.islands = Island::ALL.to_vec();
+            self.bar.islands = Island::USUAL.to_vec();
         }
         let mend = |islands: &mut Vec<Island>, joined: &mut Vec<Vec<Island>>| {
             let mut r = Row { islands: std::mem::take(islands), joined: std::mem::take(joined) };
@@ -681,7 +710,7 @@ impl Settings {
             m.joined.clear();
         }
         if primary {
-            self.bar.islands = Island::ALL.to_vec();
+            self.bar.islands = Island::USUAL.to_vec();
             self.bar.joined.clear();
         }
     }
@@ -715,14 +744,14 @@ mod tests {
     #[test]
     fn a_second_screen_has_apps_and_clock_unless_told_otherwise() {
         let s = Settings::parse("[monitors.\"DISPLAY9\"]\nislands = [\"clock\", \"clock\", \"pill\"]");
-        assert_eq!(s.islands("DISPLAY1", true), Island::ALL);
+        assert_eq!(s.islands("DISPLAY1", true), Island::USUAL);
         assert_eq!(s.islands("DISPLAY2", false), [Island::Apps, Island::Clock, Island::Desktop]);
         assert_eq!(s.islands("DISPLAY9", false), [Island::Clock, Island::Pill]);
     }
     #[test]
     fn neighbours_share_glass_and_part_again() {
         use Island::*;
-        let all = || Island::ALL.into_iter().filter(|i| *i != Tools).collect::<Vec<_>>();
+        let all = || Island::USUAL.into_iter().filter(|i| *i != Tools).collect::<Vec<_>>();
         let mut r = Row { islands: all(), joined: vec![] };
         r.join(Performance, Ai);
         r.join(Ai, Tray);
@@ -767,7 +796,7 @@ mod tests {
         assert!(!s.islands("A", true).contains(&Island::Ai));
         assert_eq!(s.islands("B", false), [Island::Apps, Island::Pill, Island::Clock, Island::Desktop]);
         s.toggle_island("A", true, Island::Ai);
-        assert_eq!(s.islands("A", true), Island::ALL);
+        assert_eq!(s.islands("A", true), Island::USUAL);
         for i in [Island::Apps, Island::Pill, Island::Clock, Island::Desktop] {
             s.toggle_island("B", false, i);
         }
@@ -778,7 +807,7 @@ mod tests {
     fn each_screen_keeps_its_own_order() {
         let mut s = Settings::default();
         s.change_row("B", false, |r| r.islands = vec![Island::Clock, Island::Apps]);
-        assert_eq!((s.islands("A", true), s.islands("B", false)), (Island::ALL.to_vec(), vec![Island::Clock, Island::Apps]));
+        assert_eq!((s.islands("A", true), s.islands("B", false)), (Island::USUAL.to_vec(), vec![Island::Clock, Island::Apps]));
         s.change_row("A", true, |r| r.islands = vec![Island::Clock, Island::Start]);
         assert_eq!(s.bar.islands, [Island::Clock, Island::Start]);
     }
@@ -795,13 +824,15 @@ mod tests {
     }
     #[test]
     fn what_is_new_stays_within_reason_and_survives_the_file() {
-        let s = Settings::parse("[tasks]\nplace = \"moon\"\nshows = [\"builds\", \"copies\", \"copies\"]\nafter = 99\n[rest]\ndim = 3\nminutes = 0\n[cover]\nreach = nan");
+        let s =
+            Settings::parse("[tasks]\nplace = \"moon\"\nshows = [\"builds\", \"copies\", \"copies\"]\nafter = 99\n[rest]\ndim = 3\nminutes = 0\n[cover]\nreach = nan\n[hide]\nreach = 0\nafter = 60");
+        assert_eq!((s.hide.on, s.hide.reach, s.hide.after), (false, 2.0, 5.0));
         assert_eq!((s.tasks.place, s.tasks.after, s.rest.dim, s.rest.minutes, s.cover.reach), (Spot::App, 30.0, 0.6, 1.0, 0.06));
         assert_eq!(s.tasks.shows, [Work::Copies, Work::Builds]);
         assert_eq!(Settings::parse(&s.text()), s);
         // What changes the whole bar has to be asked for.
         let s = Settings::default();
-        assert!(s.tasks.on && s.cover.on && !s.rest.on);
+        assert!(s.tasks.on && s.cover.on && !s.rest.on && !s.hide.on);
     }
     #[test]
     fn no_more_than_three_tools_are_pinned() {

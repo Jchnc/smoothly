@@ -1,6 +1,6 @@
 //! What the right button offers.
 use super::{Cx, Model};
-use crate::act::{Act, Panel, Tab};
+use crate::act::{Act, Choice, Panel, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::Page;
@@ -74,6 +74,8 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
         if let State::Ready(v) = m.update {
             out.push((Icon::Download, t(format!("Actualizar a la versión {v}"), format!("Update to version {v}")), Act::Update));
         }
+        let hides = if m.settings.hide.on { (Icon::Pin, t("Dejar siempre a la vista", "Always keep in sight")) } else { (Icon::Eye, t("Ocultar automáticamente", "Hide automatically")) };
+        out.push((hides.0, hides.1.into(), Act::Choose(Choice::HideOn)));
         out.extend([
             (Icon::Apps, t("Organizar islas", "Arrange islands").into(), Act::Settings(Tab::Islands)),
             (Icon::Pulse, t("Administrador de tareas", "Task Manager").into(), Act::TaskManager),

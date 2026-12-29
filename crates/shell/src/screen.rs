@@ -251,6 +251,13 @@ pub struct Screen {
     /// What makes a screen darker that cannot do so itself.
     veil: Option<isize>,
     gone: bool,
+    /// How far the bar is below its place, in pixels, and whether it is hidden there.
+    slide: Animated,
+    tucked: bool,
+    /// When nothing of it can be seen any more.
+    sunk: Option<Instant>,
+    /// Since when nobody has been near it.
+    pub alone: Option<Instant>,
     fresh: bool,
     /// It is being made larger or smaller by a panel that keeps its own size meanwhile, or it would move away
     /// under the pointer.
@@ -319,6 +326,10 @@ impl Screen {
             strip: None,
             veil: None,
             gone: true,
+            slide: Animated::new(0.0),
+            tucked: false,
+            sunk: None,
+            alone: None,
             fresh: true,
             sizing: false,
         })
@@ -420,6 +431,37 @@ impl Screen {
             }
         }
         self.veil.iter().for_each(|v| win::raise(*v));
+    }
+    /// Slide the bar over the edge of the screen, or back to its place. What is open stays.
+    pub fn tuck(&mut self, on: bool, motion: Motion) -> Result<()> {
+        if self.tucked == on {
+            return Ok(());
+        }
+        let now = Instant::now();
+        (self.tucked, self.alone) = (on, None);
+        let down = ((self.room.h - self.bar_top() + SHADOW) * self.k).round() + self.lift as f32;
+        let (to, spring, time) = if on { (down, motion.sink(), motion.sinking()) } else { (0.0, motion.emerge(0.0), motion.content_in()) };
+        self.sunk = on.then(|| now + time);
+        if !on {
+            self.raise();
+            self.bars.SetIsVisible(true)?;
+        }
+        steer(&self.bars, h!("Offset.Y"), &mut self.slide, to, spring, now)?;
+        fade(&self.bars, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO)?;
+        // Clicks go to what is behind it now.
+        self.boxes.clear();
+        self.boxes.push((0, 0, 0, 0, -1));
+        Ok(())
+    }
+    pub fn tucked(&self) -> bool {
+        self.tucked
+    }
+    /// Whether a point of the desktop is near the bar, or would be if it were `far` units closer.
+    pub fn near(&self, (x, y): (i32, i32), reach: f32, far: f32) -> bool {
+        let m = &self.m;
+        let here = x >= m.x && y >= m.y && x < m.x + m.w && y < m.y + m.h;
+        let bar = around(self.plates.iter().map(|p| p.at));
+        here && bar.is_some_and(|b| place::near(b, self.tucked.then_some(self.room.h - reach), self.point(x, y), far))
     }
     /// Let only so much light through, from 0 to 1.
     pub fn veil(&mut self, light: f32) {
@@ -872,8 +914,8 @@ impl Screen {
             (r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (q * k) as i32)
         };
         let one = |r: Rect, q: f32| sized(r, q, k);
-        let mut v: Vec<_> = self.plates.iter().map(|p| one(p.at, t.r.island.min(p.at.w / 2.0))).collect();
-        if let (Some(p), Some(at)) = (self.the_pill(), self.at(Id::Island(Island::Pill))) {
+        let mut v: Vec<_> = self.plates.iter().filter(|_| !self.tucked).map(|p| one(p.at, t.r.island.min(p.at.w / 2.0))).collect();
+        if let (Some(p), Some(at), false) = (self.the_pill(), self.at(Id::Island(Island::Pill)), self.tucked) {
             if p.blob.open() {
                 v.push(one(p.card_at, t.r.panel));
                 // The way from one to the other belongs to it too.
@@ -1037,6 +1079,14 @@ impl Screen {
             let _ = self.haunt.Children().and_then(|c| c.Remove(&root));
         }
         self.ghosts.iter().for_each(|g| soon(g.1));
+        match self.sunk {
+            Some(t) if t <= now => {
+                self.sunk = None;
+                let _ = self.bars.SetIsVisible(false);
+            }
+            Some(t) => soon(t),
+            None => {}
+        }
         let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu);
         for s in all {
             if let Ok(Some(t)) = s.glass.tick(now) {

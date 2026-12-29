@@ -22,7 +22,7 @@ use smoothly_core::update::State;
 use smoothly_core::{rect, tasks};
 use smoothly_motion::{Motion, Speed, Style};
 use smoothly_platform::util::{self, hwnd, Monitor};
-use smoothly_platform::{agents, audio, image, keys, media, net, night, notify, power, taskbar, tray, wins};
+use smoothly_platform::{agents, audio, image, keyboard, keys, media, net, night, notify, power, taskbar, tray, wins};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
@@ -61,6 +61,12 @@ pub enum Tick {
     Reach,
     /// An island has been held still over another one.
     Join,
+    /// See whether the pointer is near a bar that hides.
+    Hide,
+    /// See what the keyboard types. Not every change is told.
+    Typing,
+    /// Look for networks while the list of them is open.
+    Networks,
     /// See whether the menu of a program in the background is still open.
     Guest,
     /// Look at the list of windows again.
@@ -101,6 +107,7 @@ pub struct Services {
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
+    pub keyboard: Sender<keyboard::Ask>,
     pub light: Sender<power::Cmd>,
     stats: Sender<link::Wish>,
     files: Sender<String>,
@@ -192,6 +199,8 @@ pub struct App {
     /// When a trial last asked for the icons.
     pub borrowed: Instant,
     pub tray_click: Option<(usize, Instant)>,
+    /// How far the wheel has been turned on the way to its next notch.
+    pub turned: i32,
     /// A program that shows the menu of its icon over our panel.
     pub guest: Option<Guest>,
     agents_at: Option<(u64, SystemTime)>,
@@ -223,6 +232,9 @@ pub fn settings() -> String {
         let mut s = Settings::default();
         s.look.language = if util::speaks_spanish() { Language::Es } else { Language::En };
         (s.clock.h24, s.clock.monday) = util::clock_habits();
+        if keyboard::ids().len() > 1 {
+            s.toggle_island("", true, Island::Language);
+        }
         s.text()
     })
 }
@@ -267,6 +279,7 @@ impl App {
             media: media::start(link.post(Msg::Track), link.post(|_| Msg::Nothing)),
             net: net::start(link.post(Msg::Net), link.post(|()| Msg::Nothing)),
             notes: notify::start(link.post(Msg::Notes)),
+            keyboard: keyboard::start(link.post(Msg::Keyboard)),
             light: power::brightness(link.post(Msg::Lights)),
             stats: link::stats(&link),
             files: link::finder(&link),
@@ -303,6 +316,7 @@ impl App {
             clicked: None,
             borrowed: Instant::now(),
             tray_click: None,
+            turned: 0,
             guest: None,
             agents_at: None,
             since: Instant::now(),
@@ -335,6 +349,8 @@ impl App {
             (Tick::Second, 0),
             (Tick::Prepare, 1500),
             (Tick::Idle, 5000),
+            (Tick::Hide, 0),
+            (Tick::Typing, 0),
             (Tick::Update, 45_000),
         ] {
             a.after(t, ms);
@@ -460,6 +476,7 @@ impl App {
             let over = matches!(self.shown.panel, Some((s, Panel::Start | Panel::Music | Panel::Performance)) if s == main);
             over || self.shown.previews.as_ref().is_some_and(|p| p.0 == main) || self.shown.switcher == Some(main)
         };
+        self.come_out();
         let mut failed = false;
         for s in self.screens.iter_mut() {
             let id = s.m.id;
@@ -612,7 +629,7 @@ impl App {
         // Better before there is a tray of ours in between, but not at any price.
         taskbar::finish(Duration::from_millis(300));
         tray::start(self.link.post(Msg::Tray));
-        self.screens.iter_mut().for_each(|s| s.reserve(true));
+        self.reserve();
     }
     fn take_keys(&self) {
         let k = &self.m.settings.keys;
@@ -624,10 +641,98 @@ impl App {
         // Only for those who have the tools: some of these mean something to Windows.
         let tools = on && self.m.settings.tools.keys && self.screens.iter().any(|s| self.m.settings.islands(&s.m.name, s.m.primary).contains(&Island::Tools));
         keys::TOOLS.store(tools, Relaxed);
-        if on && (k.win || k.alt_tab || k.volume || tools) {
+        let typing = on && self.tells_language();
+        keys::LANGUAGE.store(if typing { 2 } else { 0 }, Relaxed);
+        if on && (k.win || k.alt_tab || k.volume || tools || typing) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
+        }
+    }
+    /// Keep maximised windows off the bars that are always there.
+    fn reserve(&mut self) {
+        if self.run.trial {
+            return;
+        }
+        let hides: Vec<bool> = self.screens.iter().map(|s| self.hides(s.m.id)).collect();
+        self.screens.iter_mut().zip(hides).for_each(|(s, h)| s.reserve(!h));
+    }
+    /// Whether this is one of those screens.
+    fn among(&self, which: Which, screen: isize) -> bool {
+        match which {
+            Which::All => true,
+            Which::Main => screen == self.main(),
+            Which::Others => screen != self.main(),
+        }
+    }
+    /// Whether the bar of this screen goes away when nobody is near it.
+    fn hides(&self, screen: isize) -> bool {
+        self.m.settings.hide.on && self.among(self.m.settings.hide.screens, screen)
+    }
+    /// Whether something keeps the bar of this screen where it is.
+    fn needed(&self, screen: isize) -> bool {
+        let s = &self.shown;
+        let open = [s.panel.map(|p| p.0), s.previews.as_ref().map(|p| p.0), s.switcher, s.menu.as_ref().map(|m| m.0)].contains(&Some(screen));
+        let held = self.held.as_ref().is_some_and(|h| h.screen == screen) || self.grip.as_ref().is_some_and(|g| g.screen == screen);
+        let told = !self.m.notes.toasts.is_empty() || self.m.pill.flash.is_some();
+        !self.hides(screen) || open || held || self.m.settings.hide.notices && told
+    }
+    /// Bring back every bar that is needed.
+    fn come_out(&mut self) {
+        let back: Vec<isize> = self.screens.iter().filter(|s| s.tucked() && self.needed(s.m.id)).map(|s| s.m.id).collect();
+        for s in self.screens.iter_mut().filter(|s| back.contains(&s.m.id)) {
+            let _ = s.tuck(false, self.motion);
+        }
+        if !back.is_empty() {
+            self.after(Tick::Stats, 0);
+            self.listen();
+        }
+    }
+    /// Hide the bars nobody is near, and bring back the one somebody comes to.
+    fn hide(&mut self) {
+        /// Between two looks: close to a bar, further away, and with nobody to see it.
+        const LOOKS: [u64; 3] = [30, 110, 1000];
+        /// So close is close.
+        const CLOSE: f32 = 220.0;
+        let h = self.m.settings.hide.clone();
+        if !h.on {
+            return self.come_out();
+        }
+        let (now, at) = (Instant::now(), util::cursor());
+        let needed: Vec<bool> = self.screens.iter().map(|s| self.needed(s.m.id)).collect();
+        let (mut next, mut changed) = (LOOKS[1], false);
+        for (s, needed) in self.screens.iter_mut().zip(needed).filter(|s| !s.0.gone()) {
+            if needed || s.near(at, h.reach, 0.0) {
+                changed |= s.tucked();
+                s.alone = None;
+                let _ = s.tuck(false, self.motion);
+            } else if !s.tucked() {
+                let since = *s.alone.get_or_insert(now);
+                if now - since >= Duration::from_secs_f32(h.after) {
+                    let _ = s.tuck(true, self.motion);
+                    changed = true;
+                }
+            }
+            if !s.tucked() || s.near(at, h.reach, CLOSE) {
+                next = LOOKS[0];
+            }
+        }
+        if changed {
+            (self.dirty, self.over) = (true, None);
+            self.after(Tick::Stats, 0);
+            self.listen();
+        }
+        self.after(Tick::Hide, if self.visible { next } else { LOOKS[2] });
+    }
+    /// Whether the language of the keyboard is on any bar.
+    fn tells_language(&self) -> bool {
+        self.screens.iter().any(|s| self.m.settings.islands(&s.m.name, s.m.primary).contains(&Island::Language))
+    }
+    /// See what the window in front is typed into with.
+    pub fn look_at_keyboard(&self) {
+        let front = wins::foreground();
+        if front != 0 && !self.ours(front) && self.tells_language() {
+            let _ = self.to.keyboard.send(keyboard::Ask::Look(front));
         }
     }
     fn leave(&mut self) {
@@ -707,6 +812,7 @@ impl App {
         let names = |s: &Settings| s.monitors.iter().map(|m| (m.0.clone(), m.1.name.clone())).filter(|m| !m.1.is_empty()).collect::<Vec<_>>();
         let named = names(now) != names(before);
         let tasks = now.tasks != before.tasks;
+        let hides = now.hide != before.hide;
         let tools = now.tools != before.tools || now.bar.islands != before.bar.islands || now.monitors != before.monitors;
         let custom = now.custom != before.custom || now.bar.islands != before.bar.islands || now.monitors != before.monitors;
         self.dirty = true;
@@ -738,6 +844,11 @@ impl App {
             self.after(Tick::Jobs, 0);
         }
         self.after(Tick::Idle, 0);
+        self.after(Tick::Hide, 0);
+        self.after(Tick::Typing, 0);
+        if hides {
+            self.reserve();
+        }
         self.listen();
         if custom {
             self.later(Tick::Custom, 0);
@@ -764,8 +875,9 @@ impl App {
     }
     fn rebuild(&mut self) {
         let open = self.shown.panel;
-        if self.build().is_ok() && !self.run.trial {
-            self.screens.iter_mut().for_each(|s| s.reserve(true));
+        if self.build().is_ok() {
+            self.reserve();
+            self.after(Tick::Hide, 0);
         }
         // What was open comes back, as long as its screen does.
         if let Some(p) = open.filter(|p| self.screen(p.0).is_some()) {
@@ -850,7 +962,7 @@ impl App {
         let s = &self.m.settings.cover;
         let held = s.rests_in_games && self.game || s.rests_on_battery && power::battery().is_some_and(|b| !b.plugged);
         let has = |x: &Screen| self.m.settings.islands(&x.m.name, x.m.primary).contains(&Island::Pill) && !self.m.rest.screens.contains(&x.m.id);
-        let seen = self.visible && !self.motion.reduced && self.screens.iter().any(|x| !x.gone() && has(x));
+        let seen = self.visible && !self.motion.reduced && self.screens.iter().any(|x| !x.gone() && !x.tucked() && has(x));
         let on = s.on && !held && seen && self.m.media.playing();
         if on == self.hears {
             return;
@@ -886,13 +998,7 @@ impl App {
             return;
         }
         if !rests {
-            let main = self.main();
-            let which = |s: &&Screen| match r.screens {
-                Which::All => true,
-                Which::Main => s.m.id == main,
-                Which::Others => s.m.id != main,
-            };
-            self.m.rest.screens = self.screens.iter().filter(which).map(|s| s.m.id).collect();
+            self.m.rest.screens = self.screens.iter().map(|s| s.m.id).filter(|s| self.among(r.screens, *s)).collect();
             self.m.rest.shift = 0.0;
             (self.m.notes.near, self.hover, self.over) = (false, None, None);
             self.dirty = true;
@@ -918,6 +1024,7 @@ impl App {
         if std::mem::replace(&mut a.active, known) != known {
             self.dirty = true;
         }
+        self.look_at_keyboard();
     }
     /// Step aside on screens where something covers everything.
     fn look_around(&mut self) {
@@ -1007,10 +1114,8 @@ impl App {
                 // A new taskbar knows nothing about the old one, nor about our strips.
                 if !self.run.trial {
                     taskbar::cover_again();
-                    for s in &mut self.screens {
-                        s.reserve(false);
-                        s.reserve(true);
-                    }
+                    self.screens.iter_mut().for_each(|s| s.reserve(false));
+                    self.reserve();
                     self.after(Tick::Cover, 1500);
                 }
             }
@@ -1128,11 +1233,21 @@ impl App {
                 }
                 self.m.controls.sound = s;
             }
-            Msg::Net(n) => {
+            Msg::Net(mut n) => {
+                // It was read before the last switch was used.
+                if n.switched < self.m.controls.switched {
+                    n.keep_switches(&self.m.controls.net);
+                }
                 if self.m.controls.net == n {
                     return;
                 }
                 self.m.controls.net = n;
+            }
+            Msg::Keyboard(k) => {
+                if self.m.keyboard == k {
+                    return;
+                }
+                self.m.keyboard = k;
             }
             Msg::Lights(l) => {
                 if self.held.as_ref().is_some_and(|h| matches!(h.act, Act::Brightness(_))) {
@@ -1304,7 +1419,7 @@ impl App {
                 }
             }
             Tick::Stats => {
-                let shows = self.screens.iter().any(|s| !s.gone() && s.at(Id::Island(Island::Performance)).is_some());
+                let shows = self.screens.iter().any(|s| !s.gone() && !s.tucked() && s.at(Id::Island(Island::Performance)).is_some());
                 let top = self.shown.panel.is_some_and(|p| p.1 == Panel::Performance);
                 if self.visible && (shows || top) {
                     let on = |s| shows && self.m.settings.bar.stats.contains(&s);
@@ -1384,6 +1499,24 @@ impl App {
             Tick::Snip => self.begin(),
             Tick::Reach => self.reach(),
             Tick::Join => self.fuse(),
+            Tick::Hide => self.hide(),
+            Tick::Typing => {
+                if self.tells_language() {
+                    if self.visible {
+                        self.look_at_keyboard();
+                    }
+                    self.after(Tick::Typing, 2000);
+                }
+            }
+            Tick::Networks => {
+                let c = &self.m.controls;
+                if self.shown.panel.is_some_and(|p| p.1 == Panel::Controls) && c.fold == Some(Fold::Network) {
+                    if c.password.is_none() && c.net.wifi == Some(true) && c.net.joining.is_none() {
+                        let _ = self.to.net.send(net::Cmd::Scan);
+                    }
+                    self.after(Tick::Networks, 10_000);
+                }
+            }
             Tick::Guest => self.attend(),
             Tick::Custom => {
                 let s = &self.m.settings;
@@ -1523,6 +1656,7 @@ impl App {
                 self.m.notes.toasts.clear();
                 (self.m.notes.near, self.m.notes.seen) = (false, true);
             }
+            Panel::Language => self.look_at_keyboard(),
             Panel::Performance => self.later(Tick::Stats, 0),
             Panel::Ai => self.later(Tick::Limits, 0),
             Panel::Music => self.later(Tick::Second, 0),
@@ -1559,6 +1693,7 @@ impl App {
     fn closed(&mut self, p: Panel) {
         match p {
             Panel::Controls => {
+                self.m.controls.password = None;
                 let _ = self.to.audio.send(audio::Cmd::Watch(false));
                 let _ = self.to.audio.send(audio::Cmd::WatchMicrophones(false));
             }

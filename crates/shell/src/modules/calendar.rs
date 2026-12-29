@@ -175,7 +175,11 @@ pub fn panel(cx: Cx) -> Page {
             };
             ui.text(&d.d.to_string(), a, TextStyle::new(13.0, if is_today { 600 } else { 400 }, col).center());
         }
+        ui.quiet(ui.area(), Act::Days, "");
     });
+    if let Some(days) = page.parts.last_mut() {
+        days.turn = m.calendar.month;
+    }
     let y = y + 23.0 + 6.0 * 33.0 - 1.0 + 8.0;
     page.h = timer::section(cx, &mut page, y, m.media.now, timing) + 10.0;
     page

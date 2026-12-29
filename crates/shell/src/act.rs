@@ -11,6 +11,8 @@ pub enum Panel {
     Controls,
     /// Programs that work in the background.
     Tray,
+    /// Of the keyboard.
+    Language,
     Tools,
     Calendar,
     Settings,
@@ -18,6 +20,8 @@ pub enum Panel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Switch {
+    Wifi,
+    Airplane,
     Bluetooth,
     DoNotDisturb,
     NightLight,
@@ -47,6 +51,7 @@ pub enum Shot {
 /// What unfolds in a panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fold {
+    Network,
     Outputs,
     Mixer,
     Timer,
@@ -69,6 +74,7 @@ pub enum Effect {
     Tasks,
     Rest,
     Cover,
+    Hide,
     Tools,
 }
 
@@ -85,6 +91,9 @@ pub enum Knob {
     RestAfter,
     RestDim,
     CoverReach,
+    /// How near the pointer has to come, and how long the bar stays without it.
+    HideReach,
+    HideAfter,
 }
 /// A setting that is one of a few, or that is on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,6 +132,9 @@ pub enum Choice {
     CoverOn,
     CoverGames,
     CoverBattery,
+    HideOn,
+    HideScreens(Which),
+    HideNotices,
     /// Whether those that are pinned are on the bar.
     ToolsWide(bool),
     ToolPin(Tool),
@@ -182,6 +194,18 @@ pub enum Act {
     PickScreen(isize),
     AllScreens,
     Switch(Switch),
+    /// Join this network, or ask for its password.
+    Wifi(String),
+    /// Leave the network there is. Then the cable is used, if there is one.
+    LeaveWifi,
+    /// With the password that was typed.
+    JoinWifi,
+    /// No password after all.
+    CancelWifi,
+    /// Show what was typed, or hide it again.
+    Peek,
+    /// Type with this layout.
+    Layout(isize),
     Tray(usize),
     Power(PowerAct),
     // Tools.
@@ -221,6 +245,8 @@ pub enum Act {
     Update,
     // Calendar.
     Month(i32),
+    /// The days. The wheel turns the months there.
+    Days,
     Today,
     /// Show the conversation of an agent.
     Agent(String),

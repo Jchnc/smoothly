@@ -35,6 +35,8 @@ impl Knob {
             Knob::RestAfter => (1.0, 30.0, 1.0),
             Knob::RestDim => (0.0, 0.6, 0.01),
             Knob::CoverReach => (0.02, 0.1, 0.01),
+            Knob::HideReach => (2.0, 80.0, 1.0),
+            Knob::HideAfter => (0.2, 5.0, 0.1),
         }
     }
     /// The value so far along.
@@ -53,6 +55,8 @@ impl Knob {
             Knob::RestAfter => &mut s.rest.minutes,
             Knob::RestDim => &mut s.rest.dim,
             Knob::CoverReach => &mut s.cover.reach,
+            Knob::HideReach => &mut s.hide.reach,
+            Knob::HideAfter => &mut s.hide.after,
         }
     }
     fn value(self, s: &Settings) -> f32 {
@@ -65,6 +69,8 @@ impl Knob {
             Knob::RestAfter => s.rest.minutes,
             Knob::RestDim => s.rest.dim,
             Knob::CoverReach => s.cover.reach,
+            Knob::HideReach => s.hide.reach,
+            Knob::HideAfter => s.hide.after,
         }
     }
     pub fn share(self, s: &Settings) -> f32 {
@@ -82,6 +88,8 @@ impl Knob {
             Knob::RestAfter => (Icon::Timer, t("Tiempo", "Time"), t("Sin tocar el PC", "Without anybody there")),
             Knob::RestDim => (Icon::Sun, t("Atenuar", "Dim"), t("Lo que se oscurece", "How much darker")),
             Knob::CoverReach => (Icon::Size, t("Cuánto crece", "How much it grows"), t("Como mucho", "At most")),
+            Knob::HideReach => (Icon::Size, t("Zona", "Zone"), t("Lo cerca que debe estar el ratón", "How near the pointer has to come")),
+            Knob::HideAfter => (Icon::Timer, t("Espera", "Wait"), t("Antes de esconderse", "Before it hides")),
         }
     }
     fn text(self, s: &Settings) -> String {
@@ -90,6 +98,8 @@ impl Knob {
             Knob::Radius | Knob::Gap => format!("{v:.0}"),
             Knob::TaskAfter => format!("{v:.0} s"),
             Knob::RestAfter => format!("{v:.0} min"),
+            Knob::HideReach => format!("{v:.0} px"),
+            Knob::HideAfter => format!("{v:.1} s").replace('.', t(",", ".")),
             Knob::Tint | Knob::Size | Knob::RestDim | Knob::CoverReach => format!("{:.0} %", v * 100.0),
         }
     }
@@ -272,6 +282,7 @@ pub fn called(i: Island) -> (Icon, &'static str) {
         Island::Ai => (Icon::Burst, t("Asistentes de IA", "AI assistants")),
         Island::Custom => (Icon::Scene, t("Tu propia isla", "Your own island")),
         Island::Tray => (Icon::Up, t("Segundo plano", "Background apps")),
+        Island::Language => (Icon::Language, t("Idioma del teclado", "Keyboard language")),
         Island::Controls => (Icon::Volume, t("Controles", "Controls")),
         Island::Clock => (Icon::Clock, t("Reloj", "Clock")),
         Island::Tools => (Icon::Tools, t("Herramientas", "Tools")),
@@ -451,15 +462,22 @@ pub fn tool(t_: Tool) -> (Icon, &'static str) {
 /// Everything on this page is off or on as a whole first, and then in its details.
 fn effects<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let m = &cx.m;
-    let all = [(Effect::Tasks, t("Tareas", "Tasks")), (Effect::Rest, t("Reposo", "Rest")), (Effect::Cover, t("Portada", "Cover")), (Effect::Tools, t("Herramientas", "Tools"))];
+    let all = [
+        (Effect::Tasks, t("Tareas", "Tasks")),
+        (Effect::Rest, t("Reposo", "Rest")),
+        (Effect::Cover, t("Portada", "Cover")),
+        (Effect::Hide, t("Ocultar", "Hide")),
+        (Effect::Tools, t("Herramientas", "Tools")),
+    ];
     let names = all.into_iter().map(|(e, name)| (None, name.to_string(), e == m.options.effect, Act::Effect(e))).collect();
     let at = rect(10.0, y, WIDE - 20.0, 34.0);
-    Tabs::even(names, at.w).lay(page, cx.t(), at, false);
+    Tabs::fair(cx, names, at.w).lay(page, cx.t(), at, false);
     y += 44.0;
     match m.options.effect {
         Effect::Tasks => in_progress(cx, page, y),
         Effect::Rest => at_rest(cx, page, y),
         Effect::Cover => cover(cx, page, y),
+        Effect::Hide => hide(cx, page, y),
         Effect::Tools => tools(cx, page, y),
     }
 }
@@ -502,9 +520,7 @@ fn at_rest<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         (name, r.shows.contains(&g), Choice::RestShow(g))
     });
     y = several(cx, page, y, Icon::Clock, (t("Qué se ve", "What is there"), t("Además de la hora", "Besides the time")), shows.to_vec());
-    let on = |l, w| (l, r.screens == w, Choice::RestScreens(w));
-    let screens = vec![on(t("Todos", "All"), Which::All), on(t("Principal", "Main"), Which::Main), on(t("Los demás", "Others"), Which::Others)];
-    y = choice(cx, page, y, Icon::Desktop, (t("Monitores", "Screens"), ""), screens);
+    y = choice(cx, page, y, Icon::Desktop, (t("Monitores", "Screens"), ""), screens(r.screens, Choice::RestScreens));
     y = knob(page, y, Knob::RestDim, s);
     switch(cx, page, half(0, y), Icon::Film, (t("Respetar vídeos", "Not during films"), ""), r.waits_for_video, Act::Choose(Choice::RestVideo));
     switch(cx, page, half(1, y), Icon::Desktop, (t("Cuidar OLED", "Spare OLED"), ""), r.oled, Act::Choose(Choice::RestOled));
@@ -517,6 +533,21 @@ fn cover<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     y = knob(page, y + STEP, Knob::CoverReach, s);
     switch(cx, page, half(0, y), Icon::Game, (t("Parar en juegos", "Not in games"), ""), c.rests_in_games, Act::Choose(Choice::CoverGames));
     switch(cx, page, half(1, y), Icon::Power, (t("Parar con batería", "Not on battery"), ""), c.rests_on_battery, Act::Choose(Choice::CoverBattery));
+}
+fn hide<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+    let s = &cx.m.settings;
+    let h = &s.hide;
+    let on = (t("Ocultar la barra", "Hide the bar"), t("Vuelve al acercar el ratón al borde", "It comes back when the pointer nears the edge"));
+    switch(cx, page, row(y), Icon::Eye, on, h.on, Act::Choose(Choice::HideOn));
+    y = knob(page, y + STEP, Knob::HideReach, s);
+    y = knob(page, y, Knob::HideAfter, s);
+    y = choice(cx, page, y, Icon::Desktop, (t("Monitores", "Screens"), ""), screens(h.screens, Choice::HideScreens));
+    let notices = (t("Salir con los avisos", "Come out for notices"), t("Notificaciones y cambios de volumen", "Notifications and changes of the volume"));
+    switch(cx, page, row(y), Icon::Bell, notices, h.notices, Act::Choose(Choice::HideNotices));
+}
+/// Which screens something is for.
+fn screens(now: Which, act: fn(Which) -> Choice) -> Vec<(&'static str, bool, Choice)> {
+    [(t("Todos", "All"), Which::All), (t("Principal", "Main"), Which::Main), (t("Los demás", "Others"), Which::Others)].map(|(l, w)| (l, now == w, act(w))).to_vec()
 }
 fn tools<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let m = &cx.m;

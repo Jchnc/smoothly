@@ -118,6 +118,8 @@ struct Pill {
 
 pub struct Screen {
     pub m: Monitor,
+    /// How many pixels at the lower edge belong to somebody else.
+    pub lift: i32,
     pub room: Room,
     k: f32,
     show: isize,
@@ -146,6 +148,8 @@ pub struct Screen {
     boxes: Vec<(i32, i32, i32, i32, i32)>,
     bounds: (i32, i32, i32, i32),
     strip: Option<Strip>,
+    /// What makes a screen darker that cannot do so itself.
+    veil: Option<isize>,
     gone: bool,
     fresh: bool,
 }
@@ -179,6 +183,7 @@ impl Screen {
         crate::drop::accept(input);
         Ok(Screen {
             m: m.clone(),
+            lift,
             room: Room { w: m.w as f32 / k, h: (m.h - lift) as f32 / k, gap: model.settings.bar.gap },
             k,
             show,
@@ -204,6 +209,7 @@ impl Screen {
             boxes: vec![],
             bounds: (0, 0, 1, 1),
             strip: None,
+            veil: None,
             gone: true,
             fresh: true,
         })
@@ -273,6 +279,23 @@ impl Screen {
                 win::raise(h);
             }
         }
+        self.veil.iter().for_each(|v| win::raise(*v));
+    }
+    /// Let only so much light through, from 0 to 1.
+    pub fn veil(&mut self, light: f32) {
+        if light > 0.995 {
+            self.veil.take().into_iter().for_each(win::destroy);
+            return;
+        }
+        if self.veil.is_none() {
+            self.veil = win::veil(self.m.x, self.m.y, self.m.w, self.m.h).ok();
+            self.veil.iter().for_each(|v| {
+                win::thin(*v, light);
+                win::visible(*v, true);
+                win::raise(*v);
+            });
+        }
+        self.veil.iter().for_each(|v| win::thin(*v, light));
     }
     pub fn gone(&self) -> bool {
         self.gone
@@ -281,6 +304,7 @@ impl Screen {
         if !self.gone {
             win::raise(self.show);
             win::raise(self.input);
+            self.veil.iter().for_each(|v| win::raise(*v));
         }
     }
 
@@ -628,7 +652,8 @@ impl Screen {
     pub fn share(&self, id: Id, act: &Act, x: i32) -> Option<f32> {
         let (_, at, s) = self.sheets().find(|s| s.0 == id)?;
         let z = s.find(act)?;
-        Some(((self.point(x, 0).0 - at.x - z.at.x) / z.at.w.max(1.0)).clamp(0.0, 1.0))
+        let bar = z.at.inset(z.margin, 0.0);
+        Some(((self.point(x, 0).0 - at.x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0))
     }
     /// All places of what is open, for the keyboard.
     pub fn zones(&self, id: Id) -> Vec<Zone> {
@@ -730,6 +755,7 @@ impl Drop for Screen {
         self.thumbs.clear();
         let _ = self.desk.SetIsVisible(false);
         crate::drop::refuse(self.input);
+        self.veil.take().into_iter().for_each(win::destroy);
         win::destroy(self.input);
         win::destroy(self.show);
     }

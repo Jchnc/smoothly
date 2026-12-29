@@ -24,7 +24,9 @@ smoothly --help
 ```
 
 Settings live in `%LOCALAPPDATA%\Smoothly\settings.toml`. Most of them are in the settings panel: right-click the bar.
-Drag an island to put it somewhere else on the bar.
+Drag an island to put it somewhere else on the bar. Turn the wheel over the media island to change the volume.
+Choose what the performance island shows in its own panel. Monitors that take no brightness commands are dimmed with a
+veil that stays out of screenshots.
 The file is read again whenever it changes. Set `SMOOTHLY_HOME` to use another folder.
 
 ### Commands and scenes

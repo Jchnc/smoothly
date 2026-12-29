@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language};
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language, Stat};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -70,6 +70,8 @@ pub enum Choice {
     AltTab,
     VolumeKeys,
     Autostart,
+    /// A number of the performance island.
+    Stat(Stat),
     /// Seconds a notification stays.
     Stay(u8),
     /// On the screen the settings are about.

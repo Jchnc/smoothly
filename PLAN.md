@@ -144,7 +144,7 @@ Son metas. Se comprueban al cerrar cada fase, y una regresión de más del 10 % 
 
 ### Fuera, a propósito
 
-Clima, GitHub, tiempo de pantalla, asistente de chat, 14 idiomas más, Windows 10, ARM, actualizador automático y tienda de plugins. Atenuar por software los monitores sin control de brillo también: el velo saldría en capturas y juegos. Los FPS quedan aparte: medirlos bien exige una captura de eventos con permisos especiales.
+Clima, GitHub, tiempo de pantalla, asistente de chat, 14 idiomas más, Windows 10, ARM, actualizador automático y tienda de plugins. Los FPS quedan aparte: medirlos bien exige una captura de eventos con permisos especiales.
 
 ### Diseño
 
@@ -168,9 +168,9 @@ Base elegida: islas de vidrio oscuro con acento amarillo ([design/islas.html](de
 6. **Los iconos reales no se recortan:** cada programa conserva la forma del suyo.
 7. **Cada panel tiene una pieza propia** (en Islas vivas): regla del temporizador, hilos del procesador, previsión de consumo de IA, pantallas a escala y arco del día.
 8. **Las notificaciones son discretas:** caben dentro de la pieza central (foto con la app en la esquina, título y una línea) y no tapan la pantalla. Duran 5 s y, si hay más, se ve "+n". Al dejar el cursor 0,18 s se despliegan por encima de la barra en una sola silueta, sin mover las demás islas: hasta 3 completas y "Y n más". Un clic abre la app; en los códigos, copia. Los permisos de agentes esperan en pequeño y muestran Rechazar y Permitir al acercarse. Ajuste "Avisos": Discretos (de fábrica), Completos o Solo un punto. Con No molestar van directas a la lista.
-9. **Monitores:** con 1, solo la barra de brillo; con 2, se arrastra sobre cada pantalla; con 3 o más, plano a escala con la posición que informa Windows, eliges uno o "Ajustar todas".
+9. **Monitores:** con 1, solo la barra de brillo; con 2, se arrastra sobre cada pantalla; con 3 o más, plano a escala con la posición que informa Windows, eliges uno o "Ajustar todas". Los que no aceptan órdenes de brillo se atenúan con un velo que no sale en las capturas.
 10. **IA en lenguaje claro:** cuánto queda, cuándo se renueva y si alcanza al ritmo actual. La previsión es una proyección lineal del consumo de la sesión; no se muestra con menos de 10 minutos de datos.
-11. **Isla de rendimiento:** CPU, GPU y RAM, cada una con su dibujo; se elige cuáles y en qué orden. Pasa a amarillo desde el 85 %.
+11. **Isla de rendimiento:** CPU, GPU y RAM, cada una con su dibujo; se elige cuáles mostrar, también VRAM, temperatura, disco y red. Pasa a amarillo desde el 85 %.
 
 ### Ejemplo de personalización
 

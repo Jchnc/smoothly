@@ -17,6 +17,8 @@ pub struct Zone {
     pub act: Act,
     /// The pointer sets a value from 0 at its left end to 1 at its right.
     pub drag: bool,
+    /// How far in from its ends that value begins and ends.
+    pub margin: f32,
     /// Whether it lights up under the pointer.
     pub glow: bool,
     /// What it is called, for those who cannot see it.
@@ -163,7 +165,7 @@ impl<'u, 'a> Ui<'u, 'a> {
         icon::draw(self.p, i, a, size, col);
     }
     fn add(&mut self, at: Rect, radius: f32, act: Act, name: &str, drag: bool, glow: bool) {
-        self.zones.push(Zone { at: at.offset(self.at.x, self.at.y), radius, act, drag, glow, name: name.into() });
+        self.zones.push(Zone { at: at.offset(self.at.x, self.at.y), radius, act, drag, margin: 0.0, glow, name: name.into() });
     }
     pub fn zone(&mut self, at: Rect, radius: f32, act: Act, name: &str) {
         self.add(at, radius, act, name, false, true);
@@ -174,6 +176,13 @@ impl<'u, 'a> Ui<'u, 'a> {
     }
     pub fn drag(&mut self, at: Rect, act: Act, name: &str) {
         self.add(at, 0.0, act, name, true, false);
+    }
+    /// The same for a place that is larger than the bar in it.
+    pub fn drag_within(&mut self, at: Rect, margin: f32, act: Act, name: &str) {
+        self.drag(at, act, name);
+        if let Some(z) = self.zones.last_mut() {
+            z.margin = margin;
+        }
     }
     pub fn card(&self, a: Rect) {
         self.p.fill(a, self.t.r.card, self.t.card);

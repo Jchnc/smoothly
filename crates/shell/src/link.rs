@@ -90,11 +90,6 @@ impl Link {
     }
 }
 
-/// The icons of background programs as Windows remembers them.
-pub fn remembered(link: &Link) {
-    link.job("tray", |link| link.send(Msg::Tray(os::tray::Event::Icons(os::tray::remembered()))));
-}
-
 /// Pixels of an app icon; depends on how fine the screens are.
 pub static ICON: AtomicI32 = AtomicI32::new(96);
 
@@ -134,17 +129,24 @@ fn picture(key: &str, window: Option<isize>) -> Option<Pixels> {
 }
 
 /// Measures the computer when asked; `true` also lists what takes the most memory.
-pub fn stats(link: &Link) -> Sender<bool> {
-    let (tx, rx) = channel::<bool>();
+/// What to find out besides the usual.
+#[derive(Clone, Copy, Default)]
+pub struct Wish {
+    /// Which programs take the most memory.
+    pub top: bool,
+    /// How much memory of the graphics card is taken.
+    pub vram: bool,
+    pub disks: bool,
+}
+pub fn stats(link: &Link) -> Sender<Wish> {
+    let (tx, rx) = channel::<Wish>();
     link.job("stats", move |link| {
         let mut s = os::stats::Sampler::default();
         let mut g = None;
-        while let Ok(mut top) = rx.recv() {
-            while let Ok(next) = rx.try_recv() {
-                top = next;
-            }
-            let now = s.sample(false, false);
-            let gpu = g.get_or_insert_with(os::gpu::Meter::new).as_mut().map(|m| m.read(top));
+        while let Ok(first) = rx.recv() {
+            let Wish { top, vram, disks } = rx.try_iter().last().unwrap_or(first);
+            let now = s.sample(disks, disks);
+            let gpu = g.get_or_insert_with(os::gpu::Meter::new).as_mut().map(|m| m.read(vram));
             let list = if top {
                 Some(s.top(5, true))
             } else {

@@ -75,6 +75,24 @@ impl Island {
     pub const ALL: [Island; 8] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tray, Island::Controls, Island::Clock];
 }
 
+/// What the performance island can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stat {
+    Cpu,
+    Gpu,
+    Ram,
+    Vram,
+    /// How warm the graphics card is.
+    Heat,
+    Disk,
+    Network,
+}
+impl Stat {
+    pub const ALL: [Stat; 7] = [Stat::Cpu, Stat::Gpu, Stat::Ram, Stat::Vram, Stat::Heat, Stat::Disk, Stat::Network];
+    pub const USUAL: [Stat; 3] = [Stat::Cpu, Stat::Gpu, Stat::Ram];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
@@ -130,10 +148,13 @@ pub struct Bar {
     pub hidden: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     pub islands: Vec<Island>,
+    /// What the performance island shows.
+    #[serde(deserialize_with = "lenient")]
+    pub stats: Vec<Stat>,
 }
 impl Default for Bar {
     fn default() -> Self {
-        Bar { gap: 8.0, pins: None, hidden: vec![], islands: Island::ALL.to_vec() }
+        Bar { gap: 8.0, pins: None, hidden: vec![], islands: Island::ALL.to_vec(), stats: Stat::USUAL.to_vec() }
     }
 }
 
@@ -166,6 +187,9 @@ pub struct Monitor {
     pub islands: Option<Vec<Island>>,
     /// What to call it.
     pub name: String,
+    /// The brightness it was given last, for those that cannot be asked or are darkened by us. 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -267,6 +291,14 @@ impl Settings {
         };
         once(&mut self.bar.islands);
         self.monitors.values_mut().filter_map(|m| m.islands.as_mut()).for_each(once);
+        self.bar.stats.sort();
+        self.bar.stats.dedup();
+        if self.bar.stats.is_empty() {
+            self.bar.stats = Stat::USUAL.to_vec();
+        }
+        for m in self.monitors.values_mut() {
+            m.light = m.light.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0));
+        }
         self.clock.place = self.clock.place.filter(|(lat, lon)| lat.abs() <= 90.0 && lon.abs() <= 180.0);
     }
     /// The islands of a screen, from left to right.
@@ -296,6 +328,16 @@ impl Settings {
         } else {
             self.monitors.entry(screen.into()).or_default().islands = Some(now);
         }
+    }
+    /// Show a number on the performance island, or no longer. The last one stays.
+    pub fn toggle_stat(&mut self, s: Stat) {
+        let v = &mut self.bar.stats;
+        match v.iter().position(|x| *x == s) {
+            Some(_) if v.len() == 1 => {}
+            Some(at) => drop(v.remove(at)),
+            None => v.push(s),
+        }
+        v.sort();
     }
     /// Back to the islands a screen has by itself.
     pub fn usual_islands(&mut self, screen: &str, primary: bool) {
@@ -362,6 +404,17 @@ mod tests {
         assert_eq!((s.islands("A", true), s.islands("B", false)), (Island::ALL.to_vec(), vec![Island::Clock, Island::Apps]));
         s.arrange_islands("A", true, vec![Island::Clock, Island::Start]);
         assert_eq!(s.bar.islands, [Island::Clock, Island::Start]);
+    }
+    #[test]
+    fn the_performance_island_shows_what_was_chosen_and_never_nothing() {
+        let mut s = Settings::parse("[bar]\nstats = [\"network\", \"cpu\", \"cpu\"]");
+        assert_eq!(s.bar.stats, [Stat::Cpu, Stat::Network]);
+        s.toggle_stat(Stat::Cpu);
+        s.toggle_stat(Stat::Network);
+        assert_eq!(s.bar.stats, [Stat::Network]);
+        s.toggle_stat(Stat::Vram);
+        assert_eq!(s.bar.stats, [Stat::Vram, Stat::Network]);
+        assert_eq!(Settings::parse("[bar]\nstats = []").bar.stats, Stat::USUAL);
     }
     #[test]
     fn commands_are_the_usual_ones_until_there_are_others() {

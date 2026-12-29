@@ -6,7 +6,7 @@ use crate::Post;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -343,6 +343,22 @@ struct Host {
 thread_local!(static HOST: RefCell<Option<Host>> = const { RefCell::new(None) });
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
+/// Whether another program like us keeps the icons, and we only look at them for a moment.
+static GUEST: AtomicBool = AtomicBool::new(false);
+/// Who gets the messages after us: Explorer, or as a guest the one that was in front before.
+fn below() -> Option<HWND> {
+    if !GUEST.load(Relaxed) {
+        return explorer();
+    }
+    let mut last = None;
+    while let Ok(h) = unsafe { FindWindowExW(None, last, w!("Shell_TrayWnd"), None) } {
+        if crate::wins::pid(h) != std::process::id() {
+            return Some(h);
+        }
+        last = Some(h);
+    }
+    None
+}
 fn explorer() -> Option<HWND> {
     crate::taskbar::explorer_bars().into_iter().next()
 }
@@ -351,7 +367,7 @@ fn explorer() -> Option<HWND> {
 /// aborts; posted, Explorer handles it in its own loop, as it expects.
 const START_TASKBAR: u32 = 0x574;
 fn forward(m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let Some(h) = explorer() else { return LRESULT(0) };
+    let Some(h) = below() else { return LRESULT(0) };
     if m == START_TASKBAR {
         let _ = unsafe { PostMessageW(Some(h), m, w, l) };
         return LRESULT(0);
@@ -428,7 +444,7 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     if !appbar_needs_remarshal(c.cbData, &msg) {
         return raw();
     }
-    let (Some(eh), Some(sh)) = (explorer(), sh_shared()) else {
+    let (Some(eh), Some(sh)) = (below(), sh_shared()) else {
         return raw();
     };
     let mut explorer_pid = 0u32;
@@ -484,6 +500,7 @@ unsafe fn lend_tasks(h: HWND) -> isize {
 
 const RAISE: usize = 1;
 const CALL: usize = 2;
+const END: usize = 3;
 /// Not every program hears the first call, above all while Windows is still starting. Seconds between the ones after it.
 const CALLS: [u32; 3] = [3, 12, 40];
 
@@ -568,6 +585,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 call(ask);
                 ok
             }
+            WM_TIMER if w.0 == END => {
+                let _ = DestroyWindow(h);
+                LRESULT(0)
+            }
             WM_TIMER if w.0 == CALL => {
                 let windows = owners();
                 let ask = HOST.with_borrow_mut(|host| {
@@ -631,7 +652,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 
 /// The icons Windows remembers, of programs that run right now. They can only be looked at: this is for when another
 /// taskbar has the real ones.
-pub fn remembered() -> Vec<Icon> {
+fn remembered() -> Vec<Icon> {
     use windows::Win32::System::Registry::HKEY_CURRENT_USER;
     const LIST: &str = r"Control Panel\NotifyIconSettings";
     let running = crate::stats::running();
@@ -648,6 +669,47 @@ pub fn remembered() -> Vec<Icon> {
         out.push(Icon { exe, tip, image: image.map(std::sync::Arc::new), ..Default::default() });
     }
     out
+}
+
+/// Learn the icons without keeping them, while another program has the place of the taskbar. For a moment we stand in
+/// front of it and pass everything on to it. Programs are asked to say their icons once more, and from then on hear of
+/// clicks directly. Those that did not answer are there as Windows remembers them.
+pub fn borrow(post: Post<Event>) {
+    if WINDOW.load(Relaxed) != 0 || GUEST.swap(true, Relaxed) {
+        return;
+    }
+    crate::util::thread("tray", move || unsafe {
+        let Ok(hi) = GetModuleHandleW(None) else { return GUEST.store(false, Relaxed) };
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
+        RegisterClassW(&wc);
+        HOST.set(Some(Host { icons: vec![], post: std::sync::Arc::new(|_| ()), restart: Restart::default(), asked: Asked::default(), calls: 0 }));
+        if let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) {
+            let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
+            for m in [WM_COPYDATA].into_iter().chain(WM_USER..WM_USER + 1024) {
+                let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None);
+            }
+            lend_tasks(h);
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            WINDOW.store(id(h), Relaxed);
+            // The one below is no program with an icon, and would take the question for a new Explorer.
+            let host = below().and_then(|b| crate::util::process_path(crate::wins::pid(b)));
+            let mut theirs: HashMap<u32, bool> = HashMap::from([(std::process::id(), true)]);
+            let mut other = |w: &isize| !*theirs.entry(window_pid(*w)).or_insert_with_key(|p| host.is_some() && crate::util::process_path(*p) == host);
+            call(owners().into_iter().filter(|w| other(w)).collect());
+            SetTimer(Some(h), END, 1800, None);
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                DispatchMessageW(&m);
+            }
+        }
+        WINDOW.store(0, Relaxed);
+        let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
+        GUEST.store(false, Relaxed);
+        let mut icons = HOST.with_borrow_mut(|h| h.take()).map(|h| h.icons).unwrap_or_default();
+        let known: Vec<String> = icons.iter().map(|i| i.program().to_lowercase()).collect();
+        icons.extend(remembered().into_iter().filter(|r| !known.contains(&r.exe.to_lowercase())));
+        post(Event::Icons(icons));
+    });
 }
 
 /// Start collecting icons. Programs are asked to send theirs again.

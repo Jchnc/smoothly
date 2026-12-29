@@ -18,7 +18,7 @@ use smoothly_core::settings::{Island, Look};
 use smoothly_core::tasks;
 use smoothly_platform::keys::{self, Key};
 use smoothly_platform::util::{self, session};
-use smoothly_platform::{agents, apps, audio, clipboard, media, net, night, notify, power, taskbar, tray, wins};
+use smoothly_platform::{agents, apps, audio, clipboard, media, net, night, notify, taskbar, tray, wins};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 use windows::Win32::Foundation::RECT;
@@ -32,6 +32,8 @@ const PREVIEW_OVER: u64 = 180;
 const REACH: u64 = 600;
 /// How many units an island has to be moved before it comes along, so a click may tremble.
 const TAKEN: f32 = 7.0;
+/// Hundredths of volume for a notch of the wheel.
+const NOTCH: i32 = 4;
 const NEAR: u64 = 180;
 const NEAR_OVER: u64 = 260;
 
@@ -80,7 +82,11 @@ impl App {
                 // It goes back to where it was.
                 self.dirty |= self.grip.take().is_some_and(|g| g.carried.is_some());
             }
-            Ev::Wheel(_, w, x, y) => self.wheel(w, x, y),
+            Ev::Wheel(h, w, x, y) => {
+                self.pointer = Some((h, x, y));
+                self.point();
+                self.wheel(w, x, y);
+            }
             Ev::Key(k) => self.key(VIRTUAL_KEY(k)),
             Ev::Char(c) => {
                 let typed = !c.is_control() && !(win::held(VK_CONTROL) && !win::held(VK_MENU));
@@ -260,7 +266,7 @@ impl App {
                 Some(Goal::App(id)) => Of::App(id.clone()),
                 _ => return,
             },
-            Some(Act::Tray(_)) => return,
+            Some(Act::Tray(i)) => return self.tray(*i, tray::Click::Right, (x, y)),
             _ if matches!(id, Id::Island(_)) => Of::Bar,
             _ => return,
         };
@@ -297,11 +303,7 @@ impl App {
                 Act::Window(w) => self.act(Act::CloseWindow(w), screen),
                 _ => {}
             },
-            Button::Right => {
-                if let Act::Tray(i) = hit.zone.act {
-                    self.tray(i, tray::Click::Right, (x, y));
-                }
-            }
+            Button::Right => {}
         }
     }
     /// The island that is held comes along. Returns whether there is one.
@@ -392,10 +394,7 @@ impl App {
             }
             Act::Brightness(id) => {
                 for id in c.targets(*id) {
-                    if let Some(s) = c.screens.iter_mut().find(|s| s.id == id && s.light != Some(round)) {
-                        s.light = Some(round);
-                        let _ = self.to.light.send(power::Cmd::Set(id, round));
-                    }
+                    self.lighten(id, round, done);
                 }
             }
             Act::Seek => {
@@ -419,10 +418,10 @@ impl App {
         self.dirty = true;
     }
     fn wheel(&mut self, w: win::Wheel, x: i32, y: i32) {
-        let steps = if w.fine { w.delta.signum() } else { w.delta / 120 * 2 };
+        let steps = if w.fine { w.delta.signum() } else { w.delta / 120 * NOTCH };
         let Some((screen, id)) = self.over else { return };
         let on = self.hover.as_ref().map(|h| h.1.zone.act.clone());
-        if id == Id::Island(Island::Controls) || on == Some(Act::Volume) {
+        if matches!(id, Id::Island(Island::Controls | Island::Pill)) || on == Some(Act::Volume) {
             return self.volume(steps);
         }
         let motion = self.motion;
@@ -664,6 +663,7 @@ impl App {
                     s.toggle_island(&name, primary, i);
                 }
             }
+            Choice::Stat(x) => s.toggle_stat(x),
             Choice::Stay(n) => s.notices.seconds = n as f32,
             Choice::UsualLook => s.look = Look { language: s.look.language, font: s.look.font.clone(), ..Default::default() },
             Choice::UsualBar => {
@@ -673,6 +673,9 @@ impl App {
             }
             Choice::Autostart => {}
         });
+        if matches!(c, Choice::Stat(_)) {
+            self.later(Tick::Stats, 0);
+        }
     }
     /// Do what a command of the user's says, one step after the other.
     fn command(&mut self, c: Command) {
@@ -690,9 +693,8 @@ impl App {
                     let _ = self.to.audio.send(audio::Cmd::Volume(v));
                 }
                 Step::Brightness(v) => {
-                    for s in m.controls.screens.iter_mut().filter(|s| s.light.is_some()) {
-                        s.light = Some(v);
-                        let _ = self.to.light.send(power::Cmd::Set(s.id, v));
+                    for id in m.controls.screens.iter().map(|s| s.id).collect::<Vec<_>>() {
+                        self.lighten(id, v, true);
                     }
                 }
                 Step::DoNotDisturb(on) => {
@@ -936,7 +938,7 @@ impl App {
     /// Change the value the keyboard is on.
     fn nudge(&mut self, screen: isize, by: f32) {
         let zone = self.screen(screen).and_then(|s| Some((s.zones(Id::Panel).into_iter().nth(self.focus?)?, s))).filter(|(z, _)| z.drag);
-        let Some((zone, s)) = zone else { return self.move_focus(if by < 0.0 { -1 } else { 1 }) };
+        let Some((mut zone, s)) = zone else { return self.move_focus(if by < 0.0 { -1 } else { 1 }) };
         let c = &self.m.controls;
         let now = match &zone.act {
             Act::Volume => c.sound.volume,
@@ -947,6 +949,7 @@ impl App {
             Act::TimerMinutes => self.m.timer.minutes as f32 / crate::modules::timer::MOST as f32,
             _ => return,
         };
+        zone.at = zone.at.inset(zone.margin, 0.0);
         let Some(r) = s.place(Id::Panel, &zone) else { return };
         let x = r.x + r.w * (now + by).clamp(0.0, 1.0);
         self.drag(&Held { screen, id: Id::Panel, act: zone.act, drag: true }, x.round() as i32, true);

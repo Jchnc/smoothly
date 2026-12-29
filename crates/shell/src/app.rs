@@ -10,7 +10,7 @@ use crate::modules::{controls, pill::Flash, start::Recent, Model};
 use crate::screen::{Hit, Id, Screen, View};
 use crate::win::{self, Call, Ev};
 use smoothly_compose::{Bitmap, Gfx};
-use smoothly_core::settings::{Alerts, Feel, Island, Pace, Settings};
+use smoothly_core::settings::{Alerts, Feel, Island, Pace, Settings, Stat};
 use smoothly_core::store::{self, KeptTimer, Writer};
 use smoothly_core::theme::Theme;
 use smoothly_core::{rect, tasks};
@@ -80,7 +80,7 @@ pub struct Services {
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
-    stats: Sender<bool>,
+    stats: Sender<link::Wish>,
     files: Sender<String>,
     loader: Loader,
 }
@@ -374,17 +374,24 @@ impl App {
         let fine = all.iter().map(|m| m.scale * self.m.settings.look.size).fold(1.0, f32::max);
         link::ICON.store((48.0 * fine).ceil() as i32, Relaxed);
         for m in &all {
-            // Beside the taskbar of Windows, or whatever is in its place, the bar stands on it.
-            let lift = if self.run.trial { taskbar::work_area(m.id).or_else(|| taskbar::work_area(all[0].id)).map_or(0, |w| (m.y + m.h - w.3).max(0)) } else { 0 };
-            self.screens.push(Screen::new(&self.gfx, &self.m, m, lift)?);
+            self.screens.push(Screen::new(&self.gfx, &self.m, m, self.footing(m, all[0].id))?);
         }
         self.name_screens(&all);
+        self.veils();
         self.dirty = true;
         self.settle();
         for s in &mut self.screens {
             s.vanish(self.covered.contains(&s.m.id));
         }
         Ok(())
+    }
+    /// How many pixels at the lower edge belong to somebody else: beside the taskbar of Windows, or whatever is in
+    /// its place, the bar stands on it.
+    fn footing(&self, m: &Monitor, main: isize) -> i32 {
+        if !self.run.trial {
+            return 0;
+        }
+        taskbar::work_area(m.id).or_else(|| taskbar::work_area(main)).map_or(0, |w| (m.y + m.h - w.3).max(0))
     }
     /// The monitors there are. A trial can cut the main one into several, to see how the bars share the work:
     /// `SMOOTHLY_SPLIT=3`.
@@ -415,12 +422,36 @@ impl App {
                     name: own.unwrap_or(name),
                     at: rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32),
                     light: before.and_then(|b| b.light),
+                    soft: before.is_some_and(|b| b.soft),
                     wall: before.and_then(|b| b.wall.clone()),
                 }
             })
             .collect();
         c.screens.sort_by(|a, b| a.at.x.total_cmp(&b.at.x));
         let _ = self.to.light.send(power::Cmd::Refresh);
+    }
+    /// Darken the screens whose own light cannot be changed.
+    fn veils(&mut self) {
+        for s in &mut self.screens {
+            let own = self.m.controls.screens.iter().find(|c| c.id == s.m.id && c.soft);
+            s.veil(own.and_then(|c| c.light).unwrap_or(1.0));
+        }
+    }
+    /// Give a screen this brightness. `done`: it has been let go, and is kept.
+    pub fn lighten(&mut self, id: isize, v: f32, done: bool) {
+        let Some(s) = self.m.controls.screens.iter_mut().find(|s| s.id == id && s.light.is_some()) else { return };
+        let device = s.device.clone();
+        if s.light != Some(v) {
+            s.light = Some(v);
+            if s.soft {
+                self.veils();
+            } else {
+                let _ = self.to.light.send(power::Cmd::Set(id, v));
+            }
+        }
+        if done {
+            self.set(|s| s.monitors.entry(device).or_default().light = Some(v));
+        }
     }
     fn walls(&self) {
         link::walls(&self.link, self.screens.iter().map(|s| s.m.clone()).collect());
@@ -430,7 +461,7 @@ impl App {
         self.take_keys();
         if self.run.trial {
             // The real icons belong to the taskbar that is there. These can only be looked at.
-            return link::remembered(&self.link);
+            return tray::borrow(self.link.post(Msg::Tray));
         }
         taskbar::hide();
         self.after(Tick::Cover, 500);
@@ -772,8 +803,15 @@ impl App {
                     return;
                 }
                 for s in &mut self.m.controls.screens {
-                    s.light = l.iter().find(|x| x.monitor == s.id).map(|x| x.level);
+                    let kept = self.m.settings.monitors.get(&s.device).and_then(|m| m.light).unwrap_or(1.0);
+                    match l.iter().find(|x| x.monitor == s.id) {
+                        Some(x) => (s.light, s.soft) = (Some(x.level.unwrap_or(kept)), false),
+                        // It has answered before and will again.
+                        None if s.light.is_some() && !s.soft => {}
+                        None => (s.light, s.soft) = (Some(kept), true),
+                    }
                 }
+                self.veils();
             }
             Msg::Notes(notify::Event::Denied) => self.m.notes.denied = true,
             Msg::Notes(notify::Event::All(all, fresh)) => {
@@ -789,7 +827,7 @@ impl App {
             Msg::Tray(tray::Event::Icons(all)) => {
                 let c = &mut self.m.controls;
                 let all: Vec<tray::Icon> = all.into_iter().filter(|i| i.available()).collect();
-                if c.tray == all && !self.run.trial {
+                if c.tray == all {
                     return;
                 }
                 // Some are drawn in black, for a light taskbar.
@@ -833,9 +871,6 @@ impl App {
             }
             Msg::Apps(all, used) => {
                 (self.m.apps.installed, self.m.start.used) = (all, used);
-                if self.run.trial {
-                    link::remembered(&self.link);
-                }
                 return self.windows();
             }
             Msg::AppsChanged => return link::apps(&self.link),
@@ -909,7 +944,8 @@ impl App {
                 let shows = self.screens.iter().any(|s| !s.gone() && s.at(Id::Island(Island::Performance)).is_some());
                 let top = self.shown.panel.is_some_and(|p| p.1 == Panel::Performance);
                 if self.visible && (shows || top) {
-                    let _ = self.to.stats.send(top);
+                    let on = |s| shows && self.m.settings.bar.stats.contains(&s);
+                    let _ = self.to.stats.send(link::Wish { top, vram: top || on(Stat::Vram), disks: on(Stat::Disk) });
                 }
                 self.after(Tick::Stats, if self.visible { 2000 } else { 30_000 });
             }
@@ -986,7 +1022,7 @@ impl App {
             Tick::Look => self.look_around(),
             Tick::Display => {
                 let now = self.monitors();
-                let same = now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m);
+                let same = now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m && self.footing(a, now[0].id) == b.lift);
                 if self.gfx.recover() || !same {
                     self.rebuild();
                     self.walls();
@@ -1080,8 +1116,16 @@ impl App {
             Panel::Ai => self.later(Tick::Limits, 0),
             Panel::Music => self.later(Tick::Second, 0),
             Panel::Tray => {
+                // Nobody tells a trial when a program ends.
                 if self.run.trial {
-                    link::remembered(&self.link);
+                    let c = &mut self.m.controls;
+                    let gone: Vec<bool> = c.tray.iter().map(|i| i.hwnd != 0 && !wins::exists(i.hwnd)).collect();
+                    let mut at = 0..;
+                    c.tray.retain(|_| !gone[at.next().unwrap_or(0)]);
+                    let mut at = 0..;
+                    c.tray_art.retain(|_| !gone[at.next().unwrap_or(0)]);
+                    let mut at = 0..;
+                    c.tray_of.retain(|_| !gone[at.next().unwrap_or(0)]);
                 }
             }
             Panel::Settings => {

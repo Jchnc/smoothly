@@ -346,12 +346,35 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 }
 
 pub const CLASS: PCWSTR = w!("SmoothlyShell");
+const VEIL: PCWSTR = w!("SmoothlyVeil");
+unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+/// How black the veil of a screen gets at most, so there is always something to be seen.
+const BLACKEST: f32 = 0.82;
+/// A black window over a whole screen that lets everything through. Pictures of the screen do not have it.
+pub fn veil(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        let v = CreateWindowExW(style, VEIL, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
+        let _ = SetPropW(v, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+        let _ = SetWindowDisplayAffinity(v, WDA_EXCLUDEFROMCAPTURE);
+        Ok(id(v))
+    }
+}
+/// `light`: how much gets through, from 0 to 1.
+pub fn thin(v: isize, light: f32) {
+    let _ = unsafe { SetLayeredWindowAttributes(hwnd(v), COLORREF(0), ((1.0 - light.clamp(0.0, 1.0)) * BLACKEST * 255.0).round() as u8, LWA_ALPHA) };
+}
 const HOST: PCWSTR = w!("SmoothlyShellHost");
 
 pub fn register() -> Result<()> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         IDS.set([RegisterWindowMessageW(w!("SHELLHOOK")), RegisterWindowMessageW(w!("TaskbarCreated")), call_message()]);
+        let wc = WNDCLASSW { lpfnWndProc: Some(plain), hInstance: hi.into(), lpszClassName: VEIL, hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() };
+        RegisterClassW(&wc);
         for name in [CLASS, HOST] {
             let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
             if RegisterClassW(&wc) == 0 {

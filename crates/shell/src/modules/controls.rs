@@ -24,6 +24,8 @@ pub struct Screen {
     pub at: Rect,
     /// 0–1; not there when it cannot be asked.
     pub light: Option<f32>,
+    /// It cannot be changed by itself, so we darken what is on it.
+    pub soft: bool,
     pub wall: Option<Rc<Bitmap>>,
 }
 
@@ -163,7 +165,7 @@ fn screens<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
                         let bar = rect(10.0, h - 14.0, w - 20.0, 4.0);
                         ui.p.fill(bar, 2.0, Color::WHITE.alpha(0.3));
                         ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, Color::WHITE);
-                        ui.drag(a, Act::Brightness(one.id), &one.name);
+                        ui.drag_within(a, bar.x, Act::Brightness(one.id), &one.name);
                     }
                     let foot = smoothly_compose::Path::new().move_to(w * 0.434, h).line_to(w * 0.566, h).line_to(w * 0.65, h + 6.0).line_to(w * 0.35, h + 6.0).close();
                     ui.p.fill_path(&foot, (0.0, 0.0), 1.0, Color::WHITE.alpha(0.2));

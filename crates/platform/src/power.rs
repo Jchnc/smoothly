@@ -159,11 +159,12 @@ pub fn schemes(post: Post<(Option<Mode>, Vec<Plan>)>) -> Sender<Pick> {
     tx
 }
 
-/// One screen whose brightness can be changed, 0–1.
+/// One screen whose brightness can be changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
     pub monitor: isize,
-    pub level: f32,
+    /// 0–1. Not there: it takes a brightness but does not tell which one it has.
+    pub level: Option<f32>,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
@@ -215,7 +216,7 @@ fn panel(set: Option<f32>) -> Option<f32> {
     }
 }
 /// A monitor on a cable, through DDC/CI. Each call takes tens of milliseconds.
-fn external(m: isize, set: Option<f32>) -> Option<f32> {
+fn external(m: isize, set: Option<f32>) -> Option<Option<f32>> {
     unsafe {
         let m = HMONITOR(m as _);
         let mut n = 0;
@@ -227,10 +228,16 @@ fn external(m: isize, set: Option<f32>) -> Option<f32> {
             let h = p.hPhysicalMonitor;
             let (mut lo, mut now, mut hi) = (0, 0, 0);
             if GetMonitorBrightness(h, &mut lo, &mut now, &mut hi) != 0 && hi > lo {
-                out = Some((now.saturating_sub(lo)) as f32 / (hi - lo) as f32);
+                out = Some(Some((now.saturating_sub(lo)) as f32 / (hi - lo) as f32));
                 if let Some(x) = set {
                     SetMonitorBrightness(h, lo + ((hi - lo) as f32 * x).round() as u32);
-                    out = set;
+                    out = Some(set);
+                } else if now == lo {
+                    // Some answer nothing but zeros. Without any contrast there would be no picture to look at.
+                    let (mut lo, mut now, mut hi) = (0, 0, 0);
+                    if GetMonitorContrast(h, &mut lo, &mut now, &mut hi) != 0 && now == lo {
+                        out = Some(None);
+                    }
                 }
             }
         }
@@ -376,8 +383,9 @@ fn hdr(m: isize, set: Option<f32>) -> Option<f32> {
 }
 
 /// The laptop panel is asked as such first; everything else only by way of its own cable, never by way of the panel.
-fn level(m: isize, own: Option<isize>, set: Option<f32>) -> Option<f32> {
-    (own == Some(m)).then(|| panel(set)).flatten().or_else(|| hdr(m, set)).or_else(|| external(m, set))
+/// Not there: it cannot be changed. Nothing in it: nobody knows.
+fn level(m: isize, own: Option<isize>, set: Option<f32>) -> Option<Option<f32>> {
+    (own == Some(m)).then(|| panel(set)).flatten().or_else(|| hdr(m, set)).map(Some).or_else(|| external(m, set))
 }
 
 pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
@@ -401,7 +409,7 @@ pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
             for (m, v) in set {
                 if level(m, mine, Some(v)).is_some() {
                     if let Some(s) = screens.iter_mut().find(|s| s.monitor == m) {
-                        s.level = v;
+                        s.level = Some(v);
                     }
                 }
             }

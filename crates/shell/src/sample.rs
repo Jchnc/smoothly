@@ -143,7 +143,7 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
     let threads = [22, 8, 14, 5, 68, 31, 9, 4, 18, 12, 7, 3, 26, 6, 10, 5].map(|v| v as f32 / 100.0).to_vec();
     let past = [6, 8, 6, 7, 6, 9, 8, 6, 12, 10, 8, 7, 9, 6, 6, 8, 6, 18, 34, 22, 9, 8, 12, 7, 6, 8, 9, 14, 9, 8];
     let top = [("Chrome", 1.9), ("T3 Code", 0.9), ("Discord", 0.8)].map(|(n, v)| Process { exe: format!("C:\\{n}.exe"), cpu: 0.0, memory: gb(v) });
-    let stats = Stats { cpu: 0.13, threads, mem_used: gb(12.9), mem_total: gb(31.4), ..Default::default() };
+    let stats = Stats { cpu: 0.13, threads, mem_used: gb(12.9), mem_total: gb(31.4), down: 2.4e6, up: 3.1e5, ..Default::default() };
     for v in past {
         m.performance.hear(stats.clone(), Some(Gpu { load: v as f32 / 100.0, heat: Some(47.0), memory: Some((gb(3.2), gb(12.0))) }), Some(top.to_vec()));
     }
@@ -194,7 +194,7 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
         .into_iter()
         .take(screens)
         .enumerate()
-        .map(|(i, (n, at, v))| Screen { device: n.into(), primary: i == 0, id: i as isize + 1, name: n.into(), at, light: Some(v), wall: wall((at.w / 6.0) as u32, (at.h / 6.0) as u32) })
+        .map(|(i, (n, at, v))| Screen { device: n.into(), primary: i == 0, id: i as isize + 1, name: n.into(), at, light: Some(v), soft: false, wall: wall((at.w / 6.0) as u32, (at.h / 6.0) as u32) })
         .collect();
     c.screens.sort_by(|a, b| a.at.x.total_cmp(&b.at.x));
     for (i, (n, colour, sign)) in

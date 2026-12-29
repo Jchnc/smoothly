@@ -7,7 +7,7 @@ use place::Room;
 use smoothly_compose::blob::Pose;
 use smoothly_compose::{Gfx, Painter};
 use smoothly_core::color::Color;
-use smoothly_core::settings::{Alerts, Island};
+use smoothly_core::settings::{Alerts, Island, Stat};
 use smoothly_core::theme::Theme;
 use smoothly_core::{rect, Rect};
 use smoothly_platform::image::{save_png, Pixels};
@@ -117,6 +117,10 @@ pub fn run(args: &[String]) -> Result<()> {
         m.options.tab = tab;
         s.shot(dir, name, &m, None, nothing)?;
     }
+    m.panel = Some(Panel::Performance);
+    let usual = std::mem::replace(&mut m.settings.bar.stats, Stat::ALL.to_vec());
+    s.shot(dir, "performance-all", &m, None, nothing)?;
+    m.settings.bar.stats = usual;
     m.panel = Some(Panel::Controls);
     for (fold, name) in [(Fold::Outputs, "controls-outputs"), (Fold::Mixer, "controls-mixer")] {
         m.controls.fold = Some(fold);

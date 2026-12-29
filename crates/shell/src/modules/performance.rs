@@ -1,10 +1,12 @@
 //! Processor, graphics card and memory.
 use super::{single, Cx};
-use crate::act::Panel;
+use crate::act::{Act, Choice, Panel};
+use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::{Live, Page};
 use smoothly_compose::{Painter, Path, TextStyle};
 use smoothly_core::color::{rgb, vivid, Color};
+use smoothly_core::settings::Stat;
 use smoothly_core::theme::hot;
 use smoothly_core::{rect, Rect};
 use smoothly_platform::gpu::Gpu;
@@ -87,33 +89,130 @@ fn line(p: &Painter, a: Rect, values: &[f32], width: f32, col: Color, ground: f3
     p.stroke_path(&top, (0.0, 0.0), 1.0, width, col);
 }
 
-pub fn island(cx: Cx) -> Page {
-    // Each: a picture of 20, a gap of 7, a number of 32. In between 12.
-    const EACH: f32 = 59.0;
-    let m = &cx.m.performance;
-    let mut page = single(cx, 3.0 * EACH + 24.0, Panel::Performance, t("Rendimiento", "Performance"));
-    let x = |i: usize| 18.0 + i as f32 * (EACH + 12.0);
-    let (cpu, gpu, ram) = (m.cpu(), m.graphics(), m.memory());
-    page.live.push((rect(x(0), 12.0, 20.0, 24.0), Live::Columns { values: m.groups(4).into_iter().map(|v| (v, hot(cpu))).collect(), gap: 1.4, radius: 1.5, least: 3.0 }));
-    let past: Vec<f32> = m.last(7).into_iter().map(lift).collect();
-    page.part(rect(x(1), 12.0, 20.0, 24.0), past.iter().map(|v| (v * 24.0) as i32).collect::<Vec<_>>(), move |ui| {
-        let col = if hot(gpu) { ui.t.accent } else { ui.t.light };
-        line(ui.p, rect(1.0, 2.0, 18.0, 20.0), &past, 1.8, col, 0.22);
-    });
-    let fill = (ram as f32 / 100.0 * 24.0).round();
-    page.part(rect(x(2) + 3.0, 12.0, 14.0, 24.0), (fill as i32, hot(ram)), move |ui| {
+/// Bytes in a second, in no more than three figures.
+fn rate(bytes: f64) -> String {
+    match bytes / 1000.0 {
+        k if k < 999.5 => format!("{k:.0} KB/s"),
+        k if k < 99_950.0 => format!("{:.1} MB/s", k / 1000.0),
+        k => format!("{:.0} MB/s", k / 1000.0),
+    }
+}
+fn short(s: Stat) -> &'static str {
+    match s {
+        Stat::Cpu => "CPU",
+        Stat::Gpu => "GPU",
+        Stat::Ram => "RAM",
+        Stat::Vram => "VRAM",
+        Stat::Heat => "TEMP",
+        Stat::Disk => t("DISCO", "DISK"),
+        Stat::Network => t("RED", "NET"),
+    }
+}
+/// A column that is full to some per cent.
+fn column<'a>(page: &mut Page<'a>, x: f32, percent: u32) {
+    let fill = (percent as f32 / 100.0 * 24.0).round();
+    page.part(rect(x + 3.0, 12.0, 14.0, 24.0), (fill as i32, hot(percent)), move |ui| {
         ui.p.fill(ui.area(), ui.t.r.upto(4.0), ui.t.fill.alpha(0.16));
         let t = ui.t;
-        let col = if hot(ram) { t.accent } else { t.light };
+        let col = if hot(percent) { t.accent } else { t.light };
         ui.p.round_clip(rect(0.0, 0.0, 14.0, 24.0), t.r.upto(4.0), |p| p.fill(rect(0.0, 24.0 - fill, 14.0, fill), 1.0, col));
     });
-    for (i, (value, name)) in [(cpu, "CPU"), (gpu, "GPU"), (ram, "RAM")].into_iter().enumerate() {
-        page.part(rect(x(i) + 27.0, 9.0, 36.0, 30.0), value, move |ui| {
-            ui.text(&format!("{value} %"), rect(0.0, 0.0, 36.0, 16.0), TextStyle::new(13.0, 500, ui.t.text));
-            ui.text(name, rect(0.0, 16.0, 36.0, 13.0), TextStyle::new(11.0, 400, ui.t.dim));
+}
+
+pub fn island(cx: Cx) -> Page {
+    // Each: a picture of 20, a gap of 7, a number of 32. In between 12. The network has two lines of words instead.
+    const EACH: f32 = 59.0;
+    const BETWEEN: f32 = 12.0;
+    const RATES: f32 = 70.0;
+    let m = &cx.m.performance;
+    let shown = &cx.m.settings.bar.stats;
+    let wide = |s: &Stat| if *s == Stat::Network { RATES } else { EACH };
+    let inner = shown.iter().map(wide).sum::<f32>() + BETWEEN * shown.len().saturating_sub(1) as f32;
+    let mut page = single(cx, inner, Panel::Performance, t("Rendimiento", "Performance"));
+    let mut x = 18.0;
+    for s in shown.iter().copied() {
+        let percent = |v: u32| format!("{v} %");
+        let value = match s {
+            Stat::Cpu => {
+                let cpu = m.cpu();
+                page.live.push((rect(x, 12.0, 20.0, 24.0), Live::Columns { values: m.groups(4).into_iter().map(|v| (v, hot(cpu))).collect(), gap: 1.4, radius: 1.5, least: 3.0 }));
+                percent(cpu)
+            }
+            Stat::Gpu => {
+                let gpu = m.graphics();
+                let past: Vec<f32> = m.last(7).into_iter().map(lift).collect();
+                page.part(rect(x, 12.0, 20.0, 24.0), past.iter().map(|v| (v * 24.0) as i32).collect::<Vec<_>>(), move |ui| {
+                    let col = if hot(gpu) { ui.t.accent } else { ui.t.light };
+                    line(ui.p, rect(1.0, 2.0, 18.0, 20.0), &past, 1.8, col, 0.22);
+                });
+                percent(gpu)
+            }
+            Stat::Ram => {
+                column(&mut page, x, m.memory());
+                percent(m.memory())
+            }
+            Stat::Vram => {
+                let v = m.gpu.memory.map(|(used, all)| (used as f64 / all.max(1) as f64 * 100.0).round() as u32);
+                column(&mut page, x, v.unwrap_or(0));
+                v.map_or("—".into(), percent)
+            }
+            Stat::Heat | Stat::Disk => {
+                let icon = if s == Stat::Heat { Icon::Heat } else { Icon::Disk };
+                let busy = m.stats.disks.iter().map(|d| d.busy).fold(0.0, f32::max);
+                let alarm = if s == Stat::Heat { m.gpu.heat.is_some_and(|h| h >= 85.0) } else { busy >= 0.85 };
+                page.part(rect(x, 12.0, 20.0, 24.0), (icon, alarm), move |ui| ui.icon(icon, ui.area(), 20.0, if alarm { ui.t.accent } else { ui.t.text }));
+                match s {
+                    Stat::Heat => m.gpu.heat.map_or("—".into(), |h| format!("{} °C", h.round())),
+                    _ => percent((busy * 100.0).round() as u32),
+                }
+            }
+            Stat::Network => {
+                let (down, up) = (rate(m.stats.down), rate(m.stats.up));
+                page.part(rect(x, 8.0, RATES, 32.0), (down.clone(), up.clone()), move |ui| {
+                    for (i, (sign, v)) in [("↓", &down), ("↑", &up)].into_iter().enumerate() {
+                        let y = i as f32 * 16.0;
+                        ui.text(sign, rect(0.0, y, 12.0, 16.0), TextStyle::new(12.0, 500, ui.t.dim));
+                        ui.text(v, rect(12.0, y, RATES - 12.0, 16.0), TextStyle::new(12.0, 500, ui.t.text).right());
+                    }
+                });
+                x += RATES + BETWEEN;
+                continue;
+            }
+        };
+        page.part(rect(x + 27.0, 9.0, 36.0, 30.0), value.clone(), move |ui| {
+            ui.text(&value, rect(0.0, 0.0, 36.0, 16.0), TextStyle::new(13.0, 500, ui.t.text));
+            ui.text(short(s), rect(0.0, 16.0, 36.0, 13.0), TextStyle::new(11.0, 400, ui.t.dim));
         });
+        x += EACH + BETWEEN;
     }
     page
+}
+/// What the island is to show: lit when it does.
+fn choose<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
+    let mut y = super::heading(page, y, t("Mostrar en la isla", "Show on the island"));
+    let mut x = 10.0;
+    for s in Stat::ALL {
+        let name = match s {
+            Stat::Heat => t("Temperatura", "Temperature"),
+            Stat::Disk => t("Disco", "Disk"),
+            Stat::Network => t("Red", "Network"),
+            s => short(s),
+        };
+        let on = cx.m.settings.bar.stats.contains(&s);
+        let w = cx.wide(name, 13.0, 500) + 26.0;
+        if x + w > page.w - 10.0 {
+            (x, y) = (10.0, y + 38.0);
+        }
+        page.part(rect(x, y, w, 32.0), (name, on), move |ui| {
+            let (a, th) = (ui.area(), ui.t);
+            let r = th.r.card.min(16.0);
+            ui.p.fill(a, r, if on { th.light } else { th.fill });
+            ui.text(name, a, TextStyle::new(13.0, 500, if on { th.on_light } else { th.text }).center());
+            ui.zone(a, r, Act::Choose(Choice::Stat(s)), name);
+        });
+        x += w + 6.0;
+    }
+    y + 32.0
 }
 
 pub fn gigabytes(bytes: u64) -> f64 {
@@ -213,7 +312,8 @@ pub fn panel(cx: Cx) -> Page {
             ui.text(&gb, rect(89.0, 0.0, 60.0, 18.0), TextStyle::new(13.0, 400, ui.t.dim).right());
         });
     }
-    page.h = y0 + 39.0 + 3.0 * 25.0 - 7.0 + 14.0;
+    let y = page.rule(y0 + 39.0 + 3.0 * 25.0 - 7.0);
+    page.h = choose(cx, &mut page, y) + 10.0;
     page
 }
 
@@ -237,6 +337,10 @@ mod tests {
         assert_eq!((p.past.len(), p.last(2)), (PAST, vec![0.98, 0.99]));
         p.past.truncate(1);
         assert_eq!(p.last(3)[..2], [0.0, 0.0]);
+    }
+    #[test]
+    fn rates_are_short() {
+        assert_eq!([0.0, 340_400.0, 999_600.0, 12_340_000.0, 118e6].map(rate), ["0 KB/s", "340 KB/s", "1.0 MB/s", "12.3 MB/s", "118 MB/s"]);
     }
     #[test]
     fn the_scale_ends_at_one() {

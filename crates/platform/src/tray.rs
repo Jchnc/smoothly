@@ -505,7 +505,7 @@ const END: usize = 3;
 const CALLS: [u32; 3] = [3, 12, 40];
 
 /// Windows of other programs that may have an icon. Many keep it in a window that only takes messages, which no broadcast
-/// reaches. Explorer has none that we would miss.
+/// reaches. Of Explorer only those that keep the icons of Windows itself.
 fn owners() -> Vec<isize> {
     let mut all = crate::wins::all();
     let mut last = None;
@@ -518,7 +518,13 @@ fn owners() -> Vec<isize> {
         }
     }
     let shell = explorer().map(crate::wins::pid);
-    all.into_iter().filter(|h| Some(crate::wins::pid(*h)) != shell).map(id).collect()
+    all.into_iter().filter(|h| Some(crate::wins::pid(*h)) != shell || of_shell(*h)).map(id).collect()
+}
+/// Whether a window of Explorer keeps an icon: Bluetooth in one, removing drives safely and the like in the other.
+fn of_shell(h: HWND) -> bool {
+    let mut name = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut name) } as usize;
+    ["BluetoothNotificationAreaIconWindowClass", "SystemTray_Main"].contains(&String::from_utf16_lossy(&name[..n]).as_str())
 }
 /// Ask programs to add their icon again. Posted, so one that hangs cannot hold us up.
 fn call(owners: Vec<isize>) {
@@ -661,7 +667,9 @@ fn remembered() -> Vec<Icon> {
         let key = format!(r"{LIST}\{k}");
         let Some(exe) = crate::util::reg_text(HKEY_CURRENT_USER, &key, "ExecutablePath").map(|p| crate::apps::whole_path(&p)) else { continue };
         let name = exe.rsplit('\\').next().unwrap_or_default().to_lowercase();
-        if name == "explorer.exe" || !running.contains(&name) || out.iter().any(|i| i.exe.to_lowercase().ends_with(&format!("\\{name}"))) {
+        // Others may have the same name. Of some Windows does not say where they lie.
+        let runs = |pid: &u32| crate::util::process_path(*pid).is_none_or(|p| p.eq_ignore_ascii_case(&exe));
+        if name == "explorer.exe" || !running.get(&name).is_some_and(|all| all.iter().any(runs)) || out.iter().any(|i| i.exe.to_lowercase().ends_with(&format!("\\{name}"))) {
             continue;
         }
         let image = crate::util::reg_bytes(HKEY_CURRENT_USER, &key, "IconSnapshot").and_then(|b| image::decode(&b, 64).ok());
@@ -706,8 +714,17 @@ pub fn borrow(post: Post<Event>) {
         let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
         GUEST.store(false, Relaxed);
         let mut icons = HOST.with_borrow_mut(|h| h.take()).map(|h| h.icons).unwrap_or_default();
-        let known: Vec<String> = icons.iter().map(|i| i.program().to_lowercase()).collect();
-        icons.extend(remembered().into_iter().filter(|r| !known.contains(&r.exe.to_lowercase())));
+        // By the name of the file: an update may have moved it since.
+        let file = |path: &str| path.rsplit('\\').next().unwrap_or_default().to_lowercase();
+        let known: Vec<String> = icons.iter().map(|i| file(&i.program())).collect();
+        for r in remembered() {
+            match known.iter().position(|k| *k == file(&r.exe)) {
+                None => icons.push(r),
+                // It answered, but without its picture.
+                Some(at) if icons[at].image.is_none() => icons[at].image = r.image,
+                Some(_) => {}
+            }
+        }
         post(Event::Icons(icons));
     });
 }

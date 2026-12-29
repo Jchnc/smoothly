@@ -28,7 +28,7 @@ pub struct Menu {
 
 /// The window of Windows that runs what is typed.
 const RUN: &str = "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}";
-const WIDTH: f32 = 236.0;
+const WIDTH: f32 = 260.0;
 const ROW: f32 = 36.0;
 
 fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
@@ -38,8 +38,8 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
             (Icon::Terminal, "Terminal".into(), Act::Terminal(false)),
             (Icon::Shield, t("Terminal (administrador)", "Terminal (admin)").into(), Act::Terminal(true)),
             (Icon::Pulse, t("Administrador de tareas", "Task Manager").into(), Act::TaskManager),
-            (Icon::Mixer, t("Dispositivos", "Device Manager").into(), tool("devmgmt.msc")),
-            (Icon::Disk, t("Discos y particiones", "Disk Management").into(), tool("diskmgmt.msc")),
+            (Icon::Mixer, t("Administrador de dispositivos", "Device Manager").into(), tool("devmgmt.msc")),
+            (Icon::Disk, t("Administración de discos", "Disk Management").into(), tool("diskmgmt.msc")),
             (Icon::Right, t("Ejecutar…", "Run…").into(), Act::Open(RUN.into())),
             (Icon::Gear, t("Configuración de Windows", "Windows settings").into(), Act::Open("ms-settings:".into())),
             (Icon::Settings, t("Ajustes de Smoothly", "Smoothly settings").into(), Act::Toggle(Panel::Settings)),
@@ -48,7 +48,7 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
     let Of::App(id) = of else {
         return vec![
             (Icon::Pulse, t("Administrador de tareas", "Task Manager").into(), Act::TaskManager),
-            (Icon::Settings, t("Ajustes", "Settings").into(), Act::Toggle(Panel::Settings)),
+            (Icon::Settings, t("Ajustes de Smoothly", "Smoothly settings").into(), Act::Toggle(Panel::Settings)),
             (Icon::Power, t("Salir de Smoothly", "Quit Smoothly").into(), Act::Quit),
         ];
     };

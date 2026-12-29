@@ -143,6 +143,10 @@ pub struct App {
     pub lit: bool,
     /// The app whose windows are to be shown soon.
     pub wanted: Option<(isize, String)>,
+    /// The app that was just clicked. Its windows stay hidden until the pointer has been elsewhere.
+    pub clicked: Option<String>,
+    /// When a trial last asked for the icons.
+    pub borrowed: Instant,
     pub tray_click: Option<(usize, Instant)>,
     agents_at: Option<(u64, SystemTime)>,
     since: Instant,
@@ -162,6 +166,9 @@ fn file(name: &str) -> PathBuf {
 /// How long something is said in the pill.
 const SAY: u64 = 1800;
 const TOASTS: u64 = 250;
+
+/// How often a trial asks for the icons at most.
+const BORROW: Duration = Duration::from_secs(60);
 
 impl App {
     pub fn new(run: Run) -> Result<App> {
@@ -217,6 +224,8 @@ impl App {
             focus: None,
             lit: false,
             wanted: None,
+            clicked: None,
+            borrowed: Instant::now(),
             tray_click: None,
             agents_at: None,
             since: Instant::now(),
@@ -1118,8 +1127,12 @@ impl App {
             Panel::Ai => self.later(Tick::Limits, 0),
             Panel::Music => self.later(Tick::Second, 0),
             Panel::Tray => {
-                // Nobody tells a trial when a program ends.
+                // Nobody tells a trial when a program starts or ends.
                 if self.run.trial {
+                    if self.borrowed.elapsed() > BORROW {
+                        self.borrowed = Instant::now();
+                        tray::borrow(self.link.post(Msg::Tray));
+                    }
                     let c = &mut self.m.controls;
                     let gone: Vec<bool> = c.tray.iter().map(|i| i.hwnd != 0 && !wins::exists(i.hwnd)).collect();
                     let mut at = 0..;

@@ -191,7 +191,7 @@ impl Start {
         }
         for (s, name, page) in pages::find(q) {
             // An app of the same name is meant first.
-            found.push((s - 20, Hit { name: name.into(), below: t("Configuración de Windows", "Windows settings").into(), goal: Goal::Open(page), icon: Some(Icon::Settings) }));
+            found.push((s - 20, Hit { name: name.into(), below: t("Configuración de Windows", "Windows settings").into(), goal: Goal::Open(page), icon: Some(Icon::Gear) }));
         }
         for (p, icon, es, en) in POWER.into_iter().filter(|p| self.hibernates || p.0 != PowerAct::Hibernate) {
             if let Some(s) = search::score_exact(q, es).max(search::score_exact(q, en)) {
@@ -326,7 +326,7 @@ fn all<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
     let each = (START - 20.0) / 2.0;
     for (i, (_, app)) in apps.iter().enumerate() {
         let (art, name, id) = (cx.m.pictures.art(&app.id), app.name.as_str(), app.id.clone());
-        page.scrolled(rect(10.0 + (i % 2) as f32 * each, y + (i / 2) as f32 * ROW, each, ROW), (art.key(), name), move |ui| {
+        page.scrolled(rect(10.0 + (i % 2) as f32 * each, y + (i / 2) as f32 * ROW, each, ROW), (art.key(), name, &app.id), move |ui| {
             let a = ui.area();
             ui.art(&art, rect(10.0, 8.0, 28.0, 28.0), ui.t.r.upto(8.0));
             ui.text(name, rect(50.0, 0.0, a.w - 62.0, a.h), TextStyle::new(13.0, 400, ui.t.text));
@@ -435,7 +435,7 @@ pub fn panel(cx: Cx) -> Page {
         for (i, id) in tiles.iter().enumerate() {
             let (c, r) = (i % ROW, i / ROW);
             let (art, name, id) = (cx.m.pictures.art(id), cx.m.apps.name(id), id.clone());
-            page.part(rect(10.0 + c as f32 * each, y + r as f32 * 93.0, each, 91.0), (art.key(), name.clone()), move |ui| {
+            page.part(rect(10.0 + c as f32 * each, y + r as f32 * 93.0, each, 91.0), (art.key(), name.clone(), id.clone()), move |ui| {
                 let (a, th) = (ui.area(), ui.t);
                 ui.art(&art, rect((a.w - 48.0) / 2.0, 10.0, 48.0, 48.0), th.r.upto(14.0));
                 ui.text(&name, rect(3.0, 65.0, a.w - 6.0, 17.0), TextStyle::new(12.0, 400, th.text).center());

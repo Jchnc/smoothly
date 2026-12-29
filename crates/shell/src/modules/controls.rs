@@ -346,7 +346,7 @@ pub fn panel(cx: Cx) -> Page {
     let all = [
         (Switch::Bluetooth, Icon::Bluetooth, "Bluetooth", m.net.bluetooth),
         (Switch::DoNotDisturb, if quiet { Icon::Moon } else { Icon::Bell }, t("No molestar", "Do not disturb"), Some(quiet)),
-        (Switch::NightLight, Icon::Warm, t("Luz cálida", "Night light"), m.night),
+        (Switch::NightLight, Icon::Warm, t("Luz nocturna", "Night light"), m.night),
         (Switch::Microphone, if m.sound.quiet == Some(true) { Icon::MicrophoneOff } else { Icon::Microphone }, t("Micrófono", "Microphone"), m.sound.quiet.map(|q| !q)),
     ];
     for (i, (which, icon, name, on)) in all.into_iter().enumerate() {

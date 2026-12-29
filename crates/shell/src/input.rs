@@ -217,8 +217,11 @@ impl App {
             Act::App(id) if h.id == Id::Island(Island::Apps) => Some((*s, id.clone())),
             _ => None,
         });
+        if self.clicked.is_some() && self.clicked.as_ref() != app.as_ref().map(|a| &a.1) {
+            self.clicked = None;
+        }
         let on_previews = self.over.is_some_and(|o| o.1 == Id::Previews);
-        if let Some(app) = app.filter(|_| self.shown.panel.is_none() && self.shown.menu.is_none()) {
+        if let Some(app) = app.filter(|_| self.shown.panel.is_none() && self.shown.menu.is_none() && self.clicked.is_none()) {
             self.cancel(Tick::PreviewOver);
             if self.shown.previews.as_ref() == Some(&app) {
                 self.cancel(Tick::Preview);
@@ -306,6 +309,7 @@ impl App {
             Button::Middle => match hit.zone.act {
                 Act::App(id) => self.launch(id),
                 Act::Window(w) => self.act(Act::CloseWindow(w), screen),
+                Act::Tray(i) => self.tray(i, tray::Click::Middle, (x, y)),
                 _ => {}
             },
             Button::Right => {}
@@ -429,6 +433,16 @@ impl App {
         if matches!(id, Id::Island(Island::Controls | Island::Pill)) || on == Some(Act::Volume) {
             return self.volume(steps);
         }
+        if let Some(Act::Brightness(one)) = on {
+            let c = &self.m.controls;
+            let now = c.screens.iter().find(|s| s.id == one).and_then(|s| s.light).unwrap_or(1.0);
+            let to = ((now * 100.0).round() + steps as f32).clamp(0.0, 100.0) / 100.0;
+            for id in c.targets(one) {
+                self.lighten(id, to, true);
+            }
+            self.dirty = true;
+            return;
+        }
         let motion = self.motion;
         if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == screen) {
             if s.scroll(x, y, w, motion) {
@@ -493,6 +507,7 @@ impl App {
         let all: Vec<isize> = self.m.apps.windows_of(&id).iter().map(|w| w.hwnd).collect();
         self.shown.previews = None;
         self.wanted = None;
+        self.clicked = Some(id.clone());
         self.cancel(Tick::Preview);
         self.dirty = true;
         let active = self.m.apps.active;
@@ -509,7 +524,14 @@ impl App {
         // What opens a panel keeps the keyboard.
         self.close_menu(!matches!(a, Act::Toggle(_)));
         match a {
-            Act::Field | Act::Tray(_) => {}
+            Act::Field => {}
+            // The mouse says where it was clicked. This is the keyboard.
+            Act::Tray(i) => {
+                let place = self.screen(screen).and_then(|s| s.zones(Id::Panel).into_iter().find(|z| z.act == Act::Tray(i)).and_then(|z| s.place(Id::Panel, &z)));
+                if let Some(r) = place {
+                    self.tray(i, tray::Click::Left, (r.cx() as i32, r.cy() as i32));
+                }
+            }
             Act::Toggle(p) => self.toggle(p, screen),
             Act::App(id) => {
                 self.close(false);
@@ -526,10 +548,11 @@ impl App {
             }
             Act::Launch(id) => {
                 self.close(false);
-                if self.m.apps.windows_of(&id).is_empty() {
-                    self.launch(id);
-                } else {
-                    self.app(id);
+                // Whoever looks for an app wants to see it, even if it is in front already.
+                let all: Vec<isize> = self.m.apps.windows_of(&id).iter().map(|w| w.hwnd).collect();
+                match tasks::by_use(&all, &self.m.apps.recent).first() {
+                    Some(w) => wins::activate(*w),
+                    None => self.launch(id),
                 }
             }
             Act::Open(f) => {
@@ -559,7 +582,10 @@ impl App {
                 self.m.apps.windows_of(&id).iter().for_each(|w| wins::close(w.hwnd));
                 self.after(Tick::Windows, 300);
             }
-            Act::TaskManager => self.open_file(util::system("Taskmgr.exe")),
+            Act::TaskManager => {
+                self.close(false);
+                self.open_file(util::system("Taskmgr.exe"));
+            }
             Act::Terminal(admin) => {
                 self.close(false);
                 wins::let_forward();
@@ -653,10 +679,17 @@ impl App {
     }
     fn choice(&mut self, c: Choice, screen: isize) {
         if c == Choice::Autostart {
+            // It would start in full, beside the taskbar the trial is meant to leave alone.
+            if self.run.trial {
+                return self.say(Icon::Power, t("Solo en el modo completo", "Only in full mode"));
+            }
             let on = !self.m.autostart;
             match install::set_autostart(on) {
                 Ok(()) => self.m.autostart = on,
-                Err(e) => eprintln!("{e}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    self.say(Icon::Power, t("Windows no lo permite", "Windows does not allow it"));
+                }
             }
             return;
         }
@@ -882,6 +915,14 @@ impl App {
                 }
                 return self.close(true);
             }
+            VK_PRIOR | VK_NEXT => {
+                let motion = self.motion;
+                if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == screen) {
+                    s.page(id, k == VK_NEXT, motion);
+                }
+                self.focus = None;
+                return self.point();
+            }
             VK_TAB => return self.move_focus(if shift { -1 } else { 1 }),
             VK_RETURN | VK_SPACE if self.focus.is_some() => {
                 let zone = self.screen(screen).and_then(|s| s.zones(id).into_iter().nth(self.focus.unwrap_or(0)));
@@ -905,6 +946,8 @@ impl App {
         let near = |a, b| if ctrl { a } else { b };
         match k {
             VK_RETURN => return self.choose(),
+            // With nothing to choose from, the arrows go through what is there.
+            VK_UP | VK_DOWN if s.hits.is_empty() => return self.move_focus(if k == VK_UP { -1 } else { 1 }),
             // The best result is at the bottom, next to the field.
             VK_UP | VK_DOWN => {
                 s.step(k == VK_UP);

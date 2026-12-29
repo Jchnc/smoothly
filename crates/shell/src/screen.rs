@@ -688,6 +688,13 @@ impl Screen {
         let by = wheel.distance(win::wheel_lines(), at.h * 0.8);
         self.sheet_mut(id).is_some_and(|s| s.scroll(by, motion).is_ok())
     }
+    /// Move the list in it by nearly all that is seen of it.
+    pub fn page(&mut self, id: Id, down: bool, motion: Motion) {
+        if let Some(s) = self.sheet_mut(id) {
+            let by = s.window_height() * 0.9;
+            let _ = s.scroll(if down { by } else { -by }, motion);
+        }
+    }
 
     /// All of its height, before something opens.
     fn grow_window(&mut self) {

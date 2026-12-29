@@ -5,14 +5,17 @@ use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::{Art, Page};
 use smoothly_compose::TextStyle;
-use smoothly_core::rect;
 use smoothly_core::theme::{BAR, PANEL};
+use smoothly_core::{rect, search};
+use smoothly_platform::util;
 use std::rc::Rc;
 
 const COLUMNS: usize = 4;
 const TILE: (f32, f32) = (82.0, 86.0);
 /// Rows that are seen at once; the others are scrolled to.
 const ROWS: f32 = 5.0;
+/// What an icon says about itself is taken for a name up to this many letters.
+const TIP: usize = 20;
 
 pub fn island(cx: Cx) -> Page {
     if cx.m.controls.tray.is_empty() {
@@ -24,12 +27,40 @@ pub fn island(cx: Cx) -> Page {
     page
 }
 
+/// "RazerAppEngine" is a file, "Razer App Engine" a name, and one that can be broken into lines.
+fn spelled(file: &str) -> String {
+    // What fits into a line stays as its makers write it.
+    if file.chars().count() <= 12 {
+        return file.into();
+    }
+    let mut out = String::new();
+    let mut small = false;
+    for c in file.chars() {
+        if small && c.is_uppercase() {
+            out.push(' ');
+        }
+        small = c.is_lowercase();
+        out.push(c);
+    }
+    out
+}
 /// The name of the program. What an icon says about itself is often a whole sentence, so that is only for those without.
 fn called(cx: Cx, i: usize) -> String {
     let (c, apps) = (&cx.m.controls, &cx.m.apps);
-    match c.tray_of.get(i).filter(|p| !p.is_empty()) {
-        Some(exe) => apps.short(apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(exe)).map_or(exe, |a| &a.id)),
-        None => c.tray[i].tip.lines().next().unwrap_or_default().trim().to_string(),
+    // Explorer has several, and none of them is about files.
+    let own = |p: &&String| !p.is_empty() && !p.to_lowercase().ends_with(r"\explorer.exe");
+    let tip = c.tray[i].tip.lines().next().unwrap_or_default().trim();
+    let Some(exe) = c.tray_of.get(i).filter(own) else { return tip.into() };
+    let name = apps.short(apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(exe)).map_or(exe, |a| &a.id));
+    let words = spelled(&name);
+    if words == name || !name.eq_ignore_ascii_case(&util::file_stem(exe)) {
+        return name;
+    }
+    // Nobody has given it a name but the one of its file.
+    if (1..=TIP).contains(&tip.chars().count()) {
+        tip.into()
+    } else {
+        words
     }
 }
 
@@ -45,11 +76,13 @@ pub fn panel(cx: Cx) -> Page {
     }
     let inner = c.tray.len().div_ceil(COLUMNS) as f32 * TILE.1;
     let seen = inner.min(ROWS * TILE.1);
-    for i in 0..c.tray.len() {
+    // By name, so each is where it was the last time.
+    let mut all: Vec<(usize, String)> = (0..c.tray.len()).map(|i| (i, called(cx, i))).collect();
+    all.sort_by_cached_key(|a| search::plain(&a.1));
+    for (n, (i, name)) in all.into_iter().enumerate() {
         let art = c.tray_art.get(i).cloned().flatten();
-        let name = called(cx, i);
-        let at = rect(10.0 + (i % COLUMNS) as f32 * TILE.0, y + (i / COLUMNS) as f32 * TILE.1, TILE.0, TILE.1);
-        page.scrolled(at, (art.as_ref().map(|b| Rc::as_ptr(b) as usize), name.clone()), move |ui| {
+        let at = rect(10.0 + (n % COLUMNS) as f32 * TILE.0, y + (n / COLUMNS) as f32 * TILE.1, TILE.0, TILE.1);
+        page.scrolled(at, (i, art.as_ref().map(|b| Rc::as_ptr(b) as usize), name.clone()), move |ui| {
             let a = ui.area();
             let mark = rect(0.0, 14.0, a.w, 24.0);
             match &art {
@@ -66,4 +99,13 @@ pub fn panel(cx: Cx) -> Page {
     page.part(rect(16.0, y - 3.0, PANEL - 32.0, 18.0), hint, move |ui| ui.text(hint, ui.area(), TextStyle::new(12.0, 400, ui.t.dim).center()));
     page.h = y + 26.0;
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names_of_files_are_spelled_out() {
+        assert_eq!(["RazerAppEngine", "steam", "CurseForge", "PhoneExperienceHost"].map(spelled), ["Razer App Engine", "steam", "CurseForge", "Phone Experience Host"]);
+    }
 }

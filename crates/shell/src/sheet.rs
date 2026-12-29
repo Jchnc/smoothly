@@ -281,6 +281,10 @@ impl Sheet {
         }
         Ok(())
     }
+    /// How high the window is that a list is seen through.
+    pub fn window_height(&self) -> f32 {
+        self.window.map_or(0.0, |w| w.0.h)
+    }
     pub fn rewind(&mut self) {
         self.scrolled = 0.0;
     }

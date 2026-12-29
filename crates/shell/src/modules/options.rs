@@ -327,7 +327,7 @@ fn system<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         (Icon::Power, t("Iniciar con el PC", "Start with the PC"), cx.m.autostart, Choice::Autostart),
         (Icon::Key, t("Tecla Windows", "Windows key"), s.keys.win, Choice::WinKey),
         (Icon::Key, "Alt + Tab", s.keys.alt_tab, Choice::AltTab),
-        (Icon::Volume, t("Teclas de volumen", "Volume keys"), s.keys.volume, Choice::VolumeKeys),
+        (Icon::Volume, t("Teclas volumen", "Volume keys"), s.keys.volume, Choice::VolumeKeys),
     ];
     for (i, (icon, name, on, c)) in all.into_iter().enumerate() {
         switch(page, half(i, y), icon, (name, ""), on, Act::Choose(c));

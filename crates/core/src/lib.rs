@@ -1,0 +1,28 @@
+//! Everything the shell decides without asking Windows. All of it is unit-tested.
+pub mod agents;
+pub mod bluetooth;
+pub mod bubble;
+pub mod calc;
+pub mod codes;
+pub mod date;
+pub mod edit;
+pub mod flow;
+pub mod habits;
+pub mod hush;
+pub mod i18n;
+pub mod keyboard;
+pub mod layout;
+pub mod looks;
+pub mod night;
+pub mod removal;
+pub mod search;
+pub mod store;
+pub mod tasks;
+pub mod toast;
+pub mod usage;
+pub mod valve;
+
+pub use smoothly_shapes::{color, geom, rect, Rect};
+
+/// The one place the product name lives.
+pub const APP: &str = "Smoothly";

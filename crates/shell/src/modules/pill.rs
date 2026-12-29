@@ -11,7 +11,9 @@ use smoothly_core::settings::Alerts;
 use smoothly_core::theme::BAR;
 use std::rc::Rc;
 
-pub const WIDTH: f32 = 248.0;
+pub const WIDTH: f32 = 272.0;
+/// How far words stay from the round end, beyond the edge of what lights up.
+const END: f32 = 16.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Flash {
@@ -125,7 +127,7 @@ pub fn page(cx: Cx) -> Page {
             let v = m.controls.volume();
             sign(&mut page, super::controls::volume_icon(v));
             let n = (v * 100.0).round() as i32;
-            page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - 12.0, 36.0), n, move |ui| {
+            page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - END, 36.0), n, move |ui| {
                 let a = ui.area();
                 ui.meter(rect(0.0, 14.0, a.w - 36.0, 8.0), v, ui.t.light);
                 ui.text(&n.to_string(), rect(a.w - 28.0, 0.0, 28.0, a.h), TextStyle::new(13.0, 500, ui.t.text).right());
@@ -134,7 +136,7 @@ pub fn page(cx: Cx) -> Page {
         Shows::Message => {
             if let Some(Flash::Message(icon, text)) = &m.pill.flash {
                 sign(&mut page, *icon);
-                words(&mut page, text.clone(), 12.0);
+                words(&mut page, text.clone(), END);
             }
         }
         Shows::Agent => {
@@ -145,36 +147,37 @@ pub fn page(cx: Cx) -> Page {
         Shows::Details => match (agent(m), m.notes.newest()) {
             (Some(_), _) => {
                 sign(&mut page, Icon::Agent);
-                words(&mut page, t("Abrir la conversación", "Open the conversation").into(), 12.0);
+                words(&mut page, t("Abrir la conversación", "Open the conversation").into(), END);
             }
             (_, Some(n)) if n.code.is_some() => {
                 sign(&mut page, Icon::Check);
-                words(&mut page, if n.copied { t("Copiado", "Copied") } else { t("Copiar el código", "Copy the code") }.into(), 12.0);
+                words(&mut page, if n.copied { t("Copiado", "Copied") } else { t("Copiar el código", "Copy the code") }.into(), END);
             }
             (_, n) => {
                 sign(&mut page, Icon::Right);
-                words(&mut page, format!("{} {}", t("Abrir", "Open"), n.map_or("", |n| &n.note.app)), 12.0);
+                words(&mut page, format!("{} {}", t("Abrir", "Open"), n.map_or("", |n| &n.note.app)), END);
             }
         },
         Shows::Note => {
             if let Some(n) = m.notes.newest() {
                 let face = Face::of(cx, &n.note);
-                page.part(rect(6.0, 6.0, 44.0, 42.0), face.key(), move |ui| face.draw(ui, rect(1.0, 1.0, 34.0, 34.0)));
+                // It is square, so it stands further in than what is round, or its corners would touch the end.
+                page.part(rect(14.0, 9.0, 38.0, 36.0), face.key(), move |ui| face.draw(ui, rect(0.0, 0.0, 30.0, 30.0)));
                 let more = m.notes.toasts.len() - 1;
                 let right = match &n.code {
                     Some(_) => tag(&mut page, if n.copied { t("Copiado", "Copied") } else { t("Copiar", "Copy") }),
                     None if more > 0 => {
-                        page.part(rect(6.0 + inner - 34.0, 6.0, 24.0, 36.0), more, move |ui| ui.text(&format!("+{more}"), ui.area(), TextStyle::new(12.0, 400, ui.t.dim).right()));
-                        42.0
+                        page.part(rect(6.0 + inner - END - 24.0, 6.0, 24.0, 36.0), more, move |ui| ui.text(&format!("+{more}"), ui.area(), TextStyle::new(12.0, 400, ui.t.dim).right()));
+                        END + 32.0
                     }
-                    None => 12.0,
+                    None => END,
                 };
                 let title = if n.note.title.is_empty() { n.note.app.clone() } else { n.note.title.clone() };
                 let (body, strong) = match &n.code {
                     Some(c) => (super::notes::spaced(c), true),
                     None => (n.note.body.replace('\n', " "), false),
                 };
-                page.part(rect(6.0 + 48.0, 6.0, inner - 48.0 - right, 36.0), (title.clone(), body.clone()), move |ui| {
+                page.part(rect(6.0 + 50.0, 6.0, inner - 50.0 - right, 36.0), (title.clone(), body.clone()), move |ui| {
                     let w = ui.area().w;
                     if body.is_empty() {
                         return ui.text(&title, ui.area(), TextStyle::new(13.0, 500, ui.t.text));
@@ -192,9 +195,9 @@ pub fn page(cx: Cx) -> Page {
                 ui.p.ring(18.0, 18.0, 16.9, 1.8, share, ui.t.accent, ui.t.light.alpha(0.18));
                 ui.icon(Icon::Timer, ui.area(), 18.0, ui.t.text);
             });
-            words(&mut page, lang::clock(secs), 80.0);
+            words(&mut page, lang::clock(secs), END + 84.0);
             if run.is_some_and(|r| r.since.is_none()) {
-                page.part(rect(6.0 + inner - 92.0, 6.0, 80.0, 36.0), (), |ui| ui.text(t("en pausa", "paused"), ui.area(), TextStyle::new(13.0, 400, ui.t.dim).right()));
+                page.part(rect(6.0 + inner - 80.0 - END, 6.0, 80.0, 36.0), (), |ui| ui.text(t("en pausa", "paused"), ui.area(), TextStyle::new(13.0, 400, ui.t.dim).right()));
             }
         }
         Shows::Music => {
@@ -215,12 +218,12 @@ pub fn page(cx: Cx) -> Page {
             });
             match &m.media.track {
                 Some(track) => {
-                    words(&mut page, track.title.clone(), 52.0);
-                    page.live.push((rect(6.0 + inner - 12.0 - 32.5, 15.0, 35.0, 18.0), Live::Dance { on: track.playing }));
+                    words(&mut page, track.title.clone(), END + 40.0);
+                    page.live.push((rect(6.0 + inner - END - 32.5, 15.0, 35.0, 18.0), Live::Dance { on: track.playing }));
                 }
                 None => {
                     let s = t("Nada suena ahora", "Nothing is playing");
-                    page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - 12.0, 36.0), s, move |ui| ui.text(s, ui.area(), TextStyle::new(13.0, 400, ui.t.dim)));
+                    page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - END, 36.0), s, move |ui| ui.text(s, ui.area(), TextStyle::new(13.0, 400, ui.t.dim)));
                 }
             }
         }

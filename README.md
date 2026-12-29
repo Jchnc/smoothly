@@ -22,6 +22,7 @@ A floating bar where every island opens one thing, and springs back when you are
 | **AI assistants** | What is left of your Claude and Codex limits, and whether it lasts at this pace |
 | **Controls** | Sound, a mixer per app, brightness of every monitor, Bluetooth, night light |
 | **Clock** | Notifications, calendar and a timer |
+| **Tools** | Pick a colour, measure, magnify, read text off the screen, record a piece of it, or keep the PC awake |
 | **Alt + Tab** | Live windows; type to filter them |
 
 <p align="center">
@@ -34,7 +35,12 @@ A floating bar where every island opens one thing, and springs back when you are
 </p>
 
 **Make it yours.** Accent, rounding, darkness and size change while you drag. Drop an island onto another one to make
-the two a single piece of glass, or between two to move it. Each monitor has its own islands. English and Spanish.
+the two a single piece of glass, or between two to move it. Pull one up or outwards and it comes off again; hold **Shift**
+to move all of them. Each monitor has its own islands. English and Spanish.
+
+**It tells you quietly.** Downloads, copies and AI agents show their progress on the icon of their app. The cover breathes
+with the bass. When you leave, the bar becomes one small piece with the time, until you come back. All of it can be changed
+or switched off under *Settings → Effects*.
 
 **Light.** Native Rust, no browser inside. The Windows compositor moves everything, so the animations go on even while the
 program is busy.
@@ -68,7 +74,7 @@ Your settings stay in `%LOCALAPPDATA%\Smoothly`.
 
 ## Good to know
 
-- Right-click the bar for its menu and settings, an island to join or hide it, and Start for the tools of Windows.
+- Right-click the bar for its menu and settings, an island to join, separate or hide it, and Start for the tools of Windows.
 - The strip at the end of the bar shows the desktop, and brings the windows back.
 - Monitors that take no brightness commands are dimmed with a veil that stays out of screenshots.
 - If the taskbar of Windows is ever missing, run `smoothly --restore`.

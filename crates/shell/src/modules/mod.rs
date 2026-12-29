@@ -196,6 +196,17 @@ fn framed<'a>(cx: Cx<'a>, w: f32, panel: Panel, name: &'static str) -> Page<'a> 
     });
     page
 }
+/// A strip that clears the desktop, or brings the windows back.
+fn desktop<'a>() -> Page<'a> {
+    let mut page = Page::new(DESKTOP, theme::BAR);
+    page.part(rect(0.0, 0.0, DESKTOP, theme::BAR), "desktop", |ui| {
+        let a = ui.area();
+        ui.p.fill(rect(a.cx() - 1.5, a.cy() - 9.0, 3.0, 18.0), ui.t.r.upto(1.5), ui.t.dim);
+        ui.zone(a.inset(3.0, 3.0), ui.t.r.button.min(DESKTOP / 2.0 - 3.0), Act::Desktop, t("Mostrar el escritorio", "Show the desktop"));
+    });
+    page
+}
+const DESKTOP: f32 = 20.0;
 /// The one button of an island so wide.
 pub fn button(w: f32) -> Rect {
     rect(theme::ISLAND_PAD, theme::ISLAND_PAD, w - 2.0 * theme::ISLAND_PAD, theme::BUTTON)
@@ -212,6 +223,7 @@ pub fn island<'a>(cx: Cx<'a>, i: Island) -> Page<'a> {
         Island::Tray => tray::island(cx),
         Island::Controls => controls::island(cx),
         Island::Clock => calendar::island(cx),
+        Island::Desktop => desktop(),
         Island::Pill => Page::new(pill::WIDTH, theme::BAR),
     }
 }

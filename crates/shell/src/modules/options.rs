@@ -212,6 +212,7 @@ pub fn called(i: Island) -> (Icon, &'static str) {
         Island::Tray => (Icon::Up, t("Segundo plano", "Background apps")),
         Island::Controls => (Icon::Volume, t("Controles", "Controls")),
         Island::Clock => (Icon::Clock, t("Reloj", "Clock")),
+        Island::Desktop => (Icon::Desktop, t("Ver escritorio", "Show desktop")),
     }
 }
 
@@ -271,38 +272,39 @@ fn look<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
 /// The islands in their order, with a link between any two that says whether they share one piece of glass.
 fn order<'a>(page: &mut Page<'a>, y: f32, row: Row, screen: isize) -> f32 {
     const H: f32 = 48.0;
-    const TOKEN: f32 = 34.0;
     let n = row.islands.len();
     let w = WIDE - 20.0;
-    let between = ((w - 14.0 - n as f32 * TOKEN) / n.saturating_sub(1).max(1) as f32).min(26.0);
-    let all = n as f32 * TOKEN + (n as f32 - 1.0) * between;
+    // Between them there is room for a link that can be hit.
+    let token = ((w - 14.0 - (n as f32 - 1.0) * 16.0) / n as f32).clamp(24.0, 34.0).floor();
+    let between = ((w - 14.0 - n as f32 * token) / n.saturating_sub(1).max(1) as f32).min(26.0);
+    let all = n as f32 * token + (n as f32 - 1.0) * between;
     let left = ((w - all) / 2.0).round();
     let key: Vec<_> = row.blocks(|_| true);
     page.part(rect(10.0, y, w, H), (key, screen), move |ui| {
         let (a, th) = (ui.area(), ui.t);
         ui.card(a);
-        let top = (H - TOKEN) / 2.0;
+        let top = (H - token) / 2.0;
         let r = th.r.inner.max(th.r.upto(11.0));
         let mut x = left;
         let blocks = row.blocks(|_| true);
         for (i, b) in blocks.iter().enumerate() {
             // One ground for all that are one.
-            let wide = b.len() as f32 * TOKEN + (b.len() as f32 - 1.0) * between;
-            ui.p.fill(rect(x, top, wide, TOKEN), r, th.fill);
+            let wide = b.len() as f32 * token + (b.len() as f32 - 1.0) * between;
+            ui.p.fill(rect(x, top, wide, token), r, th.fill);
             if b.len() > 1 {
-                ui.p.stroke(rect(x, top, wide, TOKEN), r, 1.2, th.accent);
+                ui.p.stroke(rect(x, top, wide, token), r, 1.2, th.accent);
             }
             for (n, island) in b.iter().enumerate() {
-                ui.icon(called(*island).0, rect(x, top, TOKEN, TOKEN), 17.0, th.text);
-                x += TOKEN;
+                ui.icon(called(*island).0, rect(x, top, token, token), (token * 0.55).min(17.0), th.text);
+                x += token;
                 let next = b.get(n + 1).or_else(|| blocks.get(i + 1).map(|b| &b[0]));
                 let Some(next) = next else { break };
                 let joined = n + 1 < b.len();
-                let link = rect(x, top, between, TOKEN);
+                let link = rect(x, top, between, token);
                 ui.icon(if joined { Icon::Link } else { Icon::Plus }, link, if joined { 15.0 } else { 12.0 }, if joined { th.accent } else { th.dim });
                 let (from, to) = (called(*island).1, called(*next).1);
                 let name = if joined { t(format!("Separar {from} y {to}"), format!("Part {from} and {to}")) } else { t(format!("Unir {from} y {to}"), format!("Join {from} and {to}")) };
-                ui.zone(link, th.r.upto(8.0), Act::Join(screen, *island, *next), &name);
+                ui.zone(link.inset(-7.0, 0.0), th.r.upto(8.0), Act::Join(screen, *island, *next), &name);
                 x += between;
             }
         }
@@ -336,7 +338,7 @@ fn islands<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     page.h += (n.div_ceil(2) as f32 - 4.0) * TILE;
     y += n.div_ceil(2) as f32 * TILE + 4.0;
     // What was pointed at says what it does, in place of the hint.
-    let hint = t("Arrastra una isla para moverla. Déjala quieta sobre otra para unirlas.", "Drag an island to move it. Hold it still over another to join them.");
+    let hint = t("Arrastra una isla sobre otra para unirlas, o entre dos para moverla.", "Drag an island onto another to join them, or between two to move it.");
     y = heading(page, y, t("Orden y uniones", "Order and joints"));
     y = order(page, y, row, s.id);
     page.part(rect(16.0, y + 5.0, WIDE - 32.0, 18.0), hint, move |ui| ui.text(hint, ui.area(), TextStyle::new(12.0, 400, ui.t.dim)));

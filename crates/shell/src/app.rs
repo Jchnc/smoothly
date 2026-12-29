@@ -7,6 +7,7 @@ use crate::lang::{self, t};
 use crate::link::{self, Link, Loader, Msg};
 use crate::modules::menu::Menu;
 use crate::modules::{controls, pill::Flash, start::Recent, Model};
+use crate::place::{Aim, Plan};
 use crate::screen::{Hit, Id, Screen, View};
 use crate::win::{self, Call, Ev};
 use smoothly_compose::{Bitmap, Gfx};
@@ -103,10 +104,10 @@ pub struct Held {
 pub struct Grip {
     pub screen: isize,
     pub island: Island,
-    /// Where the pointer was when it last moved more than a tremble, and whether it is to become one with what is
-    /// under it.
-    pub still: i32,
-    pub on: Option<Island>,
+    pub plan: Plan,
+    /// What letting go of it now would do, and whether that is shown as one piece of glass already.
+    pub aim: Aim,
+    pub joined: bool,
     /// Where it was taken, on the desktop, and how far from its left end in units.
     pub from: i32,
     pub inside: f32,
@@ -114,12 +115,20 @@ pub struct Grip {
     pub carried: Option<(Row, f32)>,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// A program that was asked for the menu of its icon.
+#[derive(Clone, Debug)]
 pub struct Guest {
-    pub pid: u32,
+    /// It, and what it has started.
+    pub family: Vec<u32>,
+    /// The small windows it had before, and who was in front.
+    pub known: Vec<isize>,
+    pub front: isize,
+    /// Those that were put above ours.
+    pub raised: Vec<isize>,
     pub since: Instant,
-    /// Its menu has been seen.
+    /// Its menu has been seen, and since how many looks it is no longer there.
     pub shown: bool,
+    pub gone: u8,
 }
 
 pub struct App {
@@ -360,7 +369,7 @@ impl App {
                 previews: self.shown.previews.as_ref().filter(|p| p.0 == id).map(|p| p.1.as_str()),
                 switcher: self.shown.switcher == Some(id),
                 menu: self.shown.menu.as_ref().filter(|p| p.0 == id).map(|p| &p.1),
-                carried: self.grip.as_ref().filter(|g| g.screen == id).and_then(|g| g.carried.as_ref().map(|c| (&c.0, g.island, g.on.is_none().then_some(c.1)))),
+                carried: self.grip.as_ref().filter(|g| g.screen == id).and_then(|g| g.carried.as_ref().map(|c| (&c.0, g.island, (!g.joined).then_some(c.1)))),
             };
             failed |= s.update(v).is_err();
         }
@@ -773,40 +782,41 @@ impl App {
     }
     /// A program was asked for the menu of its icon. The panel waits behind it.
     fn attend(&mut self) {
-        let Some(mut g) = self.guest else { return };
-        let Some((screen, Panel::Tray)) = self.shown.panel else { return self.guest = None };
+        let Some(mut g) = self.guest.take() else { return };
+        let Some((screen, Panel::Tray)) = self.shown.panel else { return };
         let front = wins::foreground();
-        // The desktop and the taskbar are windows without a button too, but no menus.
-        let known = |h| self.m.apps.owner.contains_key(&h) || self.ours(h) || wins::of_desktop(h);
         let waited = g.since.elapsed().as_millis();
-        // Some leave the drawing to a process they have started.
-        let pid = wins::pid_of(front);
-        let its = pid == g.pid || !known(front) && smoothly_platform::stats::parent(pid) == Some(g.pid);
-        let elsewhere = !self.ours(front) && !its;
-        // Some take seconds to come up with their menu.
-        let patience = if elsewhere { 250 } else { 4000 };
-        if its && wins::menu_of(pid, known) {
-            if !std::mem::replace(&mut g.shown, true) {
-                // Many show a window of their own, which would lie behind the panel.
-                win::raise(front);
+        // Its window may not have the keyboard, or be below ours.
+        let new: Vec<isize> = wins::popups(&g.family).into_iter().filter(|h| !g.known.contains(h)).collect();
+        if !new.is_empty() || g.family.iter().any(|p| wins::menu_of(*p, |_| true)) {
+            (g.shown, g.gone) = (true, 0);
+            for h in new {
+                if !g.raised.contains(&h) {
+                    wins::raise(h);
+                    g.raised.push(h);
+                }
             }
-        } else if g.shown || waited > patience {
-            self.guest = None;
-            self.activated();
-            if self.ours(front) {
-                return;
-            }
-            // Closed without going anywhere else: back to the panel.
-            let left_alone = its && !self.m.apps.owner.contains_key(&front);
-            let on_panel = self.over.is_some_and(|o| o.0 == screen);
-            match self.screen(screen).filter(|_| left_alone || on_panel) {
-                Some(s) => win::focus(s.input),
-                None => self.close(false),
-            }
+        } else if g.shown {
+            // One menu may give way to the next.
+            g.gone += 1;
+        }
+        let ours = self.ours(front);
+        // Somebody has gone to another window, or the program shows its own.
+        let left = !ours && front != g.front && waited > 250 && (wins::stays(front) || wins::of_desktop(front));
+        if g.gone < 2 && (g.shown || !left && waited < 5000) {
+            self.guest = Some(g);
+            return self.after(Tick::Guest, 100);
+        }
+        self.activated();
+        if ours {
             return;
         }
-        self.guest = Some(g);
-        self.after(Tick::Guest, 120);
+        // It was closed without going anywhere else: back to the panel.
+        let here = !left || self.over.is_some_and(|o| o.0 == screen);
+        match self.screen(screen).filter(|_| g.shown && here) {
+            Some(s) => win::focus(s.input),
+            None => self.close(false),
+        }
     }
     fn shell(&mut self, code: u32, h: isize) {
         const ACTIVATED: [u32; 2] = [4, 0x8004];
@@ -1197,7 +1207,7 @@ impl App {
                         tray::borrow(self.link.post(Msg::Tray));
                     }
                     let c = &mut self.m.controls;
-                    let gone: Vec<bool> = c.tray.iter().map(|i| i.hwnd != 0 && !wins::exists(i.hwnd)).collect();
+                    let gone: Vec<bool> = c.tray.iter().map(|i| i.hwnd != 0 && !i.answers()).collect();
                     let mut at = 0..;
                     c.tray.retain(|_| !gone[at.next().unwrap_or(0)]);
                     let mut at = 0..;

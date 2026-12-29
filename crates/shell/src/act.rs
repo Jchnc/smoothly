@@ -106,6 +106,8 @@ pub enum Act {
     Admin(String),
     CloseApp(String),
     TaskManager,
+    /// Hide all windows, or bring them back.
+    Desktop,
     /// With the rights of an administrator, or without.
     Terminal(bool),
     Quit,

@@ -29,6 +29,9 @@ pub struct Icon {
     pub hidden: bool,
     /// Its program, as far as it is known without asking the window.
     pub exe: String,
+    /// The kind of window that keeps it, and whose it is.
+    class: String,
+    pid: u32,
     callback: u32,
     version: u32,
 }
@@ -215,6 +218,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
             // A program that names its icon by GUID may leave its window out of later requests.
             // Keep the one we know, or the icon is taken for dead and removed.
             if r.hwnd != 0 {
+                if o.hwnd != r.hwnd || o.pid == 0 {
+                    (o.class, o.pid) = (crate::wins::class(hwnd(r.hwnd)), window_pid(r.hwnd));
+                }
                 (o.hwnd, o.uid) = (r.hwnd, r.uid);
             }
             if r.flags & NIF_MESSAGE.0 != 0 {
@@ -337,6 +343,8 @@ struct Host {
     post: Post<Event>,
     restart: Restart,
     asked: Asked,
+    /// As a guest: the icons that were taken away.
+    parted: Vec<Icon>,
     /// How many of `CALLS` are over.
     calls: usize,
 }
@@ -507,6 +515,11 @@ const CALLS: [u32; 3] = [3, 12, 40];
 /// Windows of other programs that may have an icon. Many keep it in a window that only takes messages, which no broadcast
 /// reaches. Of Explorer only those that keep the icons of Windows itself.
 fn owners() -> Vec<isize> {
+    let shell = explorer().map(crate::wins::pid);
+    every_window().into_iter().filter(|h| Some(crate::wins::pid(*h)) != shell || of_shell(*h)).map(id).collect()
+}
+/// With those that only take messages.
+fn every_window() -> Vec<HWND> {
     let mut all = crate::wins::all();
     let mut last = None;
     while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, None, None) } {
@@ -517,8 +530,7 @@ fn owners() -> Vec<isize> {
             break;
         }
     }
-    let shell = explorer().map(crate::wins::pid);
-    all.into_iter().filter(|h| Some(crate::wins::pid(*h)) != shell || of_shell(*h)).map(id).collect()
+    all
 }
 /// Whether a window of Explorer keeps an icon: Bluetooth in one, removing drives safely and the like in the other.
 fn of_shell(h: HWND) -> bool {
@@ -558,6 +570,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 HOST.with_borrow_mut(|host| {
                     let Some(host) = host else { return };
                     let image = |i| image::from_hicon(HICON(i as _));
+                    let guest = GUEST.load(Relaxed);
+                    if guest && r.what == DELETE {
+                        // Steam takes its icon away when it is asked, and adds it again when we are long gone. It says on
+                        // leaving all there is to know.
+                        let known = host.icons.iter().find(|i| i.matches(r.named(), r.hwnd, r.uid)).cloned();
+                        let gone = known.or_else(|| {
+                            let mut one = vec![];
+                            adopt(&mut one, &r, image);
+                            one.pop()
+                        });
+                        host.parted.extend(gone);
+                    }
                     match apply(&mut host.icons, &r, image, |i| host.restart.remember(&i, window_pid)) {
                         Some(changed) => {
                             ok = LRESULT(1);
@@ -596,7 +620,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_TIMER if w.0 == CALL => {
-                let windows = owners();
+                let windows = if GUEST.load(Relaxed) { but_the_host(owners()) } else { owners() };
                 let ask = HOST.with_borrow_mut(|host| {
                     let host = host.as_mut()?;
                     host.calls += 1;
@@ -679,6 +703,14 @@ fn remembered() -> Vec<Icon> {
     out
 }
 
+static HEARD: Mutex<Vec<Icon>> = Mutex::new(vec![]);
+/// The one that has the taskbar is no program with an icon, and would take the question for a new Explorer.
+fn but_the_host(mut windows: Vec<isize>) -> Vec<isize> {
+    let host = below().and_then(|b| crate::util::process_path(crate::wins::pid(b)));
+    let mut theirs: HashMap<u32, bool> = HashMap::from([(std::process::id(), true)]);
+    windows.retain(|w| !*theirs.entry(window_pid(*w)).or_insert_with_key(|p| host.is_some() && crate::util::process_path(*p) == host));
+    windows
+}
 /// Learn the icons without keeping them, while another program has the place of the taskbar. For a moment we stand in
 /// front of it and pass everything on to it. Programs are asked to say their icons once more, and from then on hear of
 /// clicks directly. Those that did not answer are there as Windows remembers them.
@@ -690,7 +722,7 @@ pub fn borrow(post: Post<Event>) {
         let Ok(hi) = GetModuleHandleW(None) else { return GUEST.store(false, Relaxed) };
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
-        HOST.set(Some(Host { icons: vec![], post: std::sync::Arc::new(|_| ()), restart: Restart::default(), asked: Asked::default(), calls: 0 }));
+        HOST.set(Some(Host { icons: vec![], post: std::sync::Arc::new(|_| ()), restart: Restart::default(), asked: Asked::default(), parted: vec![], calls: 0 }));
         if let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) {
             let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
             for m in [WM_COPYDATA].into_iter().chain(WM_USER..WM_USER + 1024) {
@@ -699,12 +731,10 @@ pub fn borrow(post: Post<Event>) {
             lend_tasks(h);
             let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             WINDOW.store(id(h), Relaxed);
-            // The one below is no program with an icon, and would take the question for a new Explorer.
-            let host = below().and_then(|b| crate::util::process_path(crate::wins::pid(b)));
-            let mut theirs: HashMap<u32, bool> = HashMap::from([(std::process::id(), true)]);
-            let mut other = |w: &isize| !*theirs.entry(window_pid(*w)).or_insert_with_key(|p| host.is_some() && crate::util::process_path(*p) == host);
-            call(owners().into_iter().filter(|w| other(w)).collect());
-            SetTimer(Some(h), END, 1800, None);
+            call(but_the_host(owners()));
+            // Some do not hear it the first time.
+            SetTimer(Some(h), CALL, 900, None);
+            SetTimer(Some(h), END, 2600, None);
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
                 DispatchMessageW(&m);
@@ -713,9 +743,23 @@ pub fn borrow(post: Post<Event>) {
         WINDOW.store(0, Relaxed);
         let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
         GUEST.store(false, Relaxed);
-        let mut icons = HOST.with_borrow_mut(|h| h.take()).map(|h| h.icons).unwrap_or_default();
+        let (mut icons, parted) = HOST.with_borrow_mut(|h| h.take()).map(|h| (h.icons, h.parted)).unwrap_or_default();
+        icons.retain(reachable);
+        for i in parted {
+            if reachable(&i) && !icons.iter().any(|o| owner_pid(o) == owner_pid(&i)) {
+                icons.push(i);
+            }
+        }
         // By the name of the file: an update may have moved it since.
         let file = |path: &str| path.rsplit('\\').next().unwrap_or_default().to_lowercase();
+        // Who has answered once can still be told of clicks, even if it kept silent this time.
+        {
+            let mut heard = HEARD.lock().unwrap();
+            let silent = |o: &Icon| reachable(o) && !icons.iter().any(|i| owner_pid(i) == owner_pid(o));
+            let more: Vec<Icon> = heard.iter().filter(|o| silent(o)).cloned().collect();
+            icons.extend(more);
+            *heard = icons.iter().filter(|i| reachable(i)).cloned().collect();
+        }
         let known: Vec<String> = icons.iter().map(|i| file(&i.program())).collect();
         for r in remembered() {
             match known.iter().position(|k| *k == file(&r.exe)) {
@@ -738,7 +782,7 @@ pub fn start(post: Post<Event>) {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
-        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default(), asked: Asked::default(), calls: 0 }));
+        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default(), asked: Asked::default(), parted: vec![], calls: 0 }));
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
@@ -800,10 +844,24 @@ fn wording(i: &Icon, msg: u32, x: i32, y: i32) -> (WPARAM, LPARAM) {
 }
 fn tell(i: &Icon, msg: u32, x: i32, y: i32) {
     let (w, l) = wording(i, msg, x, y);
-    let _ = unsafe { SendNotifyMessageW(hwnd(i.hwnd), i.callback, w, l) };
+    if let Some(h) = window(i) {
+        let _ = unsafe { SendNotifyMessageW(hwnd(h), i.callback, w, l) };
+    }
 }
 fn reachable(i: &Icon) -> bool {
-    i.callback != 0 && crate::wins::exists(i.hwnd)
+    i.callback != 0 && window(i).is_some()
+}
+/// The window that keeps the icon. Some programs, like Wallpaper Engine, make a new one whenever the taskbar is another,
+/// which only the taskbar that is in charge hears of.
+fn window(i: &Icon) -> Option<isize> {
+    if i.hwnd == 0 || crate::wins::exists(i.hwnd) {
+        return Some(i.hwnd).filter(|h| *h != 0);
+    }
+    if i.pid == 0 || i.class.is_empty() {
+        return None;
+    }
+    let same = |h: &isize| window_pid(*h) == i.pid && crate::wins::class(hwnd(*h)) == i.class;
+    every_window().into_iter().map(id).find(same)
 }
 /// Tell the icon's owner that its message was clicked. False if there is nobody to tell.
 pub fn balloon_clicked(i: &Icon) -> bool {
@@ -900,7 +958,7 @@ pub fn window_pid(w: isize) -> u32 {
     crate::wins::pid(hwnd(w))
 }
 pub fn owner_pid(i: &Icon) -> u32 {
-    window_pid(i.hwnd)
+    window(i).map_or(0, window_pid)
 }
 pub fn double_click_time() -> std::time::Duration {
     std::time::Duration::from_millis(unsafe { GetDoubleClickTime() } as u64)
@@ -909,6 +967,45 @@ pub fn double_click_time() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Which programs of this computer hear of clicks: `cargo test -p smoothly-platform who_answers -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "asks the programs that are running"]
+    fn who_answers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        borrow(std::sync::Arc::new(move |e| {
+            let _ = tx.send(e);
+        }));
+        if let Ok(Event::Icons(all)) = rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            for i in all {
+                let name = i.program().rsplit('\\').next().unwrap_or_default().to_string();
+                println!("{:5} {name:36} v{} msg {:x} uid {} hidden {} picture {} '{}'", i.answers(), i.version, i.callback, i.uid, i.hidden, i.image.is_some(), i.tip);
+                if !i.answers() || std::env::var_os("SMOOTHLY_MENUS").is_none() {
+                    continue;
+                }
+                let pid = owner_pid(&i);
+                let mut family = if crate::wins::is_shell(pid) { vec![] } else { crate::stats::children(pid) };
+                family.push(pid);
+                let before = crate::wins::popups(&family);
+                click(&i, Click::Right, 1500, 900, RECT { left: 1490, top: 890, right: 1510, bottom: 910 });
+                let since = std::time::Instant::now();
+                let new = loop {
+                    let new: Vec<isize> = crate::wins::popups(&family).into_iter().filter(|h| !before.contains(h)).collect();
+                    if !new.is_empty() || since.elapsed().as_secs() >= 3 {
+                        break new;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                };
+                println!("      menu {:?} after {} ms", new, since.elapsed().as_millis());
+                for h in new {
+                    unsafe {
+                        let _ = PostMessageW(Some(hwnd(h)), WM_KEYDOWN, WPARAM(27), LPARAM(0));
+                        let _ = PostMessageW(Some(hwnd(h)), WM_KEYUP, WPARAM(27), LPARAM(0));
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+    }
     fn wire(what: u32, uid: u32, flags: u32, tip: &str) -> Vec<u8> {
         let mut b = vec![0u8; 8 + 956];
         let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());

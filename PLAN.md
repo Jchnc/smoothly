@@ -160,6 +160,7 @@ Base elegida: islas de vidrio oscuro con acento amarillo ([design/islas.html](de
 | Red y sonido | Controles |
 | Segundo plano | Los programas de la bandeja, con sus menús |
 | Fecha y hora | Notificaciones, calendario y temporizador |
+| Pestaña final | Nada: muestra el escritorio y devuelve las ventanas |
 
 Todos los paneles empiezan igual: título a la izquierda y, si los hay, sus ajustes a la derecha.
 
@@ -168,7 +169,7 @@ Todos los paneles empiezan igual: título a la izquierda y, si los hay, sus ajus
 3. **La barra no se mueve** al cambiar de app, canción o cifras: los anchos son fijos.
 4. **Pieza central por prioridad:** volumen, agente, temporizador, música.
 5. **El acento marca** todo lo encendido y todas las cifras dibujadas. Los avisos tienen un color aparte que nunca se le parece.
-   **Las islas se pueden unir** en un solo cristal: arrastrando una y dejándola quieta sobre otra, desde su menú o desde Ajustes.
+   **Las islas se pueden unir** en un solo cristal: arrastrando una sobre otra (los bordes y los huecos solo la cambian de sitio), desde su menú o desde Ajustes.
 6. **Los iconos reales no se recortan:** cada programa conserva la forma del suyo.
 7. **Cada panel tiene una pieza propia** (en Islas vivas): regla del temporizador, hilos del procesador, previsión de consumo de IA, pantallas a escala y arco del día.
 8. **Las notificaciones son discretas:** caben dentro de la pieza central (foto con la app en la esquina, título y una línea) y no tapan la pantalla. Duran 5 s y, si hay más, se ve "+n". Al dejar el cursor 0,18 s se despliegan por encima de la barra en una sola silueta, sin mover las demás islas: hasta 3 completas y "Y n más". Un clic abre la app; en los códigos, copia. Los permisos de agentes esperan en pequeño y muestran Rechazar y Permitir al acercarse. Ajuste "Avisos": Discretos (de fábrica), Completos o Solo un punto. Con No molestar van directas a la lista.

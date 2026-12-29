@@ -69,10 +69,12 @@ pub enum Island {
     Tray,
     Controls,
     Clock,
+    /// The strip at the end that clears the desktop.
+    Desktop,
 }
 impl Island {
     /// Those everybody has, in their usual order.
-    pub const ALL: [Island; 8] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tray, Island::Controls, Island::Clock];
+    pub const ALL: [Island; 9] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tray, Island::Controls, Island::Clock, Island::Desktop];
 }
 
 /// The islands of a screen from left to right, and which of them share one piece of glass.
@@ -104,6 +106,14 @@ impl Row {
         self.joined.iter_mut().for_each(|j| j.retain(|i| !all.contains(i)));
         self.joined.push(all);
         self.mend();
+    }
+    /// Make one of everything from one to the other, with what may be hidden in between.
+    pub fn connect(&mut self, a: Island, b: Island) {
+        let at = |i| self.islands.iter().position(|x| *x == i);
+        let (Some(a), Some(b)) = (at(a), at(b)) else { return };
+        for n in a.min(b)..a.max(b) {
+            self.join(self.islands[n], self.islands[n + 1]);
+        }
     }
     /// Cut between these neighbours.
     pub fn cut(&mut self, a: Island, b: Island) {
@@ -413,7 +423,7 @@ impl Settings {
         match self.monitors.get(screen).and_then(|m| Some((m.islands.clone()?, m.joined.clone()))) {
             Some((islands, joined)) => Row { islands, joined },
             None if primary => Row { islands: self.bar.islands.clone(), joined: self.bar.joined.clone() },
-            None => Row { islands: vec![Island::Apps, Island::Clock], joined: vec![] },
+            None => Row { islands: vec![Island::Apps, Island::Clock, Island::Desktop], joined: vec![] },
         }
     }
     pub fn islands(&self, screen: &str, primary: bool) -> Vec<Island> {
@@ -490,7 +500,7 @@ mod tests {
     fn a_second_screen_has_apps_and_clock_unless_told_otherwise() {
         let s = Settings::parse("[monitors.\"DISPLAY9\"]\nislands = [\"clock\", \"clock\", \"pill\"]");
         assert_eq!(s.islands("DISPLAY1", true), Island::ALL);
-        assert_eq!(s.islands("DISPLAY2", false), [Island::Apps, Island::Clock]);
+        assert_eq!(s.islands("DISPLAY2", false), [Island::Apps, Island::Clock, Island::Desktop]);
         assert_eq!(s.islands("DISPLAY9", false), [Island::Clock, Island::Pill]);
     }
     #[test]
@@ -535,13 +545,13 @@ mod tests {
         s.toggle_island("A", true, Island::Ai);
         s.toggle_island("B", false, Island::Pill);
         assert!(!s.islands("A", true).contains(&Island::Ai));
-        assert_eq!(s.islands("B", false), [Island::Apps, Island::Pill, Island::Clock]);
+        assert_eq!(s.islands("B", false), [Island::Apps, Island::Pill, Island::Clock, Island::Desktop]);
         s.toggle_island("A", true, Island::Ai);
         assert_eq!(s.islands("A", true), Island::ALL);
-        for i in [Island::Apps, Island::Pill, Island::Clock] {
+        for i in [Island::Apps, Island::Pill, Island::Clock, Island::Desktop] {
             s.toggle_island("B", false, i);
         }
-        assert_eq!(s.islands("B", false), [Island::Clock]);
+        assert_eq!(s.islands("B", false), [Island::Desktop]);
         assert_eq!(Settings::parse(&s.text()), s);
     }
     #[test]

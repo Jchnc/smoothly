@@ -55,7 +55,7 @@ impl Studio {
                 if own.contains(&Island::Pill) {
                     self.pill(p, cx, &bar, *at);
                 } else {
-                    self.glass(p, &m.theme, *at, m.theme.r.island, &Page::new(0.0, 0.0));
+                    self.glass(p, &m.theme, *at, m.theme.r.island.min(at.w / 2.0), &Page::new(0.0, 0.0));
                 }
             }
             for (_, at, page) in bar.islands.iter().filter(|i| i.0 != Island::Pill) {

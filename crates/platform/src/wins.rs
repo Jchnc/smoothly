@@ -176,8 +176,17 @@ pub fn monitor_of(h: isize) -> isize {
 pub fn foreground() -> isize {
     unsafe { id(GetForegroundWindow()) }
 }
-pub fn pid_of(h: isize) -> u32 {
-    pid(hwnd(h))
+/// What these programs show that is no window of an app: menus and the like.
+pub fn popups(of: &[u32]) -> Vec<isize> {
+    let seen = |h: &HWND| unsafe {
+        let mut r = RECT::default();
+        IsWindowVisible(*h).as_bool() && of.contains(&pid(*h)) && !cloaked(*h) && GetWindowRect(*h, &mut r).is_ok() && r.right - r.left > 8 && r.bottom - r.top > 8 && !stays(id(*h))
+    };
+    all().into_iter().filter(seen).map(id).collect()
+}
+/// Put it above everything else, without the keyboard. A program that hangs is not waited for.
+pub fn raise(h: isize) {
+    let _ = unsafe { SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS) };
 }
 /// Is it the desktop or a taskbar of Windows?
 pub fn of_desktop(h: isize) -> bool {

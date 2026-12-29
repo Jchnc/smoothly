@@ -9,12 +9,11 @@ use crate::lang::t;
 use crate::modules::menu::{Menu, Of, Ties};
 use crate::modules::switcher::Switcher;
 use crate::modules::{pill, start, start::Goal};
-use crate::place;
+use crate::place::{self, Aim};
 use crate::screen::Id;
 use crate::win::{self, Button, Cursor, Ev, Ime};
 use smoothly_core::commands::{Command, Step};
 use smoothly_core::edit::Move;
-use smoothly_core::rect;
 use smoothly_core::settings::{Island, Look, Row};
 use smoothly_core::tasks;
 use smoothly_platform::keys::{self, Key};
@@ -25,15 +24,6 @@ use std::time::Instant;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-/// Make one of two islands and of whatever is between them, which may be hidden just now.
-fn connect(row: &mut Row, a: Island, b: Island) {
-    let at = |i| row.islands.iter().position(|x| *x == i);
-    let (Some(a), Some(b)) = (at(a), at(b)) else { return };
-    for n in a.min(b)..a.max(b) {
-        row.join(row.islands[n], row.islands[n + 1]);
-    }
-}
-
 /// How long the pointer has to rest before something shows, and how long that stays without it. Milliseconds.
 const PREVIEW: u64 = 320;
 const NEXT_PREVIEW: u64 = 60;
@@ -42,9 +32,8 @@ const PREVIEW_OVER: u64 = 180;
 const REACH: u64 = 600;
 /// How many units an island has to be moved before it comes along, so a click may tremble.
 const TAKEN: f32 = 7.0;
-/// How long it has to be held still over another one to become one with it, and what counts as still.
-const JOINS: u64 = 380;
-const STILL: f32 = 4.0;
+/// How long it has to be over another one before the two are shown as one. Passing by does nothing.
+const JOINS: u64 = 110;
 /// Hundredths of volume for a notch of the wheel.
 const NOTCH: i32 = 4;
 const NEAR: u64 = 180;
@@ -302,8 +291,7 @@ impl App {
     /// What an island could share its glass with.
     fn ties(&self, screen: isize, island: Island) -> Ties {
         let Some((s, (own, _))) = self.screen(screen).and_then(|s| Some((s, s.plate(island)?))) else { return Ties::default() };
-        let mut all: Vec<_> = s.isles().collect();
-        all.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        let all = s.plan().islands;
         let at = |i: Option<&Island>| all.iter().position(|a| Some(&a.0) == i);
         let left = at(own.first()).and_then(|n| n.checked_sub(1));
         let right = at(own.last()).map(|n| n + 1);
@@ -322,7 +310,7 @@ impl App {
         // Any island can be taken by any part of it.
         if let (Button::Left, Some((screen, Id::Island(island)))) = (b, self.over) {
             let inside = self.screen(screen).and_then(|s| Some(s.point(x, y).0 - s.plate(island)?.1.x));
-            self.grip = inside.map(|inside| Grip { screen, island, still: x, on: None, from: x, inside, carried: None });
+            self.grip = inside.map(|inside| Grip { screen, island, plan: Default::default(), aim: Aim::Home, joined: false, from: x, inside, carried: None });
             win::capture(Some(h));
         }
         let Some((screen, hit)) = self.hover.clone() else {
@@ -356,16 +344,18 @@ impl App {
         if g.carried.is_none() && (at - s.point(g.from, 0).0).abs() < TAKEN {
             return false;
         }
-        // Once it has become one with another it stays so while the hand trembles.
-        let away = (at - s.point(g.still, 0).0).abs();
-        if g.on.is_some() && away < 2.0 * TAKEN {
-            return true;
-        }
-        let row = self.m.settings.row(&name, primary);
-        let wide = |i| s.at(Id::Island(i)).map(|r| r.w);
+        let plan = if g.carried.is_none() { s.plan() } else { g.plan };
+        let aim = plan.aim(g.island, at);
         let own = s.plate(g.island).map_or(0.0, |p| p.1.w);
         let left = (at - g.inside).min(s.room.w - s.room.gap - own).max(s.room.gap);
-        let row = place::put_down(&row, wide, s.room, g.island, left);
+        let before = g.carried.as_ref().map(|c| c.0.clone());
+        let joined = g.joined && aim.joins();
+        let row = match before {
+            // The others stay as they are until it is clear that it is no passing by.
+            Some(row) if aim.joins() && !joined => row,
+            _ if aim.joins() && !joined => self.m.settings.row(&name, primary),
+            _ => place::put_down(&self.m.settings.row(&name, primary), g.island, aim),
+        };
         if g.carried.is_none() {
             let _ = s.lift(g.island);
             // It is no click any more.
@@ -378,31 +368,35 @@ impl App {
             self.cancel(Tick::Preview);
             win::cursor(Cursor::Carry);
         }
-        let still = if away < STILL && g.on.is_none() && g.carried.is_some() { g.still } else { x };
-        if still != g.still || g.carried.is_none() {
-            self.later(Tick::Join, JOINS);
+        if !aim.joins() || joined {
+            self.cancel(Tick::Join);
+        } else {
+            self.after(Tick::Join, JOINS);
         }
-        self.grip = Some(Grip { carried: Some((row, left)), on: None, still, ..g });
+        self.grip = Some(Grip { carried: Some((row, left)), plan, aim, joined, ..g });
         self.dirty = true;
         true
     }
-    /// The island that is held has been still for a while: it becomes one with what it lies on.
+    /// The island that is held is over another one: show the two as one.
     pub fn fuse(&mut self) {
-        let Some(g) = self.grip.clone().filter(|g| g.on.is_none()) else { return };
-        let (Some((mut row, left)), Some(s)) = (g.carried, self.screen(g.screen)) else { return };
-        let Some((own, at)) = s.plate(g.island) else { return };
-        let Some(on) = place::beneath(s.isles(), own, rect(left, at.y, at.w, at.h)) else { return };
-        connect(&mut row, g.island, on);
-        self.grip = Some(Grip { on: Some(on), carried: Some((row, left)), ..g });
+        let Some(g) = self.grip.clone().filter(|g| g.aim.joins()) else { return };
+        let (Some((_, left)), Some(row)) = (g.carried, self.row_of(g.screen)) else { return };
+        self.grip = Some(Grip { joined: true, carried: Some((place::put_down(&row, g.island, g.aim), left)), ..g });
         self.dirty = true;
+    }
+    fn row_of(&self, screen: isize) -> Option<Row> {
+        self.screen(screen).map(|s| self.m.settings.row(&s.m.name, s.m.primary))
     }
     /// Returns whether an island was being carried.
     fn put_down(&mut self) -> bool {
         self.cancel(Tick::Join);
         let Some(g) = self.grip.take() else { return false };
         win::capture(None);
-        let Some((row, _)) = g.carried else { return false };
-        self.arrange(g.screen, |r| *r = row);
+        if g.carried.is_none() {
+            return false;
+        }
+        // It counts what it is let go over, however short that was.
+        self.arrange(g.screen, |r| *r = place::put_down(r, g.island, g.aim));
         self.dirty = true;
         self.point();
         true
@@ -539,16 +533,31 @@ impl App {
             s.place(Id::Panel, &z)
         });
         let r = place.map_or(RECT { left: x, top: y, right: x + 1, bottom: y + 1 }, |r| RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 });
-        let Some(icon) = self.m.controls.tray.get(i) else { return };
-        if self.run.trial && !icon.answers() {
-            return self.say(Icon::Apps, t("Solo en el modo completo", "Only in full mode"));
+        let Some(icon) = self.m.controls.tray.get(i).cloned() else { return };
+        let Some((screen, _)) = self.shown.panel else { return };
+        if !icon.answers() {
+            // Nobody to ask: what we can do with the program ourselves.
+            let program = self.m.controls.tray_of.get(i).cloned().unwrap_or_default();
+            let id = self.m.apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(&program)).map_or(program, |a| a.id.clone());
+            if c != tray::Click::Right {
+                return self.act(Act::Launch(id), screen);
+            }
+            let Some((x, bottom)) = self.screen(screen).map(|s| s.menu_at(Id::Panel, None, x, y)) else { return };
+            return self.open_menu(screen, Menu { of: Of::App(id), x, bottom });
         }
-        let pid = tray::owner_pid(icon);
-        wins::let_forward();
-        tray::click(icon, c, x, y, r);
+        // Only whoever is in front can let others come there.
+        if let Some(s) = self.screen(screen).filter(|s| s.input != wins::foreground()) {
+            win::focus(s.input);
+        }
+        let pid = tray::owner_pid(&icon);
+        // Some leave the drawing to a process they have started. What Explorer has started is everything.
+        let mut family = if wins::is_shell(pid) { vec![] } else { smoothly_platform::stats::children(pid) };
+        family.push(pid);
         // Its menu takes the keyboard, and the panel is to stay until it is done.
-        self.guest = (pid != 0 && self.shown.panel.is_some_and(|p| p.1 == Panel::Tray)).then(|| Guest { pid, since: Instant::now(), shown: false });
-        self.later(Tick::Guest, 100);
+        self.guest = Some(Guest { front: wins::foreground(), known: wins::popups(&family), family, raised: vec![], since: Instant::now(), shown: false, gone: 0 });
+        self.later(Tick::Guest, 60);
+        wins::let_forward();
+        tray::click(&icon, c, x, y, r);
     }
 
     // What a click means.
@@ -656,6 +665,12 @@ impl App {
                 self.close(false);
                 self.open_file(util::system("Taskmgr.exe"));
             }
+            Act::Desktop => {
+                self.close(false);
+                util::thread("desktop", || {
+                    taskbar::toggle_desktop();
+                });
+            }
             Act::Terminal(admin) => {
                 self.close(false);
                 wins::let_forward();
@@ -713,7 +728,7 @@ impl App {
                     self.open(Panel::Settings, screen);
                 }
             }
-            Act::Join(screen, a, b) => self.arrange(screen, |r| if r.block(a).contains(&b) { r.cut(a, b) } else { connect(r, a, b) }),
+            Act::Join(screen, a, b) => self.arrange(screen, |r| if r.block(a).contains(&b) { r.cut(a, b) } else { r.connect(a, b) }),
             Act::Split(screen, i) => self.arrange(screen, |r| r.split(i)),
             Act::SettingsFor(s) => self.m.options.screen = Some(s),
             Act::EditSettings => {

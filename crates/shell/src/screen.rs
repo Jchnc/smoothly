@@ -3,7 +3,7 @@
 use crate::act::{Act, Panel};
 use crate::modules::menu::Menu;
 use crate::modules::{self, apps, notes, switcher, Cx, Model};
-use crate::place::{self, Bar, Room};
+use crate::place::{self, Bar, Plan, Room};
 use crate::sheet::{px, Sheet};
 use crate::ui::{Page, Zone};
 use crate::win;
@@ -452,7 +452,7 @@ impl Screen {
             let mut shift = 0.0;
             match &mut plate.body {
                 Body::Plain(g) => {
-                    let radius = t.r.island * k;
+                    let radius = t.r.island.min(at.w / 2.0) * k;
                     if let Some(from) = from {
                         g.move_to(Shape { rect: from, radius }, None)?;
                     }
@@ -731,7 +731,7 @@ impl Screen {
             let r = px(r, k);
             (r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (q * k) as i32)
         };
-        let mut v: Vec<_> = self.plates.iter().map(|p| one(p.at, t.r.island)).collect();
+        let mut v: Vec<_> = self.plates.iter().map(|p| one(p.at, t.r.island.min(p.at.w / 2.0))).collect();
         if let (Some(p), Some(at)) = (self.the_pill(), self.at(Id::Island(Island::Pill))) {
             if p.blob.open() {
                 v.push(one(p.card_at, t.r.panel));
@@ -797,8 +797,12 @@ impl Screen {
     pub fn plate(&self, i: Island) -> Option<(&[Island], Rect)> {
         self.plates.iter().find(|p| p.on.contains(&i)).map(|p| (p.on.as_slice(), p.at))
     }
-    pub fn isles(&self) -> impl Iterator<Item = (Island, Rect)> + '_ {
-        self.isles.iter().map(|i| (i.island, i.at))
+    /// Everything on the bar, from left to right.
+    pub fn plan(&self) -> Plan {
+        let mut p = Plan { islands: self.isles.iter().map(|i| (i.island, i.at)).collect(), plates: self.plates.iter().map(|p| (p.on.clone(), p.at)).collect() };
+        p.islands.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        p.plates.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        p
     }
     /// Let the icon of an app hop on the bar.
     pub fn hop(&mut self, act: &Act) -> Result<()> {

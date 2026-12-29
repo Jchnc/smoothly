@@ -25,8 +25,8 @@ smoothly --help
 
 Settings live in `%LOCALAPPDATA%\Smoothly\settings.toml`. Most of them are in the settings panel: right-click the bar.
 Right-click Start for the tools of Windows; shutting down is at the foot of its panel, or a word away in the search.
-Drag an island to put it somewhere else on the bar. Hold it still over another one and the two become one piece of
-glass; the menu of an island, or the page of the islands in the settings, joins and parts them too.
+Drag an island between two others to move it, or onto another one to make the two one piece of glass; the menu of an island, or the page of the islands in the settings, joins and parts them too.
+The strip at the end of the bar clears the desktop and brings the windows back.
 Turn the wheel over the media island to change the volume. The pins in the performance panel choose what its island shows. Monitors that take no brightness commands are dimmed with a
 veil that stays out of screenshots.
 The file is read again whenever it changes. Set `SMOOTHLY_HOME` to use another folder.

@@ -53,7 +53,9 @@ fn called(cx: Cx, i: usize) -> String {
     let Some(exe) = c.tray_of.get(i).filter(own) else { return tip.into() };
     let name = apps.short(apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(exe)).map_or(exe, |a| &a.id));
     let words = spelled(&name);
-    if words == name || !name.eq_ignore_ascii_case(&util::file_stem(exe)) {
+    // A name with a number in it is one of a file, whatever its length.
+    let of_file = name.contains(|c: char| c.is_ascii_digit());
+    if words == name && !of_file || !name.eq_ignore_ascii_case(&util::file_stem(exe)) {
         return name;
     }
     // Nobody has given it a name but the one of its file.

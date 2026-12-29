@@ -290,20 +290,22 @@ pub fn running() -> std::collections::HashMap<String, Vec<u32>> {
     out
 }
 
-/// The process that has started this one.
-pub fn parent(pid: u32) -> Option<u32> {
+/// The processes that this one has started.
+pub fn children(pid: u32) -> Vec<u32> {
+    let mut out = vec![];
     unsafe {
-        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
         let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut found = None;
         let mut more = Process32FirstW(s, &mut e).is_ok();
-        while more && found.is_none() {
-            found = (e.th32ProcessID == pid).then_some(e.th32ParentProcessID);
+        while more {
+            if e.th32ParentProcessID == pid {
+                out.push(e.th32ProcessID);
+            }
             more = Process32NextW(s, &mut e).is_ok();
         }
         let _ = CloseHandle(s);
-        found
     }
+    out
 }
 
 #[cfg(test)]

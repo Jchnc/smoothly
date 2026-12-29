@@ -26,6 +26,8 @@ pub struct Disk {
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
+    /// The same for every hardware thread.
+    pub threads: Vec<f32>,
     pub mem_used: u64,
     pub mem_total: u64,
     pub disks: Vec<Disk>,
@@ -43,6 +45,7 @@ pub struct Process {
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
+    threads: Vec<(u64, u64)>,
     net: Flow,
     net_at: Option<Instant>,
     /// Idle time and clock of each drive, by its number.
@@ -65,6 +68,28 @@ fn cpu_times() -> (u64, u64) {
     (ft(i), ft(k) + ft(u))
 }
 
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQuerySystemInformation(class: u32, out: *mut core::ffi::c_void, size: u32, used: *mut u32) -> i32;
+}
+/// Idle and total time of each hardware thread.
+fn thread_times() -> Vec<(u64, u64)> {
+    const PROCESSOR_TIMES: u32 = 8;
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Times {
+        idle: u64,
+        kernel: u64,
+        user: u64,
+        other: [u64; 3],
+    }
+    let mut v = [Times::default(); 256];
+    let mut used = 0;
+    let ok = unsafe { NtQuerySystemInformation(PROCESSOR_TIMES, v.as_mut_ptr() as _, size_of_val(&v) as u32, &mut used) } == 0;
+    // Kernel time includes idle time.
+    v[..if ok { used as usize / size_of::<Times>() } else { 0 }].iter().map(|t| (t.idle, t.kernel + t.user)).collect()
+}
+
 impl Sampler {
     pub fn sample(&mut self, disks: bool, disk_activity: bool) -> Stats {
         let (idle, total) = cpu_times();
@@ -85,7 +110,21 @@ impl Sampler {
         } else {
             self.drives.clear();
         }
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up }
+        let threads = self.threads();
+        Stats { threads, cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up }
+    }
+
+    fn threads(&mut self) -> Vec<f32> {
+        let now = thread_times();
+        let was = std::mem::replace(&mut self.threads, now);
+        if was.len() != self.threads.len() {
+            return vec![0.0; self.threads.len()];
+        }
+        let load = |((i0, t0), (i1, t1)): (&(u64, u64), &(u64, u64))| {
+            let total = t1.saturating_sub(*t0);
+            if total == 0 { 0.0 } else { (1.0 - i1.saturating_sub(*i0) as f32 / total as f32).clamp(0.0, 1.0) }
+        };
+        was.iter().zip(&self.threads).map(load).collect()
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.

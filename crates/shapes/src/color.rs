@@ -118,93 +118,6 @@ pub fn readable(mut out: Color) -> Color {
     out
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Palette {
-    pub dark: bool,
-    pub text: Color,
-    pub dim: Color,
-    pub faint: Color,
-    pub card: Color,
-    /// Buttons and the empty part of sliders, rings and switches.
-    pub track: Color,
-    /// What fields and pickers sit in, and what lies on top there: the chosen item.
-    pub well: Color,
-    pub raised: Color,
-    /// Under the pointer.
-    pub glow: Color,
-    pub line: Color,
-    pub accent: Color,
-    pub on_accent: Color,
-    /// Glass tint, top and bottom.
-    pub tint: (Color, Color),
-    /// The opaque fallback when Windows' transparency effects are off.
-    pub solid: Color,
-    pub rim: Color,
-    pub good: Color,
-    pub warn: Color,
-    pub bad: Color,
-}
-
-impl Palette {
-    pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
-        let (h, _, _) = accent.hsl();
-        let strength = strength.clamp(0.3, 0.95);
-        let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
-        if dark {
-            let base = Color::from_hsl(h, 0.16, 0.075);
-            let deep = Color::from_hsl(h, 0.20, 0.055);
-            Self {
-                dark,
-                text: rgb(0xf6f6f8),
-                dim: Color::WHITE.alpha(0.66),
-                faint: Color::WHITE.alpha(0.48),
-                card: Color::WHITE.alpha(0.065),
-                track: Color::WHITE.alpha(0.12),
-                well: Color::WHITE.alpha(0.065),
-                raised: Color::WHITE.alpha(0.17),
-                glow: Color::WHITE.alpha(0.065),
-                line: Color::WHITE.alpha(0.09),
-                accent,
-                on_accent,
-                tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
-                solid: Color::from_hsl(h, 0.10, 0.09),
-                rim: Color::WHITE.alpha(0.16),
-                good: rgb(0x4ade80),
-                warn: rgb(0xfbbf24),
-                bad: rgb(0xf87171),
-            }
-        } else {
-            // White glass needs more body than black, or a dark wallpaper makes it look dirty.
-            let strength = 1.0 - (1.0 - strength) * 0.62;
-            let base = Color::from_hsl(h, 0.30, 0.97);
-            let mut accent = accent;
-            while accent.contrast(Color::WHITE) < 4.5 {
-                accent = accent.mix(Color::BLACK, 0.06);
-            }
-            Self {
-                dark,
-                text: rgb(0x16161a),
-                dim: Color::BLACK.alpha(0.68),
-                faint: Color::BLACK.alpha(0.56),
-                card: Color::WHITE.alpha(0.46),
-                track: Color::BLACK.alpha(0.08),
-                well: Color::BLACK.alpha(0.055),
-                raised: Color::WHITE.alpha(0.88),
-                glow: Color::BLACK.alpha(0.045),
-                line: Color::BLACK.alpha(0.08),
-                accent,
-                on_accent: Color::WHITE,
-                tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
-                solid: Color::from_hsl(h, 0.16, 0.95),
-                rim: Color::WHITE.alpha(0.7),
-                good: rgb(0x16a34a),
-                warn: rgb(0xb45309),
-                bad: rgb(0xdc2626),
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,30 +146,5 @@ mod tests {
         assert!(!(20.0..=330.0).contains(&h), "{h}");
         assert_eq!(accent(&img(0x404040, 100)), None);
         assert_eq!(accent(&[]), None);
-    }
-    /// WCAG AA for small text, on panels without glass and on what lies on them. On glass the wallpaper has a say too.
-    #[test]
-    fn small_grey_text_is_readable() {
-        for h in (0..360).step_by(15) {
-            for dark in [true, false] {
-                let p = Palette::new(dark, vivid(Color::from_hsl(h as f32, 0.9, 0.4)), 0.7);
-                let on = |c: Color, below: Color| below.mix(c.alpha(1.0), c.a);
-                for below in [p.solid, on(p.card, p.solid), on(p.well, p.solid)] {
-                    let (dim, faint) = (on(p.dim, below).contrast(below), on(p.faint, below).contrast(below));
-                    assert!(faint >= 4.5, "hue {h} dark {dark}: {faint}");
-                    assert!(dim >= faint * 1.4, "the two greys can be told apart: {dim} {faint}");
-                }
-            }
-        }
-    }
-    #[test]
-    fn text_is_readable_on_every_accent() {
-        for h in (0..360).step_by(15) {
-            for dark in [true, false] {
-                let p = Palette::new(dark, vivid(Color::from_hsl(h as f32, 0.9, 0.4)), 0.7);
-                assert!(p.text.contrast(p.solid) > 7.0);
-                assert!(p.on_accent.contrast(p.accent) > 3.0, "hue {h} dark {dark}: {}", p.on_accent.contrast(p.accent));
-            }
-        }
     }
 }

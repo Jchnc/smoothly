@@ -1,6 +1,7 @@
 //! A small vocabulary for drawing interface: rounded boxes, text, icons, rings, charts.
 //! All coordinates are device-independent pixels.
 use crate::gfx::Gfx;
+use crate::path::Path;
 use smoothly_shapes::color::Color;
 use smoothly_shapes::{rect, Rect};
 use std::cell::RefCell;
@@ -362,6 +363,56 @@ impl<'a> Painter<'a> {
         });
         if let (Some(g), Some(b)) = (g, self.brush(col)) {
             unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// Fill an outline, moved to `at` and scaled.
+    pub fn fill_path(&self, p: &Path, at: (f32, f32), k: f32, col: Color) {
+        if let (Ok(g), Some(b)) = (p.geometry(&self.gfx.factory, at, k, true), self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
+    /// The same with a gradient between two points.
+    pub fn fill_path_gradient(&self, p: &Path, at: (f32, f32), k: f32, stops: &[(f32, Color)], from: (f32, f32), to: (f32, f32)) {
+        if let (Ok(g), Some(b)) = (p.geometry(&self.gfx.factory, at, k, true), self.gradient(stops, from, to)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
+    /// Draw along an outline, with round ends. `width` is not scaled.
+    pub fn stroke_path(&self, p: &Path, at: (f32, f32), k: f32, width: f32, col: Color) {
+        if let (Ok(g), Some(b)) = (p.geometry(&self.gfx.factory, at, k, false), self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// A gradient between any two points in a rounded box.
+    pub fn fill_slanted(&self, a: Rect, radius: f32, stops: &[(f32, Color)], from: (f32, f32), to: (f32, f32)) {
+        if !self.sees(a) {
+            return;
+        }
+        let q = radius.min(a.w / 2.0).min(a.h / 2.0);
+        if let Some(b) = self.gradient(stops, from, to) {
+            unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b) }
+        }
+    }
+    /// Everything drawn inside `draw` ends at a rounded box.
+    pub fn round_clip(&mut self, a: Rect, radius: f32, draw: impl FnOnce(&mut Self)) {
+        unsafe {
+            let q = radius.min(a.w / 2.0).min(a.h / 2.0);
+            let shape = D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q };
+            let mask = self.gfx.factory.cast::<ID2D1Factory>().and_then(|f| f.CreateRoundedRectangleGeometry(&shape));
+            let Ok(mask) = mask.and_then(|m| m.cast::<ID2D1Geometry>()) else { return draw(self) };
+            let layer = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: r(a),
+                geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.dc.PushLayer(&layer, None);
+            draw(self);
+            self.dc.PopLayer();
+            drop(std::mem::ManuallyDrop::into_inner(layer.geometricMask));
         }
     }
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.

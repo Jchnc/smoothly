@@ -3,6 +3,7 @@
 //! key frames, so it goes on moving when the program is busy.
 use crate::gfx::Gfx;
 use crate::glass::{put, scale, span, Backdrop, GlassStyle, Skin};
+use crate::halo::{Glow, Halo, Pulse};
 use crate::path::Path;
 use smoothly_motion::Spring;
 use smoothly_shapes::{rect, Rect};
@@ -41,8 +42,10 @@ pub struct Pose {
 impl Form {
     /// The outline for a pose, always the same commands. `inset` draws it that far inside.
     pub fn outline(&self, p: Pose, inset: f32) -> Path {
-        let (up, out) = (p.up.max(0.0), p.out.clamp(0.0, self.wide * 1.2));
-        let (left, right, bottom) = (self.pill.x + inset, self.pill.right() - inset, self.pill.bottom() - inset);
+        let up = p.up.max(0.0);
+        // With nothing above it the pill is no different from the rest of the glass, and nothing sticks out.
+        let (neck, out) = if up > 0.0 { (self.pill, p.out.clamp(0.0, self.wide * 1.2)) } else { (self.bar, 0.0) };
+        let (left, right, bottom) = (neck.x + inset, neck.right() - inset, self.pill.bottom() - inset);
         // The ends of the glass. Where it goes on beside the pill, it has a corner of its own there.
         let (start, end) = (self.bar.x + inset, self.bar.right() - inset);
         let shelf = self.pill.y + inset;
@@ -312,6 +315,13 @@ impl Blob {
         self.tint.SetOffset(Vector3 { X: all.x, Y: all.y, Z: 0.0 })?;
         self.tint.SetSize(Vector2 { X: all.w, Y: all.h })
     }
+    /// Light of its own, which goes wherever the lower part goes.
+    pub fn halo(&self) -> Result<Halo> {
+        Halo::new(&self.gfx, &self.shadows[0], &self.content)
+    }
+    pub fn shine(&self, h: &Halo, s: &GlassStyle, glow: &Glow, pulse: &Pulse, band: usize, strength: f32) -> Result<()> {
+        h.follow(&self.shadows[0], s, glow, pulse, band, strength)
+    }
     /// Swell and settle again, because something has become part of it.
     pub fn throb(&self, on: Option<Spring>) -> Result<()> {
         let r = self.form.get().bar;
@@ -451,7 +461,8 @@ mod tests {
                     let o = f.outline(p, 0.0);
                     assert_eq!(shape(&o), rest);
                     let b = o.bounds();
-                    let want = rect(f.pill.x - p.out, f.pill.y - p.up, f.pill.w + 2.0 * p.out, f.pill.h + p.up);
+                    let beyond = if up > 0 { p.out } else { 0.0 };
+                    let want = rect(f.pill.x - beyond, f.pill.y - p.up, f.pill.w + 2.0 * beyond, f.pill.h + p.up);
                     assert!((b.x - want.x).abs() < 0.01 && (b.y - want.y).abs() < 0.01 && (b.w - want.w).abs() < 0.01 && (b.h - want.h).abs() < 0.01, "{p:?} {b:?} {want:?}");
                 }
             }
@@ -468,7 +479,8 @@ mod tests {
                     let p = Pose { up: up as f32 * 6.0, out: out as f32 * 4.0 };
                     let o = f.outline(p, 0.0);
                     assert_eq!(shape(&o), rest);
-                    let (b, c) = (o.bounds(), rect(f.pill.x - p.out, f.pill.y - p.up, f.pill.w + 2.0 * p.out, 1.0));
+                    let beyond = if up > 0 { p.out } else { 0.0 };
+                    let (b, c) = (o.bounds(), rect(f.pill.x - beyond, f.pill.y - p.up, f.pill.w + 2.0 * beyond, 1.0));
                     let (x, right) = (bar.x.min(c.x), bar.right().max(c.right()));
                     assert!((b.x - x).abs() < 0.01 && (b.right() - right).abs() < 0.01 && (b.y - c.y).abs() < 0.01 && (b.bottom() - bar.bottom()).abs() < 0.01, "{p:?} {b:?}");
                 }

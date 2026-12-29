@@ -105,6 +105,26 @@ impl Frame {
     fn parts(a: Rect) -> [(&'static HSTRING, f32); 4] {
         [(h!("Offset.X"), a.x), (h!("Offset.Y"), a.y), (h!("Size.X"), a.w), (h!("Size.Y"), a.h)]
     }
+    /// Go to and fro between two places that differ only in `x`, for as long as it is there. The next `go` takes it on from
+    /// where it is.
+    pub fn sway(&self, from: Rect, to: f32, radius: f32, time: Duration) -> Result<()> {
+        let was = self.at.replace(Some(rect(from.x, from.y, -1.0, 0.0)));
+        if was == self.at.get() {
+            return Ok(());
+        }
+        self.geo.SetCornerRadius(v2(radius, radius))?;
+        Self::parts(from).into_iter().skip(1).try_for_each(|(n, v)| put(&self.geo, n, v))?;
+        let c = self.visual.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        let soft = c.CreateCubicBezierEasingFunction(v2(0.45, 0.0), v2(0.55, 1.0))?;
+        for (t, x) in [(0.0, from.x), (0.5, to), (1.0, from.x)] {
+            a.InsertKeyFrameWithEasingFunction(t, x, &soft)?;
+        }
+        a.SetDuration(span(time))?;
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        self.geo.StartAnimation(h!("Offset.X"), &a)?;
+        fade(&self.visual, None, 1.0, Duration::from_millis(120), Duration::ZERO)
+    }
     /// Draw in by `by` under a finger, and out again with 0.
     pub fn squeeze(&self, by: f32, on: Option<Spring>) -> Result<()> {
         let i = self.line / 2.0 + by;

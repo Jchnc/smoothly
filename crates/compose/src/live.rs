@@ -3,9 +3,11 @@
 use crate::blob::composed;
 use crate::gfx::Gfx;
 use crate::glass::{put, span, ui_color};
+use crate::parts::Frame;
 use crate::path::Path;
+use smoothly_motion::Spring;
 use smoothly_shapes::color::Color;
-use smoothly_shapes::Rect;
+use smoothly_shapes::{rect, Rect};
 use std::time::Duration;
 use windows::core::*;
 use windows::UI::Composition::*;
@@ -19,6 +21,61 @@ fn v3(x: f32, y: f32) -> Vector3 {
 }
 fn brush(gfx: &Gfx, c: Color) -> Result<CompositionColorBrush> {
     gfx.compositor.CreateColorBrushWithColor(ui_color(c))
+}
+
+/// A short line that grows, fills up, or goes to and fro while nobody knows how far it is.
+pub struct Line {
+    pub visual: ContainerVisual,
+    track: Frame,
+    full: Frame,
+    size: (f32, f32),
+}
+/// What it is to look like. Sizes are pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineLook {
+    pub wide: f32,
+    pub radius: f32,
+    /// How much of it is full. Not there: all of it.
+    pub share: Option<f32>,
+    pub busy: bool,
+    pub color: Color,
+    pub track: Color,
+}
+impl Line {
+    pub fn new(gfx: &Gfx, r: Rect) -> Result<Line> {
+        let visual = gfx.compositor.CreateContainerVisual()?;
+        let clear = Color::WHITE.alpha(0.0);
+        let (track, full) = (Frame::new(gfx, (r.w, r.h), 0.0, clear)?, Frame::new(gfx, (r.w, r.h), 0.0, clear)?);
+        visual.Children()?.InsertAtTop(&track.visual)?;
+        visual.Children()?.InsertAtTop(&full.visual)?;
+        let line = Line { visual, track, full, size: (r.w, r.h) };
+        line.place(r)?;
+        Ok(line)
+    }
+    pub fn place(&self, r: Rect) -> Result<()> {
+        self.visual.SetOffset(v3(r.x, r.y))
+    }
+    pub fn set(&self, gfx: &Gfx, l: LineLook, on: Option<Spring>, time: Duration) -> Result<()> {
+        let (w, h) = self.size;
+        let all = rect(((w - l.wide) / 2.0).round(), 0.0, l.wide.round(), h);
+        self.track.color(gfx, l.track)?;
+        self.full.color(gfx, l.color)?;
+        if l.share.is_some() || l.busy {
+            // It comes out of the line that was there.
+            if let (None, Some(r)) = (self.track.at(), self.full.at().filter(|r| r.w > 0.0)) {
+                self.track.go(r, l.radius, None, time)?;
+            }
+            self.track.go(all, l.radius, on, time)?;
+        } else {
+            self.track.hide(time)?;
+        }
+        if l.busy && on.is_some() {
+            let part = rect(all.x, 0.0, (all.w * 0.4).round(), h);
+            return self.full.sway(part, all.right() - part.w, l.radius, Duration::from_millis(1700));
+        }
+        let share = l.share.unwrap_or(if l.busy { 0.4 } else { 1.0 });
+        self.full.go(rect(all.x, 0.0, (all.w * share).clamp(h, all.w.max(h)), h), l.radius, on, time)
+    }
 }
 
 /// How high each bar of the wave stands at one end of its swing.

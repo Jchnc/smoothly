@@ -4,6 +4,7 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
+use crate::halo::{Glow, Halo, Pulse};
 use smoothly_motion::{Animated, Spring};
 use smoothly_shapes::color::Color;
 use smoothly_shapes::{rect, Rect};
@@ -404,6 +405,13 @@ impl Glass {
         let parts: [Visual; 4] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
         parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
     }
+    /// Light of its own, which goes wherever its shape goes.
+    pub fn halo(&self) -> Result<Halo> {
+        Halo::new(&self.gfx, &self.shadow, &self.content)
+    }
+    pub fn shine(&self, h: &Halo, s: &GlassStyle, glow: &Glow, pulse: &Pulse, band: usize, strength: f32) -> Result<()> {
+        h.follow(&self.shadow, s, glow, pulse, band, strength)
+    }
     /// It ends where windows begin, so it throws no shadow on them.
     pub fn flat(&self) -> Result<()> {
         self.shadow.SetIsVisible(false)
@@ -439,23 +447,6 @@ impl Glass {
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()
     }
-    /// Fade and scale in from the point nearest its owner.
-    pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
-        self.show()?;
-        if time.is_zero() {
-            return Ok(());
-        }
-        self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
-        fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
-        zoom(&self.root, Some(0.93), 1.0, time)
-    }
-    pub fn pop_out(&self, time: Duration) -> Result<()> {
-        if time.is_zero() || !self.visible() {
-            return self.hide();
-        }
-        self.fade_out(time)?;
-        zoom(&self.root, None, 0.96, time)
-    }
     /// Appear in place. On its way out it turns around where it is.
     pub fn fade_in(&self, time: Duration) -> Result<()> {
         let from = (!self.leaving()).then_some(0.0);
@@ -473,7 +464,7 @@ impl Glass {
     pub fn leaving(&self) -> bool {
         self.fade_until.get().is_some()
     }
-    /// Finish a `pop_out`. Returns when to call again.
+    /// Finish a `fade_out`. Returns when to call again.
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
         match self.fade_until.get() {
             Some(t) if now >= t => self.hide().map(|_| None),

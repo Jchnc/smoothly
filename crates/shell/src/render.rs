@@ -7,7 +7,7 @@ use place::Room;
 use smoothly_compose::blob::Pose;
 use smoothly_compose::{Gfx, Painter};
 use smoothly_core::color::Color;
-use smoothly_core::settings::{Alerts, Island, Stat};
+use smoothly_core::settings::{Alerts, Island, Language, Stat};
 use smoothly_core::theme::Theme;
 use smoothly_core::{rect, Rect};
 use smoothly_platform::image::{save_png, Pixels};
@@ -96,6 +96,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let dir = Path::new(args.first().map_or("render", |a| a));
     let scale = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.0);
     let radius: Option<f32> = args.get(2).and_then(|s| s.parse().ok());
+    crate::lang::set(if args.get(3).is_some_and(|l| l == "en") { Language::En } else { Language::Es });
     let _ = std::fs::create_dir_all(dir);
     let s = Studio::new(scale)?;
     let make = |screens: usize| {

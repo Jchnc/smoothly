@@ -7,6 +7,7 @@ use crate::ui::{Live, Page, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
 use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language, Pace, Row, Settings, Stat};
+use smoothly_core::update::{State, Version};
 use smoothly_core::{rect, Rect};
 
 #[derive(Default)]
@@ -28,7 +29,7 @@ impl Knob {
             Knob::Radius => (0.0, 32.0, 1.0),
             Knob::Gap => (0.0, 24.0, 1.0),
             Knob::Tint => (0.3, 0.95, 0.01),
-            Knob::Size => (0.75, 1.5, 0.05),
+            Knob::Size => (0.75, 1.5, 0.01),
         }
     }
     /// The value so far along.
@@ -164,17 +165,24 @@ fn choice<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, icon: Icon, (title, detai
 }
 /// A row that is switched on or off, wherever it is clicked.
 fn switch<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, icon: Icon, (title, detail): Labels, on: bool, act: Act) {
-    let track = rect(at.w - 48.0, at.h / 2.0 - 10.0, 36.0, 20.0);
-    let r = cx.t().r.pill(10.0);
-    page.part(at, (icon, title, detail, on), move |ui| {
-        let a = ui.area();
-        words(ui, icon, title, detail, 46.0);
-        ui.p.fill(track, r, if on { ui.t.accent } else { ui.t.fill });
-        ui.zone(a, ui.t.r.card, act.clone(), title);
-    });
-    let well = track.offset(at.x, at.y);
+    page.part(at, (icon, title, detail, on), move |ui| switch_ground(ui, icon, title, detail, on, act.clone()));
+    page.live.push(switch_knob(cx, at, on));
+}
+/// Where the switch itself is in a row like that.
+fn track(at: Rect) -> Rect {
+    rect(at.w - 48.0, at.h / 2.0 - 10.0, 36.0, 20.0)
+}
+fn switch_ground(ui: &mut Ui, icon: Icon, title: &str, detail: &str, on: bool, act: Act) {
+    let a = ui.area();
+    words(ui, icon, title, detail, 46.0);
+    ui.p.fill(track(a), ui.t.r.pill(10.0), if on { ui.t.accent } else { ui.t.fill });
+    ui.zone(a, ui.t.r.card, act, title);
+}
+fn switch_knob(cx: Cx, at: Rect, on: bool) -> (Rect, Live) {
+    let r = cx.t().r;
+    let well = track(at).offset(at.x, at.y);
     let knob = rect(if on { well.right() - 17.0 } else { well.x + 3.0 }, well.y + 3.0, 14.0, 14.0);
-    page.live.push((knob, Live::Knob { well, radius: (r - 3.0).max(0.0), on }));
+    (knob, Live::Knob { well, radius: r.within(r.pill(10.0), 3.0), on })
 }
 /// Two of these side by side.
 fn half(i: usize, y: f32) -> Rect {
@@ -425,12 +433,32 @@ fn system<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     for (i, (icon, name, on, c)) in all.into_iter().enumerate() {
         switch(cx, page, half(i, y), icon, (name, ""), on, Act::Choose(c));
     }
-    y += 2.0 * TILE + 10.0;
-    let w = (WIDE - 24.0) / 2.0;
-    for (i, (label, act)) in
-        [(t("Restablecer aspecto", "Reset the look"), Act::Choose(Choice::UsualLook)), (t("Abrir archivo de ajustes", "Open the settings file"), Act::EditSettings)].into_iter().enumerate()
-    {
-        page.part(rect(10.0 + i as f32 * (w + 4.0), y, w, 36.0), label, move |ui| ui.button(ui.area(), label, false, act.clone()));
+    y += 2.0 * TILE;
+    let own = Version::own();
+    let state = match cx.m.update {
+        State::Unknown => t(format!("Versión {own}"), format!("Version {own}")),
+        State::Looking => t(format!("Versión {own}, buscando una nueva"), format!("Version {own}, looking for a new one")),
+        State::Newest => t(format!("Versión {own}, es la última"), format!("Version {own}, the latest one")),
+        State::Fetching(v) => t(format!("Descargando la versión {v}"), format!("Downloading version {v}")),
+        State::Ready(v) => t(format!("La versión {v} está lista"), format!("Version {v} is ready")),
+        State::Failed => t(format!("Versión {own}, sin conexión con GitHub"), format!("Version {own}, GitHub cannot be reached")),
+    };
+    let auto = s.updates.auto;
+    page.part(row(y), (state.clone(), auto), move |ui| {
+        switch_ground(ui, Icon::Download, t("Actualizaciones automáticas", "Automatic updates"), &state, auto, Act::Choose(Choice::Updates));
+    });
+    page.live.push(switch_knob(cx, row(y), auto));
+    y += STEP + 6.0;
+    let update = match cx.m.update {
+        State::Ready(v) => t(format!("Actualizar a {v}"), format!("Update to {v}")),
+        _ => t("Buscar versión", "Check for updates").to_string(),
+    };
+    let new = matches!(cx.m.update, State::Ready(_));
+    let w = (WIDE - 28.0) / 3.0;
+    let all =
+        [(update, new, Act::Update), (t("Aspecto original", "Reset the look").into(), false, Act::Choose(Choice::UsualLook)), (t("Editar archivo", "Edit the file").into(), false, Act::EditSettings)];
+    for (i, (label, first, act)) in all.into_iter().enumerate() {
+        page.part(rect(10.0 + i as f32 * (w + 4.0), y, w, 36.0), (label.clone(), first), move |ui| ui.button(ui.area(), &label, first, act.clone()));
     }
 }
 
@@ -464,7 +492,7 @@ mod tests {
     #[test]
     fn a_knob_goes_from_one_end_to_the_other_in_steps() {
         assert_eq!((Knob::Radius.at(0.0), Knob::Radius.at(0.51), Knob::Radius.at(2.0)), (0.0, 16.0, 32.0));
-        assert_eq!((Knob::Size.at(0.0), Knob::Size.at(0.34), Knob::Size.at(1.0)), (0.75, 1.0, 1.5));
+        assert_eq!((Knob::Size.at(0.0), Knob::Size.at(0.34), Knob::Size.at(1.0)), (0.75, 1.01, 1.5));
         let mut s = Settings::default();
         *Knob::Tint.slot(&mut s) = Knob::Tint.at(1.0);
         assert_eq!((s.look.tint, Knob::Tint.share(&s)), (0.95, 1.0));

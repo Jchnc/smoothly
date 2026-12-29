@@ -711,10 +711,12 @@ pub fn watch(post: Post<Change>) {
         tell(what);
     }
     fn tell(what: Change) {
-        POST.with_borrow(|p| {
-            if let Some(p) = p {
-                p(what)
-            }
+        crate::util::shield((), || {
+            POST.with_borrow(|p| {
+                if let Some(p) = p {
+                    p(what)
+                }
+            })
         });
     }
     /// Places are reported for everything that moves, the pointer included, so listen to one thread only.

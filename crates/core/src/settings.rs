@@ -351,6 +351,18 @@ impl Default for Keys {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Updates {
+    /// Look for new versions, and put them in place at the next start.
+    pub auto: bool,
+}
+impl Default for Updates {
+    fn default() -> Self {
+        Updates { auto: true }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -364,6 +376,8 @@ pub struct Settings {
     pub clock: Clock,
     #[serde(deserialize_with = "lenient")]
     pub keys: Keys,
+    #[serde(deserialize_with = "lenient")]
+    pub updates: Updates,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     pub monitors: BTreeMap<String, Monitor>,
     #[serde(deserialize_with = "lenient")]

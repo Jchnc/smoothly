@@ -223,28 +223,68 @@ fn glide(o: &impl Interface, name: &HSTRING, to: f32, time: Duration) -> Result<
     o.StartAnimation(name, &a)
 }
 
-/// A ring that is full to some part, and turns to another one.
+/// The way around a box with round corners, clockwise from the middle of its upper edge, and `share` of all of it.
+/// With corners of half its width it is a circle.
+pub fn around(r: Rect, radius: f32, share: f32) -> Path {
+    let q = radius.clamp(0.0, r.w.min(r.h) / 2.0);
+    let (cx, l, t, right, b) = (r.cx(), r.x, r.y, r.right(), r.bottom());
+    // Where each piece ends, and whether it is a corner.
+    let ends = [
+        ((right - q, t), false),
+        ((right, t + q), true),
+        ((right, b - q), false),
+        ((right - q, b), true),
+        ((l + q, b), false),
+        ((l, b - q), true),
+        ((l, t + q), false),
+        ((l + q, t), true),
+        ((cx, t), false),
+    ];
+    let long = |from: (f32, f32), to: (f32, f32), corner: bool| if corner { q * std::f32::consts::FRAC_PI_2 } else { (to.0 - from.0).abs() + (to.1 - from.1).abs() };
+    let mut at = (cx, t);
+    let all: f32 = ends.iter().map(|(to, corner)| long(std::mem::replace(&mut at, *to), *to, *corner)).sum();
+    let mut left = all * share.clamp(0.0, 1.0);
+    let mut p = Path::new().move_to(cx, t);
+    at = (cx, t);
+    for (to, corner) in ends {
+        let piece = long(at, to, corner);
+        // A little more than all of it is the end too.
+        let part = if piece <= left + 0.001 { 1.0 } else { left / piece };
+        p = match (corner, part >= 1.0) {
+            (false, _) => p.line_to(at.0 + (to.0 - at.0) * part, at.1 + (to.1 - at.1) * part),
+            (true, true) => p.quarter(to.0, to.1, true),
+            (true, false) => p.part_of_quarter(to.0, to.1, part),
+        };
+        if part < 1.0 {
+            break;
+        }
+        left -= piece;
+        at = to;
+    }
+    p
+}
+
+/// A ring that is full to some part, and turns to another one. Its corners are as round as everything else.
 pub struct Ring {
     pub visual: ShapeVisual,
-    arc: CompositionEllipseGeometry,
+    arc: CompositionPathGeometry,
     line: CompositionSpriteShape,
 }
 impl Ring {
-    pub fn new(gfx: &Gfx, r: Rect, width: f32, track: Color) -> Result<Ring> {
+    pub fn new(gfx: &Gfx, r: Rect, width: f32, radius: f32, track: Color) -> Result<Ring> {
         let c = &gfx.compositor;
         let visual = c.CreateShapeVisual()?;
         visual.SetOffset(v3(r.x, r.y))?;
         visual.SetSize(v2(r.w, r.h))?;
+        let line = Rect { x: 0.0, y: 0.0, w: r.w, h: r.h }.inset(width / 2.0, width / 2.0);
+        let way = composed(gfx, &around(line, radius - width / 2.0, 1.0))?;
         let make = |col: Option<Color>| -> Result<_> {
-            let g = c.CreateEllipseGeometry()?;
-            let q = (r.w - width) / 2.0;
-            g.SetRadius(v2(q, q))?;
+            let g = c.CreatePathGeometryWithPath(&way)?;
             let s = c.CreateSpriteShapeWithGeometry(&g)?;
             s.SetStrokeThickness(width)?;
             if let Some(col) = col {
                 s.SetStrokeBrush(&brush(gfx, col)?)?;
             }
-            s.SetOffset(v2(r.w / 2.0, r.h / 2.0))?;
             visual.Shapes()?.Append(&s)?;
             Ok((g, s))
         };
@@ -252,8 +292,6 @@ impl Ring {
         let (arc, line) = make(None)?;
         line.SetStrokeStartCap(CompositionStrokeCap::Round)?;
         line.SetStrokeEndCap(CompositionStrokeCap::Round)?;
-        // It begins at the top.
-        line.SetRotationAngleInDegrees(-90.0)?;
         arc.SetTrimEnd(0.0)?;
         Ok(Ring { visual, arc, line })
     }
@@ -264,7 +302,7 @@ impl Ring {
     }
 }
 
-/// A flat bar with round ends that fills up.
+/// A flat bar that fills up.
 pub struct Meter {
     pub visual: ShapeVisual,
     full: CompositionRoundedRectangleGeometry,
@@ -272,14 +310,14 @@ pub struct Meter {
     size: (f32, f32),
 }
 impl Meter {
-    pub fn new(gfx: &Gfx, r: Rect, track: Color) -> Result<Meter> {
+    pub fn new(gfx: &Gfx, r: Rect, radius: f32, track: Color) -> Result<Meter> {
         let c = &gfx.compositor;
         let visual = c.CreateShapeVisual()?;
         visual.SetOffset(v3(r.x, r.y))?;
         visual.SetSize(v2(r.w, r.h))?;
         let make = |w: f32| -> Result<_> {
             let g = c.CreateRoundedRectangleGeometry()?;
-            g.SetCornerRadius(v2(r.h / 2.0, r.h / 2.0))?;
+            g.SetCornerRadius(v2(radius, radius))?;
             g.SetSize(v2(w, r.h))?;
             let s = c.CreateSpriteShapeWithGeometry(&g)?;
             visual.Shapes()?.Append(&s)?;
@@ -306,6 +344,25 @@ mod tests {
             assert!((x + last - w).abs() < 0.51, "{x} {last} {w}");
             assert!(all.iter().all(|(x, w)| x.fract() == 0.0 && w.fract() == 0.0 && *w >= 1.0));
         }
+    }
+    #[test]
+    fn a_ring_goes_all_the_way_round_and_stops_where_it_should() {
+        use crate::path::Step;
+        let end = |p: Path| match p.steps.last() {
+            Some(Step::Line(e) | Step::Curve(_, _, e)) => *e,
+            _ => (-1.0, -1.0),
+        };
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05;
+        let r = Rect { x: 0.0, y: 0.0, w: 40.0, h: 40.0 };
+        for q in [0.0, 6.0, 20.0, 99.0] {
+            assert!(near(end(around(r, q, 1.0)), (20.0, 0.0)), "{q}");
+            assert!(near(end(around(r, q, 0.25)), (40.0, 20.0)), "{q}");
+            assert!(near(end(around(r, q, 0.5)), (20.0, 40.0)), "{q}");
+            assert!(near(end(around(r, q, 0.0)), (20.0, 0.0)), "{q}");
+        }
+        // An eighth of a circle.
+        let (x, y) = end(around(r, 20.0, 0.125));
+        assert!((x - 34.14).abs() < 0.1 && (y - 5.86).abs() < 0.1, "{x} {y}");
     }
     #[test]
     fn a_wave_and_a_line_have_the_same_commands() {

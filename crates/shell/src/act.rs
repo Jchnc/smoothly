@@ -78,6 +78,8 @@ pub enum Choice {
     AltTab,
     VolumeKeys,
     Autostart,
+    /// New versions come by themselves.
+    Updates,
     /// A number of the performance island.
     Stat(Stat),
     /// Seconds a notification stays.
@@ -156,6 +158,8 @@ pub enum Act {
     /// Whose islands the settings are about.
     SettingsFor(isize),
     EditSettings,
+    /// Look for a new version, or change to the one that is ready.
+    Update,
     // Calendar.
     Month(i32),
     Today,

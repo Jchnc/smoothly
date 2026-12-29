@@ -40,7 +40,7 @@ pub fn read(path: &Path) -> Option<String> {
     }
     // Whoever holds it from being read mostly holds it from being moved as well. Then that is left for the next save.
     if keep_bad(path, false).is_err() {
-        UNREAD.lock().unwrap().push(path.into());
+        UNREAD.lock().unwrap_or_else(|e| e.into_inner()).push(path.into());
     }
     None
 }
@@ -115,7 +115,7 @@ fn write_beside(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // Or a power cut could leave the new name with nothing behind it.
     f.sync_all()?;
     drop(f);
-    let mut unread = UNREAD.lock().unwrap();
+    let mut unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
     if unread.iter().any(|p| p == path) {
         match keep_bad(path, false) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),

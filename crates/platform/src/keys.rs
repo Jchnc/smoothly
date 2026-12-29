@@ -425,6 +425,10 @@ pub fn pasting_by_hand() -> bool {
 }
 
 unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // A key must reach somebody whatever happens here.
+    crate::util::shield(LRESULT(0), || unsafe { pressed(code, w, l) })
+}
+unsafe fn pressed(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         if code == HC_ACTION as i32 {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);

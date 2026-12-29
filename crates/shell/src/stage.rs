@@ -1,13 +1,15 @@
 //! `--stage <folder>`: the real glass and its movements, in a small window with an invented desktop
 //! behind it, and pictures of what that looks like. Touches nothing of the system.
 use crate::act::Panel;
+use crate::lang::t as tr;
 use crate::modules::menu::{Menu, Of};
 use crate::modules::{notes::Toast, pill::Flash, Model};
 use crate::screen::{Screen, View};
 use crate::{place::Room, sample, win};
 use smoothly_compose::Gfx;
 use smoothly_core::rect;
-use smoothly_core::settings::{Alerts, Island};
+use smoothly_core::settings::{Alerts, Island, Language};
+use smoothly_core::theme::Theme;
 use smoothly_motion::{Motion, Speed, Style};
 use smoothly_platform::image::{save_png, Pixels};
 use smoothly_platform::util::{self, hwnd, Monitor};
@@ -27,6 +29,8 @@ struct Shown {
     previews: Option<String>,
     switcher: bool,
     menu: Option<Menu>,
+    /// The size is being dragged.
+    sizing: bool,
 }
 type Step = (&'static str, fn(&mut Model, &mut Shown), &'static [u64]);
 
@@ -86,6 +90,42 @@ const STEPS: [Step; 21] = [
     ),
 ];
 
+type Scene = (u64, fn(&mut Model, &mut Shown));
+/// What the film shows, and for how many milliseconds.
+const SCENES: [Scene; 21] = [
+    (900, |_, _| {}),
+    (1500, |_, s| s.panel = Some(Panel::Start)),
+    (1500, |_, s| s.panel = Some(Panel::Music)),
+    (1300, |_, s| s.panel = Some(Panel::Performance)),
+    (1300, |_, s| s.panel = Some(Panel::Ai)),
+    (1300, |_, s| s.panel = Some(Panel::Controls)),
+    (900, |m, s| {
+        s.panel = None;
+        m.notes.all = (1..=4).map(|i| sample::note(i, m.utc - 60)).collect();
+        m.notes.toasts = vec![Toast { id: 3, left: 5000 }];
+    }),
+    (1500, |m, _| m.notes.near = true),
+    (700, |m, _| (m.notes.near, m.notes.toasts) = (false, vec![])),
+    (1200, |m, _| m.settings.bar.joined = vec![vec![Island::Pill, Island::Performance, Island::Ai]]),
+    (900, |m, _| m.settings.bar.joined.clear()),
+    (900, |_, s| s.panel = Some(Panel::Settings)),
+    (150, |m, _| round(m, 18.0)),
+    (150, |m, _| round(m, 12.0)),
+    (150, |m, _| round(m, 6.0)),
+    (700, |m, _| round(m, 0.0)),
+    (150, |m, _| round(m, 8.0)),
+    (150, |m, _| round(m, 16.0)),
+    (700, |m, _| round(m, 24.0)),
+    (300, |_, s| s.sizing = true),
+    (900, |_, s| (s.sizing, s.panel) = (false, None)),
+];
+fn round(m: &mut Model, r: f32) {
+    m.settings.look.radius = r;
+    m.theme = Theme::new(r, m.settings.look.accent(), m.settings.look.tint);
+}
+/// Between two pictures of the film.
+const FRAME: Duration = Duration::from_millis(40);
+
 fn view<'v>(m: &'v Model, s: &'v Shown) -> View<'v> {
     View {
         m,
@@ -136,10 +176,46 @@ fn wait(screen: &mut Screen, until: Instant) {
     while win::next().is_some() {}
 }
 
-pub fn run(args: &[String]) -> Result<()> {
+fn record(screen: &mut Screen, m: &mut Model, shown: &mut Shown, dir: &Path) -> Result<()> {
+    // A title that does not fit, to see it pass.
+    if let Some(t) = m.media.track.as_mut() {
+        t.title = tr("Luz de invierno (sesión en directo)", "Winter light (live at the lake)").into();
+    }
+    let mut frames = vec![];
+    let mut next = Instant::now();
+    let at = screen.m.clone();
+    for (ms, step) in SCENES {
+        step(m, shown);
+        m.panel = shown.panel;
+        m.pill.covered = matches!(shown.panel, Some(Panel::Start | Panel::Music | Panel::Performance));
+        let end = next + Duration::from_millis(ms);
+        // Up, and back to where it was.
+        let sizes: Vec<f32> = (0..=10).chain((0..10).rev()).map(|i| 1.0 + i as f32 * 0.015).collect();
+        let mut sizes = sizes.into_iter().filter(|_| shown.sizing).peekable();
+        while next < end || sizes.peek().is_some() {
+            if let Some(s) = sizes.next() {
+                m.settings.look.size = s;
+                screen.resize(m, sizes.peek().is_none())?;
+            }
+            // As much later as this picture is.
+            m.media.now = (frames.len() as u128 * FRAME.as_millis()) as i64;
+            screen.update(view(m, shown))?;
+            next += FRAME;
+            wait(screen, next);
+            frames.extend(capture(at.x, at.y, at.w, at.h));
+        }
+    }
+    for (i, p) in frames.iter().enumerate() {
+        save_png(&dir.join(format!("{i:04}.png")), p)?;
+    }
+    Ok(())
+}
+
+pub fn run(args: &[String], film: bool) -> Result<()> {
     let dir = Path::new(args.first().map_or("stage", |a| a));
     let scale: f32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.0);
     let radius: Option<f32> = args.get(2).and_then(|s| s.parse().ok());
+    crate::lang::set(if args.get(3).is_some_and(|l| l == "en") { Language::En } else { Language::Es });
     let _ = std::fs::create_dir_all(dir);
     let main = util::monitors().into_iter().find(|m| m.primary).ok_or_else(Error::from_thread)?;
     let (w, h) = ((SIZE.w * scale) as i32, (SIZE.h * scale) as i32);
@@ -158,7 +234,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let mut m = sample::model(&gfx, 2);
     if let Some(r) = radius {
-        m.theme = smoothly_core::theme::Theme::new(r, m.settings.look.accent(), m.settings.look.tint);
+        round(&mut m, r);
     }
     let mut shown = Shown::default();
     let mut screen = Screen::new(&gfx, &m, &at, 0)?;
@@ -166,6 +242,13 @@ pub fn run(args: &[String]) -> Result<()> {
     screen.vanish(false);
     win::raise(ground);
     screen.raise();
+    if film {
+        let done = record(&mut screen, &mut m, &mut shown, dir);
+        drop(screen);
+        win::destroy(ground);
+        win::destroy(unused);
+        return done;
+    }
     let mut log = String::new();
     for (name, step, times) in STEPS {
         step(&mut m, &mut shown);

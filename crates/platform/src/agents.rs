@@ -95,7 +95,7 @@ struct Kept {
 fn in_wsl(distro: Option<String>) -> Vec<String> {
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
     let Some(distro) = distro.or_else(usual) else { return vec![] };
-    let mut kept = KEPT.lock().unwrap();
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     let mut files = match kept.take().filter(|k| k.distro == distro) {
         Some(k) if k.at.elapsed() < Duration::from_secs(290) => return kept.insert(k).files.clone(),
         Some(k) => k.files,

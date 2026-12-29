@@ -88,6 +88,8 @@ pub struct Sheet {
     window: Option<(Rect, f32)>,
     scrolled: f32,
     look: Option<Theme>,
+    /// What is made anew stands where it belongs at once: it was there before, only in another size.
+    pub settled: bool,
     pub motion: Motion,
     /// How many parts were painted in all, for measuring.
     pub painted: u64,
@@ -128,6 +130,7 @@ impl Sheet {
             window: None,
             scrolled: 0.0,
             look: None,
+            settled: false,
             motion: Motion::default(),
             painted: 0,
         })
@@ -152,7 +155,8 @@ impl Sheet {
     }
     /// Show this page. Returns whether anything was painted.
     pub fn update(&mut self, page: &Page, t: &Theme, k: f32) -> Result<bool> {
-        let anew = self.k != k || self.look.as_ref() != Some(t);
+        let resized = self.k != k || self.look.is_none();
+        let anew = resized || self.look.as_ref() != Some(t);
         if self.look.as_ref().is_some_and(|l| l.hover != t.hover) {
             self.glow.color(&self.gfx, t.hover)?;
         }
@@ -215,25 +219,22 @@ impl Sheet {
             self.home(s.scrolls, s.ground).Children()?.Remove(&s.layer.visual)?;
         }
         self.movers(page, t, anew)?;
-        self.passers(page, k, anew)?;
+        self.passers(page, k, resized)?;
         Ok(any)
     }
     /// Lines that pass by. Each goes on as long as nothing about it changes.
-    fn passers(&mut self, page: &Page, k: f32, anew: bool) -> Result<()> {
+    fn passers(&mut self, page: &Page, k: f32, resized: bool) -> Result<()> {
         let mut old = std::mem::take(&mut self.passing);
         for w in &page.passing {
             // Without movement it is a line like any other, only that its end fades.
-            let laps = if self.motion.reduced { Some(1) } else { w.laps };
-            let known = old.iter().position(|o| o.0 == *w && !anew);
+            let laps = if self.motion.reduced { Some(0) } else { w.laps };
+            let known = old.iter().position(|o| o.0 == *w && !resized);
             if let Some(n) = known {
                 self.passing.push(old.remove(n));
                 continue;
             }
             let at = self.place(w.at, w.scrolls);
             let m = Marquee::new(&self.gfx, at, k, &w.text, w.style, laps)?;
-            if self.motion.reduced {
-                m.rest()?;
-            }
             self.passing_home(w).Children()?.InsertAtTop(&m.visual)?;
             self.passing.push((w.clone(), m));
         }
@@ -252,6 +253,8 @@ impl Sheet {
     fn movers(&mut self, page: &Page, t: &Theme, anew: bool) -> Result<()> {
         let k = self.k;
         let lively = !self.motion.reduced;
+        // How long it takes a value to get to where it is now.
+        let time = |fresh: bool, ms: u64| Duration::from_millis(if lively && !(fresh && self.settled) { ms } else { 0 });
         for (i, (at, l)) in page.live.iter().enumerate() {
             let fits = |m: &Mover| {
                 let same = std::mem::discriminant(&m.now) == std::mem::discriminant(l);
@@ -275,8 +278,8 @@ impl Sheet {
                     Live::Flow { .. } => Moving::Flow(Flow::new(&self.gfx, p, k, t.accent)?),
                     Live::Columns { values, gap, radius, .. } => Moving::Columns(Columns::new(&self.gfx, p, values.len(), gap * k, radius * k, t.fill)?),
                     Live::Caret => Moving::Caret(Caret::new(&self.gfx, t.accent)?),
-                    Live::Ring { width, .. } => Moving::Ring(Ring::new(&self.gfx, p, width * k, t.text.alpha(TRACK))?),
-                    Live::Meter { .. } => Moving::Meter(Meter::new(&self.gfx, p, t.fill)?),
+                    Live::Ring { width, radius, .. } => Moving::Ring(Ring::new(&self.gfx, p, width * k, radius * k, t.text.alpha(TRACK))?),
+                    Live::Meter { .. } => Moving::Meter(Meter::new(&self.gfx, p, t.r.upto(at.h / 2.0) * k, t.fill)?),
                     Live::Thumb { .. } | Live::Knob { .. } => Moving::Slab(Frame::new(&self.gfx, (self.size.0 * k, self.size.1 * k), 0.0, t.accent)?),
                 };
                 let below = |l: &Live| if matches!(l, Live::Thumb { .. }) { &self.under } else { &self.moving };
@@ -304,20 +307,12 @@ impl Sheet {
                 (Moving::Columns(c), Live::Columns { values, least, .. }) => {
                     let v: Vec<_> = values.iter().map(|(v, hot)| (*v, if *hot { t.warn } else { t.accent })).collect();
                     // New ones rise from the ground.
-                    let time = if lively { Duration::from_millis(600) } else { Duration::ZERO };
-                    c.set(&self.gfx, &v, least * k, time)?;
+                    c.set(&self.gfx, &v, least * k, time(fresh, 600))?;
                 }
                 (Moving::Caret(c), _) => c.place(px(*at, k))?,
-                (Moving::Ring(r), Live::Ring { share, hot, .. }) => r.set(&self.gfx, *share, if *hot { t.warn } else { t.accent }, if lively { Duration::from_millis(700) } else { Duration::ZERO })?,
+                (Moving::Ring(r), Live::Ring { share, hot, .. }) => r.set(&self.gfx, *share, if *hot { t.warn } else { t.accent }, time(fresh, 700))?,
                 (Moving::Meter(b), Live::Meter { share, hot }) => {
-                    let time = if !lively {
-                        0
-                    } else if fresh {
-                        700
-                    } else {
-                        220
-                    };
-                    b.set(&self.gfx, *share, if *hot { t.warn } else { t.accent }, Duration::from_millis(time))?;
+                    b.set(&self.gfx, *share, if *hot { t.warn } else { t.accent }, time(fresh, if fresh { 700 } else { 220 }))?;
                 }
                 (Moving::Slab(f), Live::Thumb { radius, .. } | Live::Knob { radius, .. }) => {
                     f.resize((self.size.0 * k, self.size.1 * k))?;
@@ -452,6 +447,10 @@ impl Sheet {
     /// How high the window is that a list is seen through.
     pub fn window_height(&self) -> f32 {
         self.window.map_or(0.0, |w| w.0.h)
+    }
+    /// Everything on it is painted again, although nothing it depends on has changed: it is written in another way.
+    pub fn stale(&mut self) {
+        self.look = None;
     }
     pub fn rewind(&mut self) {
         self.scrolled = 0.0;

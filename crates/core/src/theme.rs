@@ -38,15 +38,19 @@ impl Radii {
         let island = panel.min(BAR / 2.0);
         let button = (island - ISLAND_PAD).max(floor);
         let card = (panel - PANEL_PAD).max(floor);
-        Radii { panel, floor, island, button, icon: (button - 7.0).max(floor), card, inner: (card - 6.0).max(floor), round: panel.min(22.0) }
+        Radii { panel, floor, island, button, icon: (button - 7.0).max(floor), card, inner: (card - 6.0).max(floor), round: (button * 22.0 / 18.0).min(22.0) }
     }
     /// Never more than `r`, and less when the chosen one is small. For things with a size of their own.
     pub fn upto(&self, r: f32) -> f32 {
         r.min(self.panel / 2.0)
     }
-    /// Half a circle of `r`, as long as the chosen radius allows it.
+    /// Half a circle of `r` in a round look. Otherwise the corner that buttons have, so a circle never sits among boxes.
     pub fn pill(&self, r: f32) -> f32 {
-        r.min(self.panel)
+        r.min(self.button)
+    }
+    /// What lies `pad` within something with the corner `r`.
+    pub fn within(&self, r: f32, pad: f32) -> f32 {
+        (r - pad).max(self.floor.min(r))
     }
 }
 
@@ -128,6 +132,13 @@ mod tests {
             assert_eq!(r.panel - r.card, PANEL_PAD);
             assert_eq!(r.island - r.button, ISLAND_PAD);
         }
+    }
+    #[test]
+    fn what_is_round_follows_the_chosen_radius_like_a_button() {
+        let all = |n: f32| [14.0, 17.8].map(|r| Radii::new(n).pill(r));
+        assert_eq!((all(24.0), all(12.0), all(0.0)), ([14.0, 17.8], [6.0, 6.0], [0.0, 0.0]));
+        let r = Radii::new(12.0);
+        assert_eq!((r.within(6.0, 4.0), r.within(18.0, 4.0), Radii::new(0.0).within(0.0, 4.0)), (3.0, 14.0, 0.0));
     }
     #[test]
     fn square_is_square_everywhere_and_nothing_is_negative() {

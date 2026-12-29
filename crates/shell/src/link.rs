@@ -51,6 +51,8 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     /// Something was written in our own folder, by us or by somebody else.
     DataChanged,
+    /// How far a new version has come, and whether somebody asked for it.
+    Update(smoothly_core::update::State, bool),
     /// Something nobody waits for.
     Nothing,
 }
@@ -82,7 +84,7 @@ impl Link {
     }
     pub fn post<T: 'static>(&self, wrap: fn(T) -> Msg) -> Post<T> {
         let me = Mutex::new(self.clone());
-        Arc::new(move |v| me.lock().unwrap().send(wrap(v)))
+        Arc::new(move |v| me.lock().unwrap_or_else(|e| e.into_inner()).send(wrap(v)))
     }
     fn job(&self, name: &str, f: impl FnOnce(&Link) + Send + 'static) {
         let link = self.clone();
@@ -102,8 +104,9 @@ impl Loader {
         for _ in 0..3 {
             let rx = rx.clone();
             link.job("pictures", move |link| loop {
-                let Ok((key, window)) = rx.lock().unwrap().recv() else { return };
-                let p = picture(&key, window);
+                let Ok((key, window)) = rx.lock().unwrap_or_else(|e| e.into_inner()).recv() else { return };
+                // A picture that cannot be read costs that one picture, not all that come after it.
+                let p = os::util::shield(None, || picture(&key, window));
                 link.send(Msg::Picture(key, p));
             });
         }
@@ -145,15 +148,17 @@ pub fn stats(link: &Link) -> Sender<Wish> {
         let mut g = None;
         while let Ok(first) = rx.recv() {
             let Wish { top, vram, disks } = rx.try_iter().last().unwrap_or(first);
-            let now = s.sample(disks, disks);
-            let gpu = g.get_or_insert_with(os::gpu::Meter::new).as_mut().map(|m| m.read(vram));
-            let list = if top {
-                Some(s.top(5, true))
-            } else {
-                s.clear_top();
-                None
-            };
-            link.send(Msg::Stats(now, gpu, list));
+            os::util::shield((), || {
+                let now = s.sample(disks, disks);
+                let gpu = g.get_or_insert_with(os::gpu::Meter::new).as_mut().map(|m| m.read(vram));
+                let list = if top {
+                    Some(s.top(5, true))
+                } else {
+                    s.clear_top();
+                    None
+                };
+                link.send(Msg::Stats(now, gpu, list));
+            });
         }
     });
     tx
@@ -238,8 +243,11 @@ pub fn custom(link: &Link, from: Source) {
         return;
     }
     link.job("custom", move |link| {
-        let text = if from.file.trim().is_empty() { printed(&from.command) } else { few(std::fs::File::open(from.file.trim())) };
-        link.send(Msg::Custom(text.and_then(|t| custom::parse(&t))));
+        let read = || {
+            let text = if from.file.trim().is_empty() { printed(&from.command) } else { few(std::fs::File::open(from.file.trim())) };
+            text.and_then(|t| custom::parse(&t))
+        };
+        link.send(Msg::Custom(os::util::shield(None, read)));
         BUSY.store(false, SeqCst);
     });
 }
@@ -342,7 +350,7 @@ fn claude_app_file() -> Option<Dated> {
 }
 fn claude_app(f: Dated) -> Option<Plan> {
     static KEPT: Mutex<Option<(Dated, String)>> = Mutex::new(None);
-    let mut kept = KEPT.lock().unwrap();
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if kept.as_ref().is_none_or(|k| k.0 != f) {
         let text = os::util::read(&f.1)?;
         *kept = Some((f, text));
@@ -371,7 +379,7 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     type Seen = (Option<i64>, Vec<(PathBuf, u64)>);
     static KEPT: Mutex<Option<(Seen, Option<Plan>)>> = Mutex::new(None);
     let seen = (since, files.iter().map(|(_, f)| (f.clone(), f.metadata().map_or(0, |m| m.len()))).collect());
-    let mut kept = KEPT.lock().unwrap();
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, plan)) = kept.as_ref().filter(|k| k.0 == seen) {
         return plan.clone();
     }

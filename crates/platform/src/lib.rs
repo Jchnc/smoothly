@@ -10,6 +10,7 @@ pub mod files;
 pub mod gpu;
 mod headset;
 pub mod hotspot;
+pub mod http;
 pub mod image;
 pub mod keyboard;
 pub mod keys;

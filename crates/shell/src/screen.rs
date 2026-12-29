@@ -66,7 +66,9 @@ const NEARLY: Duration = Duration::from_millis(30);
 struct Surface {
     glass: Glass,
     sheet: Sheet,
+    /// In units of its own, which are `k` pixels.
     at: Rect,
+    k: f32,
 }
 impl Surface {
     /// `ax`: which point of its width stays put while it grows, from 0 at the left end to 1 at the right.
@@ -77,22 +79,22 @@ impl Surface {
         let sheet = Sheet::new(&s.gfx, &m.theme, s.k)?;
         glass.content.Children()?.InsertAtTop(&sheet.root)?;
         parent.Children()?.InsertAtTop(&glass.root)?;
-        Ok(Surface { glass, sheet, at: Rect::default() })
+        Ok(Surface { glass, sheet, at: Rect::default(), k: s.k })
     }
     /// Glide there, with everything on it.
     fn go(&mut self, k: f32, at: Rect, radius: f32, on: Option<Spring>) -> Result<()> {
         let to = px(at, k);
-        if (self.at.w, self.at.h) != (at.w, at.h) {
+        if (self.at.w, self.at.h, self.k) != (at.w, at.h, k) {
             self.glass.pin(&self.sheet.root, to.w, to.h)?;
         }
-        self.at = at;
+        (self.at, self.k) = (at, k);
         self.glass.move_to(Shape { rect: to, radius: radius * k }, on)
     }
     /// Take that shape. What is on it stands still in its place and is only uncovered.
     fn unfold(&mut self, k: f32, at: Rect, radius: f32, on: Option<Spring>) -> Result<()> {
         let to = px(at, k);
         put_at(&self.sheet.root, to)?;
-        self.at = at;
+        (self.at, self.k) = (at, k);
         self.glass.move_to(Shape { rect: to, radius: radius * k }, on)
     }
 }
@@ -219,6 +221,9 @@ pub struct Screen {
     veil: Option<isize>,
     gone: bool,
     fresh: bool,
+    /// It is being made larger or smaller by a panel that keeps its own size meanwhile, or it would move away
+    /// under the pointer.
+    sizing: bool,
 }
 
 impl Screen {
@@ -279,6 +284,7 @@ impl Screen {
             veil: None,
             gone: true,
             fresh: true,
+            sizing: false,
         })
     }
 
@@ -295,14 +301,7 @@ impl Screen {
             }
             self.dress = dress;
             self.stage.skin = crate::look::skin(&m.theme);
-            let (style, skin) = (&self.stage.style, &self.stage.skin);
-            let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu);
-            for s in all {
-                s.glass.style(style, skin)?;
-            }
-            for p in &self.plates {
-                p.style(style, skin)?;
-            }
+            self.clothe()?;
         }
         if self.room.gap != m.settings.bar.gap {
             self.room.gap = m.settings.bar.gap;
@@ -311,6 +310,44 @@ impl Screen {
             }
         }
         Ok(())
+    }
+
+    /// Give all glass the style there is now.
+    fn clothe(&self) -> Result<()> {
+        let (style, skin) = (&self.stage.style, &self.stage.skin);
+        let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu);
+        all.into_iter().try_for_each(|s| s.glass.style(style, skin))?;
+        self.plates.iter().try_for_each(|p| p.style(style, skin))
+    }
+    /// Make everything on it so large. It follows with the next update. `done`: it stays that way.
+    pub fn resize(&mut self, m: &Model, done: bool) -> Result<()> {
+        let k = self.m.scale * m.settings.look.size;
+        self.sizing = !done;
+        if self.k != k {
+            self.k = k;
+            self.stage.k = k;
+            self.room = Room { w: self.m.w as f32 / k, h: (self.m.h - self.lift) as f32 / k, gap: self.room.gap };
+            self.stage.style = Self::style(&self.stage.gfx, m.settings.look.glass, k)?;
+            self.clothe()?;
+            // All of it is somewhere else at once.
+            self.fresh = true;
+        }
+        if done && self.strip.is_some() {
+            self.reserve(true);
+        }
+        Ok(())
+    }
+    /// Paint all of it again with the next update: other words, or another font.
+    pub fn stale(&mut self) {
+        self.isles.iter_mut().for_each(|i| i.sheet.stale());
+        self.plates.iter_mut().for_each(|p| {
+            if let Body::Pill(p) = &mut p.body {
+                p.card.stale();
+            }
+        });
+        let all = self.kept.iter_mut().map(|s| &mut s.1).chain(&mut self.previews).chain(&mut self.switcher).chain(&mut self.menu);
+        all.for_each(|s| s.sheet.stale());
+        self.fresh = true;
     }
 
     /// Keep maximised windows off the bar.
@@ -389,7 +426,7 @@ impl Screen {
         if v.panel.is_some() || v.previews.is_some() || v.switcher || v.menu.is_some() || notes::card(cx).is_some() {
             self.grow_window();
         }
-        self.bar(cx, &bar, motion)?;
+        self.bar(cx, &bar, motion, v.motion)?;
         self.card(cx, motion)?;
         self.panel(cx, &bar, v.panel, v.motion)?;
         self.previews(cx, &bar, v.previews, v.motion)?;
@@ -412,7 +449,8 @@ impl Screen {
         Ok(())
     }
 
-    fn bar(&mut self, cx: Cx, bar: &Bar, motion: Motion) -> Result<()> {
+    /// `motion` is how the islands get to their places, `lively` how what is on them moves.
+    fn bar(&mut self, cx: Cx, bar: &Bar, motion: Motion, lively: Motion) -> Result<()> {
         let (t, k, now) = (cx.t(), self.k, Instant::now());
         let kids = self.bars.Children()?;
         // Where everything can be seen right now, whatever glass it is on.
@@ -497,7 +535,8 @@ impl Screen {
                     }
                 };
                 let isle = &mut self.isles[n];
-                isle.sheet.motion = motion;
+                isle.sheet.motion = lively;
+                isle.sheet.settled = self.fresh;
                 if *island == Island::Pill {
                     isle.sheet.update(&modules::pill::page(cx), t, k)?;
                 } else {
@@ -610,8 +649,8 @@ impl Screen {
         let (t, k) = (cx.t(), self.k);
         if let Some(old) = self.panel.filter(|o| Some(*o) != to) {
             if let Some(n) = self.kept.iter().position(|s| s.0 == old) {
-                let seed = self.seed(bar, modules::home(cx.m, old), self.kept[n].1.at);
                 let s = &self.kept[n].1;
+                let seed = self.seed(bar, modules::home(cx.m, old), self.scaled(s));
                 s.glass.move_to(Shape { rect: px(seed, k), radius: t.r.island * k }, motion.retreat())?;
                 s.glass.fade_out(motion.popover())?;
             }
@@ -622,6 +661,14 @@ impl Screen {
         self.prepare(cx.m, p)?;
         let page = modules::panel(cx, p);
         let home = modules::home(cx.m, p);
+        if let (true, false, Some((_, s))) = (self.sizing, opens, self.kept.iter_mut().find(|s| s.0 == p)) {
+            // The bar grows or shrinks, and it only makes way for that.
+            let own = s.k;
+            s.sheet.motion = motion;
+            s.sheet.update(&page, t, own)?;
+            let bottom = (bar.y - self.room.gap) * k / own;
+            return s.unfold(own, rect(s.at.x, bottom - page.h, page.w, page.h), t.r.panel, None);
+        }
         let at = place::panel(bar, self.room, home, (page.w, page.h));
         let seed = self.seed(bar, home, at);
         let Some((_, s)) = self.kept.iter_mut().find(|s| s.0 == p) else { return Ok(()) };
@@ -724,13 +771,19 @@ impl Screen {
         }
     }
 
+    /// Where that glass is in the units of the screen.
+    fn scaled(&self, s: &Surface) -> Rect {
+        let q = s.k / self.k;
+        rect(s.at.x * q, s.at.y * q, s.at.w * q, s.at.h * q)
+    }
     /// Where it takes clicks.
     fn input_boxes(&mut self, cx: Cx) {
         let (t, k) = (cx.t(), self.k);
-        let one = |r: Rect, q: f32| {
+        let sized = |r: Rect, q: f32, k: f32| {
             let r = px(r, k);
             (r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (q * k) as i32)
         };
+        let one = |r: Rect, q: f32| sized(r, q, k);
         let mut v: Vec<_> = self.plates.iter().map(|p| one(p.at, t.r.island.min(p.at.w / 2.0))).collect();
         if let (Some(p), Some(at)) = (self.the_pill(), self.at(Id::Island(Island::Pill))) {
             if p.blob.open() {
@@ -740,13 +793,13 @@ impl Screen {
             }
         }
         if let Some((_, s)) = self.panel.and_then(|p| self.kept.iter().find(|s| s.0 == p)) {
-            v.push(one(s.at, t.r.panel));
+            v.push(sized(s.at, t.r.panel, s.k));
         }
         for s in [&self.previews, &self.switcher].into_iter().flatten().filter(|s| s.glass.visible()) {
-            v.push(one(s.at, t.r.panel));
+            v.push(sized(s.at, t.r.panel, s.k));
         }
         if let Some(s) = self.menu.as_ref().filter(|s| s.glass.visible()) {
-            v.push(one(s.at, t.r.island));
+            v.push(sized(s.at, t.r.island, s.k));
         }
         if v == self.boxes {
             return;
@@ -763,13 +816,14 @@ impl Screen {
     fn the_pill(&self) -> Option<&Pill> {
         self.plates.iter().find_map(|p| p.pill())
     }
-    fn sheets(&self) -> impl Iterator<Item = (Id, Rect, &Sheet)> {
+    /// Everything there is to click: where it is in units of the screen, and how many of those its own units are.
+    fn sheets(&self) -> impl Iterator<Item = (Id, Rect, &Sheet, f32)> {
         let top = [(Id::Menu, &self.menu), (Id::Switcher, &self.switcher), (Id::Previews, &self.previews)]
             .into_iter()
-            .filter_map(|(i, s)| s.as_ref().filter(|s| s.glass.visible()).map(|s| (i, s.at, &s.sheet)));
-        let panel = self.panel.and_then(|p| self.kept.iter().find(|s| s.0 == p)).map(|s| (Id::Panel, s.1.at, &s.1.sheet));
-        let card = self.the_pill().filter(|p| p.blob.open()).map(|p| (Id::Card, p.card_at, &p.card));
-        top.chain(panel).chain(card).chain(self.isles.iter().map(|i| (Id::Island(i.island), i.at, &i.sheet)))
+            .filter_map(|(i, s)| s.as_ref().filter(|s| s.glass.visible()).map(|s| (i, self.scaled(s), &s.sheet, s.k / self.k)));
+        let panel = self.panel.and_then(|p| self.kept.iter().find(|s| s.0 == p)).map(|(_, s)| (Id::Panel, self.scaled(s), &s.sheet, s.k / self.k));
+        let card = self.the_pill().filter(|p| p.blob.open()).map(|p| (Id::Card, p.card_at, &p.card, 1.0));
+        top.chain(panel).chain(card).chain(self.isles.iter().map(|i| (Id::Island(i.island), i.at, &i.sheet, 1.0)))
     }
     fn sheet_mut(&mut self, id: Id) -> Option<&mut Sheet> {
         match id {
@@ -820,15 +874,15 @@ impl Screen {
     /// What can be clicked at a point of the desktop.
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         let (x, y) = self.point(x, y);
-        let (id, at, s) = self.sheets().find(|s| s.1.contains(x, y))?;
-        s.hit(x - at.x, y - at.y).map(|zone| Hit { id, zone })
+        let (id, at, s, q) = self.sheets().find(|s| s.1.contains(x, y))?;
+        s.hit((x - at.x) / q, (y - at.y) / q).map(|zone| Hit { id, zone })
     }
     /// How far along a place a point is, from 0 at its left end to 1 at its right.
     pub fn share(&self, id: Id, act: &Act, x: i32) -> Option<f32> {
-        let (_, at, s) = self.sheets().find(|s| s.0 == id)?;
+        let (_, at, s, q) = self.sheets().find(|s| s.0 == id)?;
         let z = s.find(act)?;
         let bar = z.at.inset(z.margin, 0.0);
-        Some(((self.point(x, 0).0 - at.x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0))
+        Some((((self.point(x, 0).0 - at.x) / q - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0))
     }
     /// All places of what is open, for the keyboard.
     pub fn zones(&self, id: Id) -> Vec<Zone> {
@@ -846,12 +900,13 @@ impl Screen {
     }
     /// Where something is on the desktop, in pixels.
     pub fn place(&self, id: Id, z: &Zone) -> Option<Rect> {
-        let at = self.sheets().find(|s| s.0 == id)?.1;
-        Some(px(z.at.offset(at.x, at.y), self.k).offset(self.m.x as f32, self.m.y as f32))
+        let (_, at, _, q) = self.sheets().find(|s| s.0 == id)?;
+        let k = self.k * q;
+        Some(px(z.at.offset(at.x / q, at.y / q), k).offset(self.m.x as f32, self.m.y as f32))
     }
     /// Light up the place under the pointer, and nothing else.
     pub fn light(&self, on: Option<&Hit>, motion: Motion) -> Result<()> {
-        self.sheets().try_for_each(|(id, _, s)| s.light(on.filter(|h| h.id == id).map(|h| &h.zone), motion))
+        self.sheets().try_for_each(|(id, _, s, _)| s.light(on.filter(|h| h.id == id).map(|h| &h.zone), motion))
     }
     pub fn press(&self, id: Id, down: bool, motion: Motion) -> Result<()> {
         if let Id::Island(i) = id {
@@ -864,7 +919,7 @@ impl Screen {
     /// Turn the wheel at a point. Returns whether something scrolls there.
     pub fn scroll(&mut self, x: i32, y: i32, wheel: win::Wheel, motion: Motion) -> bool {
         let (x, y) = self.point(x, y);
-        let Some((id, at)) = self.sheets().find(|s| s.1.contains(x, y)).filter(|s| s.2.scrolls_at(x - s.1.x, y - s.1.y)).map(|s| (s.0, s.1)) else { return false };
+        let Some((id, at)) = self.sheets().find(|s| s.1.contains(x, y)).filter(|s| s.2.scrolls_at((x - s.1.x) / s.3, (y - s.1.y) / s.3)).map(|s| (s.0, s.1)) else { return false };
         let by = wheel.distance(win::wheel_lines(), at.h * 0.8);
         self.sheet_mut(id).is_some_and(|s| s.scroll(by, motion).is_ok())
     }

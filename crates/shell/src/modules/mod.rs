@@ -58,6 +58,15 @@ impl Pictures {
     pub fn put(&self, id: String, p: Option<Pixels>) {
         self.have.borrow_mut().insert(id, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
     }
+    /// Order the icons again, and show the old ones until the new ones are there.
+    pub fn renew(&self) {
+        let have = self.have.borrow();
+        self.wanted.borrow_mut().extend(have.keys().filter(|k| !k.starts_with("face:") && !k.starts_with("preview:")).cloned());
+    }
+    /// It is on its way. What there was before is good enough until then.
+    pub fn expect(&self, id: String) {
+        self.have.borrow_mut().entry(id).or_insert(None);
+    }
     pub fn forget(&self, id: &str) {
         self.have.borrow_mut().remove(id);
     }
@@ -95,6 +104,8 @@ pub struct Model {
     pub switcher: switcher::Switcher,
     /// Whether it starts together with Windows.
     pub autostart: bool,
+    /// Whether there is a newer version, and how far that is.
+    pub update: smoothly_core::update::State,
 }
 
 impl Model {
@@ -122,6 +133,7 @@ impl Model {
             pill: Default::default(),
             switcher: Default::default(),
             autostart: false,
+            update: Default::default(),
             settings,
         }
     }

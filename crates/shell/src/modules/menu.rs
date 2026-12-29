@@ -8,6 +8,7 @@ use smoothly_compose::TextStyle;
 use smoothly_core::rect;
 use smoothly_core::settings::Island;
 use smoothly_core::theme::ISLAND_PAD;
+use smoothly_core::update::State;
 use smoothly_platform::util;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +67,9 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
             if ties.joined {
                 out.push((Icon::Cut, t("Separar esta isla", "Give it its own glass").into(), Act::Split(ties.screen, own)));
             }
+        }
+        if let State::Ready(v) = m.update {
+            out.push((Icon::Download, t(format!("Actualizar a la versión {v}"), format!("Update to version {v}")), Act::Update));
         }
         out.extend([
             (Icon::Apps, t("Organizar islas", "Arrange islands").into(), Act::Settings(Tab::Islands)),

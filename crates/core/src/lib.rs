@@ -24,6 +24,7 @@ pub mod sun;
 pub mod tasks;
 pub mod theme;
 pub mod toast;
+pub mod update;
 pub mod usage;
 pub mod valve;
 

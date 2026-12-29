@@ -83,6 +83,7 @@ pub enum Icon {
     Cut,
     Label,
     Desktop,
+    Download,
 }
 
 impl Icon {
@@ -155,6 +156,7 @@ impl Icon {
             Icon::Cut => &[Line("M9 5.500H6.500a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3H9M15 5.500h2.500a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H15M12 4v3M12 10.500v3M12 17v3")],
             Icon::Label => &[Line("M5 7.500V5h14v2.500M12 5v14M9.500 19h5")],
             Icon::Desktop => &[Line("M5.500 4.500h13a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-13a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z"), Line("M8.500 20h7")],
+            Icon::Download => &[Line("M12 4v11M7 10.500l5 5 5-5M5 19.500h14")],
             Icon::Bar => &[Line("M5.500 14.500h13a2.500 2.500 0 0 1 0 5h-13a2.500 2.500 0 0 1 0 -5z"), Line("M4 5h16M4 9.500h9")],
         }
     }

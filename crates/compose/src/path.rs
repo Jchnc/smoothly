@@ -108,6 +108,15 @@ impl Path {
         let (a, b) = if flat_first { ((fx + dx * K, fy), (x, y - dy * K)) } else { ((fx, fy + dy * K), (x - dx * K, y)) };
         self.curve_to(a, b, (x, y))
     }
+    /// The first `share` of such a quarter, clockwise.
+    pub fn part_of_quarter(self, x: f32, y: f32, share: f32) -> Self {
+        let from = self.end();
+        let Some(Step::Curve(a, b, to)) = self.clone().quarter(x, y, true).steps.last().copied() else { return self };
+        let mix = |p: Point, q: Point| (p.0 + (q.0 - p.0) * share, p.1 + (q.1 - p.1) * share);
+        let (p, q, r) = (mix(from, a), mix(a, b), mix(b, to));
+        let (s, t) = (mix(p, q), mix(q, r));
+        self.curve_to(p, s, mix(s, t))
+    }
     /// What `d` in an SVG holds: `M L H V C S Q T A Z`, large or small. Anything it cannot read ends it.
     pub fn parse(d: &str) -> Path {
         let mut n = Numbers { text: d.as_bytes(), at: 0 };

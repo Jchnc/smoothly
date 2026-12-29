@@ -194,6 +194,9 @@ fn call_message() -> u32 {
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    smoothly_platform::util::shield(LRESULT(0), || unsafe { heard(h, m, w, l) })
+}
+unsafe fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let me = id(h);
         let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32);
@@ -539,6 +542,13 @@ pub fn caret(h: isize, x: i32, y: i32, height: i32) {
     }
 }
 
+/// Whether the running copy still listens. One that has not started yet, or has ended, does.
+pub fn answers(time: std::time::Duration) -> bool {
+    unsafe {
+        let Ok(h) = FindWindowW(HOST, &home()) else { return true };
+        SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, time.as_millis() as u32, None).0 != 0
+    }
+}
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {
     unsafe {

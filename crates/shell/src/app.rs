@@ -9,11 +9,13 @@ use crate::modules::menu::Menu;
 use crate::modules::{controls, pill::Flash, start::Recent, Model};
 use crate::place::{Aim, Plan};
 use crate::screen::{Hit, Id, Screen, View};
+use crate::update;
 use crate::win::{self, Call, Ev};
 use smoothly_compose::{Bitmap, Gfx};
-use smoothly_core::settings::{Alerts, Feel, Island, Pace, Row, Settings, Stat};
+use smoothly_core::settings::{Alerts, Feel, Island, Language, Pace, Row, Settings, Stat};
 use smoothly_core::store::{self, KeptTimer, Writer};
 use smoothly_core::theme::Theme;
+use smoothly_core::update::State;
 use smoothly_core::{rect, tasks};
 use smoothly_motion::{Motion, Speed, Style};
 use smoothly_platform::util::{self, hwnd, Monitor};
@@ -67,6 +69,10 @@ pub enum Tick {
     Switcher,
     Trim,
     Prepare,
+    /// See whether there is a new version.
+    Update,
+    /// This version has run long enough to be trusted.
+    Proven,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -177,12 +183,34 @@ pub struct App {
     pub guest: Option<Guest>,
     agents_at: Option<(u64, SystemTime)>,
     since: Instant,
+    /// When something went wrong lately, and whether the screens have to be made anew for it.
+    wrongs: Vec<Instant>,
+    broken: bool,
+    /// How often in a row a screen could not show what it should.
+    failures: u32,
     pub quit: bool,
+    /// What to start after that.
+    pub next: Option<PathBuf>,
 }
 
 const SETTINGS: &str = "settings.toml";
 const TIMER: &str = "timer.json";
 const HABITS: &str = "habits.json";
+/// What went wrong, for whoever is to put it right.
+pub const CRASH: &str = "crash.txt";
+/// So often within a minute.
+const ENOUGH: usize = 12;
+/// What the settings say. Somebody new finds what suits their Windows.
+pub fn settings() -> String {
+    store::read(&file(SETTINGS)).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+        let mut s = Settings::default();
+        s.look.language = if util::speaks_spanish() { Language::Es } else { Language::En };
+        (s.clock.h24, s.clock.monday) = util::clock_habits();
+        s.text()
+    })
+}
+/// Between two looks for a new version.
+const LOOKS: u64 = 6 * 3600 * 1000;
 pub fn file_of_settings() -> String {
     file(SETTINGS).to_string_lossy().into()
 }
@@ -201,7 +229,7 @@ impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
         store::tidy(&util::data_dir());
-        let written = store::read(&file(SETTINGS)).unwrap_or_default();
+        let written = settings();
         win::register()?;
         let host = win::host()?;
         let (link, rx) = Link::new(host);
@@ -257,7 +285,11 @@ impl App {
             guest: None,
             agents_at: None,
             since: Instant::now(),
+            wrongs: vec![],
+            broken: false,
+            failures: 0,
             quit: false,
+            next: None,
         };
         a.look_changed();
         a.windows();
@@ -270,8 +302,13 @@ impl App {
         link::watch_data(&a.link);
         link::apps(&a.link);
         a.walls();
-        for (t, ms) in [(Tick::Minute, 0), (Tick::Limits, 300), (Tick::Agents, 300), (Tick::Custom, 100), (Tick::Look, 0), (Tick::Stats, 0), (Tick::Second, 0), (Tick::Prepare, 1500)] {
+        for (t, ms) in
+            [(Tick::Minute, 0), (Tick::Limits, 300), (Tick::Agents, 300), (Tick::Custom, 100), (Tick::Look, 0), (Tick::Stats, 0), (Tick::Second, 0), (Tick::Prepare, 1500), (Tick::Update, 45_000)]
+        {
             a.after(t, ms);
+        }
+        if !run.trial && install::installed() {
+            a.after(Tick::Proven, update::PROVEN.as_millis() as u64);
         }
         Ok(a)
     }
@@ -299,9 +336,42 @@ impl App {
         self.since.elapsed().as_millis() as i64
     }
 
+    /// Do this. If it goes wrong, everything else goes on: closing is up to the user. Returns whether it went well.
+    fn safely(&mut self, f: impl FnOnce(&mut App)) -> bool {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))).is_ok() {
+            return true;
+        }
+        let now = Instant::now();
+        self.wrongs.retain(|t| now - *t < Duration::from_secs(60));
+        self.wrongs.push(now);
+        self.dirty = true;
+        match self.wrongs.len() {
+            // It may have come of what is open.
+            2..=4 => {
+                (self.shown, self.hover, self.over, self.held, self.grip, self.guest) = Default::default();
+                win::capture(None);
+            }
+            // This does not get any better. Whoever watches over us starts another one.
+            ENOUGH.. => {
+                util::note(CRASH, "started anew: too much went wrong");
+                self.leave();
+                std::process::exit(crate::guard::PANIC as i32);
+            }
+            _ => {}
+        }
+        false
+    }
     pub fn main_loop(&mut self) {
         while !self.quit {
-            let next = self.settle();
+            if std::mem::take(&mut self.broken) {
+                self.safely(|a| a.rebuild());
+            }
+            let mut next = None;
+            // What is on the screens may be half of the old and half of the new.
+            if !self.safely(|a| next = a.settle()) {
+                self.broken = true;
+                continue;
+            }
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any other way, however
             // similar, leaves its changes lying around until something else happens.
             unsafe {
@@ -309,33 +379,32 @@ impl App {
                 if next.is_none_or(|t| t > Instant::now()) {
                     let ms = next.map_or(60_000, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as u32 + 1);
                     SetTimer(Some(hwnd(self.host)), 1, ms, None);
-                    if !GetMessageW(&mut m, None, 0, 0).as_bool() {
-                        self.quit = true;
-                    }
+                    // Being told to end is not the same as the user ending us, so that message changes nothing.
+                    let _ = GetMessageW(&mut m, None, 0, 0);
                     // Without this the key that wakes us up types nothing.
                     let _ = TranslateMessage(&m);
                     DispatchMessageW(&m);
                 }
                 while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                    if m.message == WM_QUIT {
-                        self.quit = true;
-                    }
                     let _ = TranslateMessage(&m);
                     DispatchMessageW(&m);
                 }
             }
             while let Some(e) = win::next() {
-                self.event(e);
+                self.safely(|a| a.event(e));
             }
             self.link.awake();
             while let Ok(m) = self.rx.try_recv() {
-                self.message(m);
+                self.safely(|a| a.message(m));
             }
             let now = Instant::now();
             let due: Vec<Tick> = self.timers.iter().filter(|t| t.1 <= now).map(|t| t.0).collect();
             for t in due {
                 self.cancel(t);
-                self.tick(t);
+                if !self.safely(|a| a.tick(t)) {
+                    // Those that come again and again go on doing so.
+                    self.after(t, 5000);
+                }
             }
         }
         self.leave();
@@ -374,15 +443,19 @@ impl App {
             failed |= s.update(v).is_err();
         }
         // The graphics device can be taken away at any time: a driver update, a crash, sleep.
+        self.failures = if failed { self.failures + 1 } else { 0 };
         if failed {
             self.gfx.recover();
             self.after(Tick::Display, 500);
+            // Not the device, but something else that does not go away by itself.
+            self.broken |= self.failures.is_multiple_of(4) && self.failures < 40;
+            self.dirty = self.failures < 40;
         }
         self.look_again();
         // Load the pictures that were missing while painting.
         for k in self.m.pictures.orders() {
             // Remember that it is on its way, or it would be asked for with every repaint.
-            self.m.pictures.put(k.clone(), None);
+            self.m.pictures.expect(k.clone());
             let window = self.m.apps.tasks.iter().find(|t| t.id == k).and_then(|t| t.windows.first().copied());
             self.to.loader.load(k, window);
         }
@@ -562,6 +635,9 @@ impl App {
             self.written = self.m.settings.text();
             let _ = self.writer.write(file(SETTINGS), self.written.clone().into_bytes());
             self.apply(&before);
+            if self.m.settings.look.size != before.look.size {
+                self.resize(true);
+            }
         }
     }
     /// Write them down even if nothing has changed.
@@ -576,6 +652,9 @@ impl App {
         if self.m.settings != before {
             self.apply(&before);
         }
+        if done {
+            self.resize(true);
+        }
         let text = self.m.settings.text();
         if done && text != self.written {
             self.written = text;
@@ -585,8 +664,7 @@ impl App {
     fn apply(&mut self, before: &Settings) {
         let now = &self.m.settings;
         let (a, b) = (&now.look, &before.look);
-        // These are part of everything that was ever painted or measured.
-        let anew = a.size != b.size || a.font != b.font || a.language != b.language;
+        let (sized, words) = (a.size != b.size, a.font != b.font || a.language != b.language);
         let (look, keys) = (now.look != before.look || now.bar.gap != before.bar.gap, now.keys != before.keys);
         let names = |s: &Settings| s.monitors.iter().map(|m| (m.0.clone(), m.1.name.clone())).filter(|m| !m.1.is_empty()).collect::<Vec<_>>();
         let named = names(now) != names(before);
@@ -595,9 +673,17 @@ impl App {
         if look || named || now.clock.place != before.clock.place {
             self.look_changed();
         }
-        if anew || named {
-            self.rebuild();
-        } else if look {
+        if named || words {
+            let all = self.monitors();
+            self.name_screens(&all);
+        }
+        if words {
+            self.screens.iter_mut().for_each(|s| s.stale());
+        }
+        if sized {
+            self.resize(false);
+        }
+        if look {
             let m = &self.m;
             for s in &mut self.screens {
                 if let Err(e) = s.restyle(m) {
@@ -612,6 +698,24 @@ impl App {
             self.later(Tick::Custom, 0);
         }
         self.windows();
+    }
+    /// Have the screens take on the size that is set. `done`: nobody is still trying out others.
+    fn resize(&mut self, done: bool) {
+        let m = &self.m;
+        for s in &mut self.screens {
+            if let Err(e) = s.resize(m, done) {
+                eprintln!("{e}");
+            }
+        }
+        if done {
+            // Icons are read as large as they are shown.
+            let fine = self.screens.iter().map(|s| s.m.scale * m.settings.look.size).fold(1.0, f32::max);
+            let now = (48.0 * fine).ceil() as i32;
+            if now > link::ICON.swap(now, Relaxed) {
+                self.m.pictures.renew();
+            }
+        }
+        self.dirty = true;
     }
     fn rebuild(&mut self) {
         let open = self.shown.panel;
@@ -635,6 +739,7 @@ impl App {
         self.written = now;
         if self.m.settings != before {
             self.apply(&before);
+            self.resize(true);
         }
     }
     pub fn keep_timer(&self) {
@@ -943,6 +1048,8 @@ impl App {
             }
             Msg::Windows(_) => return,
             Msg::Stats(s, g, top) => self.m.performance.hear(s, g, top),
+            // What was there before is better than nothing.
+            Msg::Picture(k, None) => self.m.pictures.expect(k),
             Msg::Picture(k, p) => self.m.pictures.put(k, p),
             Msg::Pins(p) => {
                 self.m.apps.shortcuts = p;
@@ -990,6 +1097,16 @@ impl App {
                 }
             }
             Msg::DataChanged => return self.data_changed(),
+            Msg::Update(s, by_hand) => {
+                let news = s != self.m.update;
+                self.m.update = s;
+                match s {
+                    State::Ready(v) if news => self.say(Icon::Download, &t(format!("La versión {v} está lista"), format!("Version {v} is ready"))),
+                    State::Newest if by_hand => self.say(Icon::Check, t("Tienes la última versión", "This is the latest version")),
+                    State::Failed if by_hand => self.say(Icon::Offline, t("GitHub no responde", "GitHub cannot be reached")),
+                    _ => {}
+                }
+            }
         }
         self.dirty = true;
     }
@@ -1112,6 +1229,15 @@ impl App {
                 self.look_around();
             }
             Tick::Cover => taskbar::cover_again(),
+            Tick::Update => {
+                if self.m.settings.updates.auto && !matches!(self.m.update, State::Ready(_)) {
+                    update::look(&self.link, false);
+                }
+                self.after(Tick::Update, LOOKS);
+            }
+            Tick::Proven => {
+                util::thread("proven", update::proven);
+            }
             Tick::Switcher => {
                 if !self.m.switcher.windows.is_empty() {
                     self.shown.previews = None;
@@ -1137,6 +1263,22 @@ impl App {
                 self.dirty = true;
                 self.after(Tick::Trim, 4000);
             }
+        }
+    }
+
+    /// Change to the version that is ready, or look for one.
+    pub fn update(&mut self) {
+        if !matches!(self.m.update, State::Ready(_)) {
+            return update::look(&self.link, true);
+        }
+        if self.run.trial || !install::installed() {
+            // A copy that lies just anywhere is not ours to replace.
+            self.close(false);
+            return self.open_file(smoothly_core::update::page());
+        }
+        match update::apply() {
+            Some(exe) => (self.next, self.quit) = (Some(exe), true),
+            None => self.say(Icon::Offline, t("No se pudo actualizar", "The update did not work")),
         }
     }
 

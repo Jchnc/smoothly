@@ -81,6 +81,10 @@ const RINGS: usize = 3;
 
 pub fn island(cx: Cx) -> Page {
     let all: Vec<_> = cx.m.ai.told(cx.m.utc).into_iter().take(RINGS).collect();
+    // Nobody who has no such service needs an island for it.
+    if all.is_empty() && cx.m.ai.agents.is_empty() {
+        return Page::new(0.0, smoothly_core::theme::BAR);
+    }
     let n = all.len().max(1);
     // As far from the ends as from the edges: one alone is a circle within a circle.
     let mut page = framed(cx, n as f32 * 28.0 + (n - 1) as f32 * 10.0 + 20.0, Panel::Ai, t("IA", "AI"));
@@ -89,7 +93,7 @@ pub fn island(cx: Cx) -> Page {
     }
     for (i, s) in all.into_iter().enumerate() {
         let at = rect(10.0 + i as f32 * 38.0, 10.0, 28.0, 28.0);
-        page.live.push((at, Live::Ring { share: s.left as f32 / 100.0, hot: s.low(), width: 2.5 }));
+        page.live.push((at, Live::Ring { share: s.left as f32 / 100.0, hot: s.low(), width: 2.5, radius: cx.t().r.pill(14.0) }));
         page.part(at, s.name.clone(), move |ui| ui.icon(sign(&s.name), ui.area(), 14.0, ui.t.text));
     }
     page
@@ -124,7 +128,7 @@ pub fn panel(cx: Cx) -> Page {
         page.part(rect(10.0, y, 328.0, h), (s.name.clone(), s.left, renews.clone(), empty.clone(), week.clone()), move |ui| {
             let (a, th) = (ui.area(), ui.t);
             ui.card(a);
-            ui.p.circle(24.0, 24.0, 13.0, th.fill);
+            ui.p.fill(rect(11.0, 11.0, 26.0, 26.0), th.r.pill(13.0), th.fill);
             ui.icon(sign(&s.name), rect(11.0, 11.0, 26.0, 26.0), 15.0, th.text);
             ui.text(&s.name, rect(46.0, 13.0, 268.0 - wide - 8.0, 22.0), TextStyle::new(15.0, 600, th.text));
             if let Some(r) = &renews {

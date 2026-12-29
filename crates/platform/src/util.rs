@@ -175,6 +175,16 @@ pub fn short_path(p: &std::path::Path) -> String {
 pub fn decimal_comma() -> bool {
     reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sDecimal").is_some_and(|d| d == ",")
 }
+/// Whether Windows itself speaks Spanish.
+pub fn speaks_spanish() -> bool {
+    const SPANISH: u16 = 0x0a;
+    (unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }) & 0x3ff == SPANISH
+}
+/// Whether the clock there goes to 24, and whether the week begins on Monday.
+pub fn clock_habits() -> (bool, bool) {
+    let is = |name, v: &str, usual| reg_text(HKEY_CURRENT_USER, r"Control Panel\International", name).map_or(usual, |d| d == v);
+    (is("iTime", "1", false), is("iFirstDayOfWeek", "0", true))
+}
 /// Whether points part the thousands of a number there.
 pub fn thousand_points() -> bool {
     reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sThousand").is_some_and(|d| d == ".")
@@ -410,8 +420,23 @@ pub fn foreground(w: HWND) {
     }
 }
 
+/// Do this, and carry on with `otherwise` if it goes wrong. What Windows calls must never unwind into Windows: that
+/// ends the program at once. The panic hook has written down what it was.
+pub fn shield<T>(otherwise: T, f: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(otherwise)
+}
+/// Keep a note of something that went wrong, with the ones before it as long as they are not too many.
+pub fn note(file: &str, text: &str) {
+    const MOST: usize = 64 << 10;
+    let path = data_dir().join(file);
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    let from = before.char_indices().map(|c| c.0).find(|i| before.len() - i <= MOST).unwrap_or(before.len());
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(path, format!("{}{text}\n", &before[from..]));
+}
+
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
-    let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
+    let r = std::thread::Builder::new().name(name.into()).stack_size(1024 * 1024).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         f();
     });

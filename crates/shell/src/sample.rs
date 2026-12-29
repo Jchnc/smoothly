@@ -1,12 +1,13 @@
 //! Invented data, for pictures of the interface and for looking at it without touching anything real.
 use crate::icon::{self, Icon};
+use crate::lang::t;
 use crate::modules::{controls::Screen, notes::Item, start::Recent, Model};
 use smoothly_compose::{Bitmap, Gfx, Painter, Path, TextStyle};
 use smoothly_core::agents::{Agent, Phase};
 use smoothly_core::color::{rgb, Color};
 use smoothly_core::date::{Date, DAY};
 use smoothly_core::removal::Remove;
-use smoothly_core::settings::Settings;
+use smoothly_core::settings::{Language, Settings};
 use smoothly_core::tasks::Shortcut;
 use smoothly_core::toast::Face;
 use smoothly_core::usage::{Plan, Window};
@@ -24,28 +25,30 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-const BAR: [(&str, u32, Icon, usize); 6] = [
+#[rustfmt::skip]
+fn bar() -> [(&'static str, u32, Icon, usize); 6] { [
     ("T3 Code", 0x34383b, Icon::Agent, 1),
     ("Chrome", 0x3d7be0, Icon::Web, 2),
     ("Discord", 0x5b66d6, Icon::Chat, 1),
     ("Steam", 0x25506f, Icon::Game, 1),
-    ("Explorador", 0xc98a1b, Icon::Folder, 0),
+    (t("Explorador", "Files"), 0xc98a1b, Icon::Folder, 0),
     ("Terminal", 0x44494c, Icon::Terminal, 0),
-];
-const TILES: [(&str, u32, Icon); 12] = [
+] }
+#[rustfmt::skip]
+fn tiles() -> [(&'static str, u32, Icon); 12] { [
     ("Editor", 0x2d6fb0, Icon::Code),
-    ("Música", 0x2f8f5b, Icon::Music),
-    ("Fotos", 0xa3547f, Icon::Picture),
-    ("Notas", 0xb98a1f, Icon::Document),
-    ("Calculadora", 0x50575b, Icon::Calculator),
-    ("Dibujo", 0xb3563f, Icon::Sun),
-    ("Correo", 0x3f78b8, Icon::Chat),
-    ("Vídeo", 0x7a4fb0, Icon::Film),
-    ("Grabadora", 0xb0434a, Icon::Microphone),
-    ("Mapas", 0x3c8a6a, Icon::Web),
-    ("Procesos", 0x3d7f86, Icon::Terminal),
-    ("Ajustes", 0x6a7075, Icon::Settings),
-];
+    (t("Música", "Music"), 0x2f8f5b, Icon::Music),
+    (t("Fotos", "Photos"), 0xa3547f, Icon::Picture),
+    (t("Notas", "Notes"), 0xb98a1f, Icon::Document),
+    (t("Calculadora", "Calculator"), 0x50575b, Icon::Calculator),
+    (t("Dibujo", "Paint"), 0xb3563f, Icon::Sun),
+    (t("Correo", "Mail"), 0x3f78b8, Icon::Chat),
+    (t("Vídeo", "Video"), 0x7a4fb0, Icon::Film),
+    (t("Grabadora", "Recorder"), 0xb0434a, Icon::Microphone),
+    (t("Mapas", "Maps"), 0x3c8a6a, Icon::Web),
+    (t("Procesos", "Processes"), 0x3d7f86, Icon::Terminal),
+    (t("Ajustes", "Settings"), 0x6a7075, Icon::Settings),
+] }
 
 fn picture(g: &Gfx, w: u32, h: u32, draw: impl FnOnce(&mut Painter)) -> Pixels {
     Pixels { w, h, bgra: g.offscreen(w, h, 1.0, draw).unwrap_or_else(|_| vec![0; (w * h * 4) as usize]) }
@@ -100,21 +103,22 @@ fn cover(p: &Painter) {
 /// A model with a bit of everything, on an afternoon in December.
 pub fn model(g: &Gfx, screens: usize) -> Model {
     let mut m = Model::new(Settings::default());
+    m.settings.look.language = t(Language::Es, Language::En);
     m.now = Date::new(2026, 12, 28).at(15 * 60 + 7);
     m.utc = m.now + 5 * 3600;
     let app = |name: &str| App { id: name.into(), name: name.into(), target: format!("C:\\{name}.exe"), shared: false, place: String::new(), remove: Remove::No };
-    for (name, c, i, _) in BAR {
+    for (name, c, i, _) in bar() {
         m.apps.installed.push(app(name));
         m.apps.shortcuts.push(Shortcut { id: name.into(), program: String::new(), file: String::new() });
         m.pictures.put(name.into(), Some(tile(g, c, i)));
     }
-    for (name, c, i) in TILES {
+    for (name, c, i) in tiles() {
         m.apps.installed.push(app(name));
         m.start.used.push(name.into());
         m.pictures.put(name.into(), Some(tile(g, c, i)));
     }
-    let titles = ["Smoothly", "smooth en GitHub", "Radios anidados", "#general", "Biblioteca"];
-    let owners = BAR.iter().flat_map(|b| std::iter::repeat_n(b.0, b.3));
+    let titles = ["Smoothly", t("Islas de cristal", "Glass islands"), t("Radios anidados", "Nested corners"), "#general", t("Biblioteca", "Library")];
+    let owners = bar().into_iter().flat_map(|b| std::iter::repeat_n(b.0, b.3));
     let windows = owners
         .zip(titles)
         .enumerate()
@@ -125,8 +129,8 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
     m.switcher.at = 1;
 
     m.media.hear(Some(Track {
-        app: "Música".into(),
-        title: "Luz de invierno".into(),
+        app: t("Música", "Music").into(),
+        title: t("Luz de invierno", "Winter light").into(),
         artist: "Nara".into(),
         cover: Some(Arc::new(picture(g, 300, 300, |p| cover(p)))),
         playing: true,
@@ -153,7 +157,7 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
         Plan { id: id.into(), name: name.into(), maker: id.into(), windows: vec![w(used, 5 * 3600, m.utc + left * 60), w(week, 7 * DAY, m.utc + days * DAY)], seen: m.utc, spare: 0 }
     };
     m.ai.plans = vec![plan("claude", "Claude", 32.0, 130, 19.0, 3), plan("codex", "Codex", 48.0, 225, 43.0, 6)];
-    m.ai.agents = vec![Agent { id: "1".into(), title: "Construir la barra".into(), project: "smoothly".into(), run: "r".into(), phase: Phase::Working }];
+    m.ai.agents = vec![Agent { id: "1".into(), title: t("Construir la barra", "Build the bar").into(), project: "smoothly".into(), run: "r".into(), phase: Phase::Working }];
 
     let c = &mut m.controls;
     let session = |n: &str, volume| Session { exe: format!("C:\\{n}.exe"), volume, muted: false, playing: true };
@@ -165,12 +169,12 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
         quiet: Some(false),
         device: "Auriculares".into(),
         devices: vec![
-            device("Auriculares", "Auriculares (WH-1000XM5)", true),
-            device("Altavoces", "Altavoces (Realtek(R) Audio)", false),
+            device("Auriculares", t("Auriculares (WH-1000XM5)", "Headphones (WH-1000XM5)"), true),
+            device("Altavoces", t("Altavoces (Realtek(R) Audio)", "Speakers (Realtek(R) Audio)"), false),
             device("Monitor", "4 - CR270ZA (2- AMD High Definition Audio Device)", false),
         ],
         sessions: vec![
-            session("Música", 0.8),
+            session(t("Música", "Music"), 0.8),
             session("Discord", 0.64),
             quiet(session("Chrome", 1.0)),
             Session { muted: true, ..quiet(session("Steam", 0.4)) },
@@ -185,10 +189,10 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
         Some(Bitmap::new(p.w, p.h, p.bgra))
     };
     let all = [
-        ("Principal", rect(1920.0, 0.0, 2560.0, 1440.0), 0.72),
-        ("Izquierdo", rect(0.0, 360.0, 1920.0, 1080.0), 0.45),
-        ("Derecho", rect(4480.0, -300.0, 1080.0, 1920.0), 0.6),
-        ("Superior", rect(1920.0, -1080.0, 2560.0, 1080.0), 0.5),
+        (t("Principal", "Main"), rect(1920.0, 0.0, 2560.0, 1440.0), 0.72),
+        (t("Izquierdo", "Left"), rect(0.0, 360.0, 1920.0, 1080.0), 0.45),
+        (t("Derecho", "Right"), rect(4480.0, -300.0, 1080.0, 1920.0), 0.6),
+        (t("Superior", "Upper"), rect(1920.0, -1080.0, 2560.0, 1080.0), 0.5),
     ];
     c.screens = all
         .into_iter()
@@ -197,8 +201,14 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
         .map(|(i, (n, at, v))| Screen { device: n.into(), primary: i == 0, id: i as isize + 1, name: n.into(), at, light: Some(v), soft: false, wall: wall((at.w / 6.0) as u32, (at.h / 6.0) as u32) })
         .collect();
     c.screens.sort_by(|a, b| a.at.x.total_cmp(&b.at.x));
-    for (i, (n, colour, sign)) in
-        [("Ratón", 0x50575b, Icon::Settings), ("Steam", 0x25506f, Icon::Game), ("Seguridad", 0x3c8a6a, Icon::Check), ("Copia en la nube", 0x3f78b8, Icon::Web)].into_iter().enumerate()
+    for (i, (n, colour, sign)) in [
+        (t("Ratón", "Mouse"), 0x50575b, Icon::Settings),
+        ("Steam", 0x25506f, Icon::Game),
+        (t("Seguridad", "Security"), 0x3c8a6a, Icon::Check),
+        (t("Copia en la nube", "Cloud backup"), 0x3f78b8, Icon::Web),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let p = tile(g, colour, sign);
         c.tray_of.push(String::new());
@@ -219,7 +229,7 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
     m.notes.seen = false;
     m.calendar.place = Some((-12.05, -77.04));
     let file = |name: &str, dir: &str| Recent { name: name.into(), path: format!("{dir}\\{name}") };
-    m.start.recent = vec![file("PLAN.md", r"F:\smoothly"), file("islas.html", r"F:\smoothly\design"), file("lago.png", r"D:\Imágenes")];
+    m.start.recent = vec![file("PLAN.md", r"D:\Projects"), file("islands.html", r"D:\Projects\design"), file("lake.png", r"D:\Pictures")];
     let doc = picture(g, 256, 170, |p| {
         p.fill(rect(0.0, 0.0, 256.0, 170.0), 0.0, rgb(0xe9ebea));
         p.fill(rect(26.0, 24.0, 92.0, 12.0), 3.0, rgb(0x26292b));
@@ -227,8 +237,8 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
             p.fill(rect(26.0, 52.0 + i as f32 * 14.0, w as f32, 5.0), 2.0, rgb(if i == 3 { 0xd3a90c } else { 0xa9afb0 }));
         }
     });
-    m.pictures.put(r"preview:F:\smoothly\PLAN.md".into(), Some(doc));
-    m.pictures.put(r"preview:D:\Imágenes\lago.png".into(), Some(picture(g, 256, 160, |p| wallpaper(p, rect(0.0, 0.0, 256.0, 160.0)))));
+    m.pictures.put(r"preview:D:\Projects\PLAN.md".into(), Some(doc));
+    m.pictures.put(r"preview:D:\Pictures\lake.png".into(), Some(picture(g, 256, 160, |p| wallpaper(p, rect(0.0, 0.0, 256.0, 160.0)))));
     m
 }
 
@@ -236,10 +246,16 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
 pub fn note(which: u32, at: i64) -> Item {
     let face = |f: &str| Some(Face { path: f.into(), round: true });
     let (app, title, body, source, face) = match which {
-        1 => ("Chrome", "Nico comentó tu propuesta", "Me gusta cómo quedó la barra, le subiría un poco el contraste.", Some("github.com"), face("nr")),
-        2 => ("Steam", "Descarga completada", "Ya puedes jugar.", None, None),
-        3 => ("Discord", "Vera Molina", "¿Entras a la partida? Ya estamos todos conectados y falta uno.", None, face("vm")),
-        _ => ("Correo", "Tu código de acceso", "Tu código es 482913", None, None),
+        1 => (
+            "Chrome",
+            t("Nico comentó tu propuesta", "Nico commented on your design"),
+            t("Me gusta cómo quedó la barra, le subiría un poco el contraste.", "The bar turned out great, I would add a bit of contrast."),
+            Some("github.com"),
+            face("nr"),
+        ),
+        2 => ("Steam", t("Descarga completada", "Download complete"), t("Ya puedes jugar.", "Ready to play."), None, None),
+        3 => ("Discord", "Vera Molina", t("¿Entras a la partida? Ya estamos todos conectados y falta uno.", "Joining the game? We are all online and one short."), None, face("vm")),
+        _ => (t("Correo", "Mail"), t("Tu código de acceso", "Your sign-in code"), t("Tu código es 482913", "Your code is 482913"), None, None),
     };
     Item::new(Note { id: which, app: app.into(), aumid: app.into(), title: title.into(), body: body.into(), at, face, link: None, source: source.map(str::to_string), tray: None })
 }

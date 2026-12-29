@@ -1,5 +1,5 @@
 //! What the mouse and the keyboard do.
-use crate::act::{Act, Choice, Knob, Panel, PowerAct, Switch};
+use crate::act::{Act, Choice, Panel, PowerAct, Switch};
 use crate::app::file_of_settings;
 use crate::app::{App, Grip, Guest, Held, Tick};
 use crate::drop;
@@ -467,11 +467,8 @@ impl App {
             }
             Act::TimerMinutes => self.m.timer.slide(v),
             Act::Turn(k) => {
-                // Everything is made anew for another size, the slider too, so that waits until it is let go.
-                if *k != Knob::Size || done {
-                    let k = *k;
-                    self.turn(|s| *k.slot(s) = k.at(v), done);
-                }
+                let k = *k;
+                self.turn(|s| *k.slot(s) = k.at(v), done);
                 return;
             }
             _ => return,
@@ -572,7 +569,7 @@ impl App {
             apps::launch(&id, false);
         });
     }
-    fn open_file(&mut self, target: String) {
+    pub fn open_file(&mut self, target: String) {
         wins::let_forward();
         util::thread("open", move || {
             util::open(&target);
@@ -680,6 +677,7 @@ impl App {
             }
             Act::AllApps => self.m.start.all ^= true,
             Act::Quit => self.quit = true,
+            Act::Update => self.update(),
             Act::Result(i) => {
                 self.m.start.at = i;
                 self.choose();
@@ -815,8 +813,12 @@ impl App {
                     s.usual_islands(&name, primary);
                 }
             }
+            Choice::Updates => s.updates.auto ^= true,
             Choice::Autostart => {}
         });
+        if c == Choice::Updates && self.m.settings.updates.auto {
+            self.later(Tick::Update, 0);
+        }
         if matches!(c, Choice::Stat(_)) {
             self.later(Tick::Stats, 0);
         }

@@ -547,13 +547,16 @@ fn call(owners: Vec<isize>) {
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    crate::util::shield(LRESULT(0), || unsafe { heard(h, m, w, l) })
+}
+unsafe fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
             WM_COPYDATA => {
                 let c = &*(l.0 as *const COPYDATASTRUCT);
                 if c.dwData == 3 && !c.lpData.is_null() {
                     let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
-                    let look = |i: &Mutex<Option<Located>>| i.lock().unwrap().as_ref().and_then(|i| whereabouts(bytes, i));
+                    let look = |i: &Mutex<Option<Located>>| i.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|i| whereabouts(bytes, i));
                     if let Some(at) = look(&HOVERED).or_else(|| look(&CLICKED)) {
                         return LRESULT(at);
                     }
@@ -754,7 +757,7 @@ pub fn borrow(post: Post<Event>) {
         let file = |path: &str| path.rsplit('\\').next().unwrap_or_default().to_lowercase();
         // Who has answered once can still be told of clicks, even if it kept silent this time.
         {
-            let mut heard = HEARD.lock().unwrap();
+            let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
             let silent = |o: &Icon| reachable(o) && !icons.iter().any(|i| owner_pid(i) == owner_pid(o));
             let more: Vec<Icon> = heard.iter().filter(|o| silent(o)).cloned().collect();
             icons.extend(more);
@@ -893,7 +896,7 @@ impl Hover {
         }
         let Some((_, at, _)) = &mut self.over else { return };
         // Known before the owner hears of the pointer, since it may ask at once.
-        *HOVERED.lock().unwrap() = Some(Located::new(i, place));
+        *HOVERED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Located::new(i, place));
         if std::mem::replace(at, (x, y)) != (x, y) {
             tell(i, WM_MOUSEMOVE, x, y);
         }
@@ -910,7 +913,7 @@ impl Hover {
     }
     pub fn end(&mut self) {
         let Some((i, (x, y), rested)) = self.over.take() else { return };
-        *HOVERED.lock().unwrap() = None;
+        *HOVERED.lock().unwrap_or_else(|e| e.into_inner()) = None;
         tell(&i, WM_MOUSELEAVE, x, y);
         if rested && i.version >= 4 {
             tell(&i, NIN_POPUPCLOSE, x, y);
@@ -924,7 +927,7 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
         if !reachable(i) {
             return;
         }
-        *CLICKED.lock().unwrap() = Some(Located::new(i, place));
+        *CLICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Located::new(i, place));
         let _ = AllowSetForegroundWindow(owner_pid(i));
         let send = |msg| tell(i, msg, x, y);
         send(WM_MOUSEMOVE);
@@ -1202,14 +1205,14 @@ mod tests {
         let mut hover = Hover::default();
         let place = RECT { left: -40, ..Default::default() };
         hover.to(&i, -30, 20, place);
-        assert_eq!(HOVERED.lock().unwrap().as_ref().map(|l| l.place), Some(place));
+        assert_eq!(HOVERED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.place), Some(place));
         i.tip = "new".into();
         hover.to(&i, -30, 20, place);
         hover.rest();
         hover.rest();
         hover.end();
         hover.end();
-        assert!(HOVERED.lock().unwrap().is_none());
+        assert!(HOVERED.lock().unwrap_or_else(|e| e.into_inner()).is_none());
         i.version = 0;
         hover.to(&i, 5, 6, place);
         hover.rest();

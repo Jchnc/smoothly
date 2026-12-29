@@ -77,7 +77,7 @@ impl IMFSensorActivitiesReportCallback_Impl for Report_Impl {
             }
         }
         // Each report names every camera in use, so one that was unplugged is gone from it.
-        *self.seen.lock().unwrap() = users;
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = users;
         (self.changed)();
         Ok(())
     }
@@ -109,7 +109,7 @@ impl Eyes {
         }
     }
     fn watching(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.seen.lock().unwrap().iter().filter_map(|p| crate::util::process_path(*p)).collect();
+        let mut out: Vec<String> = self.seen.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(|p| crate::util::process_path(*p)).collect();
         out.sort();
         out.dedup();
         out

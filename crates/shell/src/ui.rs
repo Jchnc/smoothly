@@ -53,11 +53,12 @@ pub enum Live {
         least: f32,
     },
     Caret,
-    /// A ring that is full to some part, clockwise from the top.
+    /// A ring that is full to some part, clockwise from the top. `radius` is that of its outer edge.
     Ring {
         share: f32,
         hot: bool,
         width: f32,
+        radius: f32,
     },
     /// A flat bar.
     Meter {
@@ -185,11 +186,17 @@ impl<'a> Page<'a> {
                     }
                 }
                 Live::Caret => p.fill(at, 0.0, t.accent),
-                Live::Ring { share, hot, width } => p.ring(at.cx(), at.cy(), (at.w - width) / 2.0, *width, *share, if *hot { t.warn } else { t.accent }, t.text.alpha(TRACK)),
+                Live::Ring { share, hot, width, radius } => {
+                    let line = at.inset(width / 2.0, width / 2.0);
+                    for (part, col) in [(1.0, t.text.alpha(TRACK)), (*share, if *hot { t.warn } else { t.accent })] {
+                        p.stroke_path(&live::around(line, radius - width / 2.0, part), (0.0, 0.0), 1.0, *width, col);
+                    }
+                }
                 Live::Meter { share, hot } => {
-                    p.fill(at, at.h / 2.0, t.fill);
+                    let r = t.r.upto(at.h / 2.0);
+                    p.fill(at, r, t.fill);
                     if *share > 0.001 {
-                        p.fill(rect(at.x, at.y, (at.w * share).max(at.h), at.h), at.h / 2.0, if *hot { t.warn } else { t.accent });
+                        p.fill(rect(at.x, at.y, (at.w * share).max(at.h), at.h), r, if *hot { t.warn } else { t.accent });
                     }
                 }
                 Live::Thumb { radius, .. } => p.fill(at, *radius, t.accent),

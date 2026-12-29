@@ -179,54 +179,85 @@ impl Wave {
 pub struct Marquee {
     pub visual: SpriteVisual,
     text: Layer,
-    _mask: Layer,
 }
+/// More than this nobody waits for, and a surface cannot be of any width.
+const LETTERS: usize = 180;
+/// Between the end of a line and its next beginning, how fast it goes, and how wide the soft edges are.
+const BREAK: f32 = 40.0;
+const PACE: f32 = 34.0;
+const FADE: f32 = 14.0;
 impl Marquee {
-    /// `laps`: how often they pass before they come to rest. Not there: for as long as they can be seen.
+    /// `laps`: how often it passes before it comes to rest, 0 for not at all. Not there: for as long as it can be seen.
     pub fn new(gfx: &Rc<Gfx>, r: Rect, scale: f32, text: &str, style: TextStyle, laps: Option<i32>) -> Result<Marquee> {
         let c = &gfx.compositor;
-        // The edge on the left lies before the text, so its first letter is whole at rest.
-        const SOFT: f32 = 8.0;
-        let r = rect(r.x - SOFT * scale, r.y, r.w + SOFT * scale, r.h);
-        let one = gfx.shared.measure(text, style.size, style.weight, None).0.ceil() + 36.0;
+        let text = &line_of(text);
+        let one = gfx.shared.measure(text, style.size, style.weight, None).0.ceil() + BREAK;
         let (w, h) = (r.w / scale, r.h / scale);
         let line = gfx.layer()?;
         line.paint(one + w, h, scale, |p| {
-            p.text(text, rect(SOFT, 0.0, one, h), style);
-            p.text(text, rect(SOFT + one, 0.0, one, h), style);
+            p.text(text, rect(0.0, 0.0, one, h), style);
+            p.text(text, rect(one, 0.0, one, h), style);
         })?;
-        let mask = gfx.layer()?;
-        mask.paint(w, h, scale, |p| {
-            let white = Color::WHITE;
-            p.fill_gradient(p.area(), 0.0, &[(0.0, white.alpha(0.0)), (SOFT / w, white), (0.9, white), (1.0, white.alpha(0.0))], true)
-        })?;
+        // Rest, pass by, rest again.
+        let (rest, go) = (1.6, one / PACE);
+        let time = rest + go;
+        let linear = c.CreateLinearEasingFunction()?;
+        let repeat = |a: &KeyFrameAnimation| -> Result<()> {
+            a.SetDuration(span(Duration::from_secs_f32(time)))?;
+            match laps {
+                // The last lap ends where the first one begins.
+                Some(n) => a.SetIterationCount(n),
+                None => a.SetIterationBehavior(AnimationIterationBehavior::Forever),
+            }
+        };
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, 0.0)?;
+        a.InsertKeyFrameWithEasingFunction(rest / time, 0.0, &linear)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, -(one * scale).round(), &linear)?;
+        repeat(&a.cast()?)?;
+
+        // At rest the first letter is whole. The edge before it softens only while the line passes under it.
+        let mask = c.CreateLinearGradientBrush()?;
+        mask.SetStartPoint(v2(0.0, 0.0))?;
+        mask.SetEndPoint(v2(1.0, 0.0))?;
+        let fade = (FADE / w).min(0.4);
+        let (seen, gone) = (ui_color(Color::WHITE), ui_color(Color::WHITE.alpha(0.0)));
+        let first = c.CreateColorGradientStopWithOffsetAndColor(0.0, seen)?;
+        mask.ColorStops()?.Append(&first)?;
+        for (at, col) in [(fade, seen), (1.0 - fade, seen), (1.0, gone)] {
+            mask.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, col)?)?;
+        }
+        let soft = c.CreateColorKeyFrameAnimation()?;
+        // As long as the first letter takes to get there.
+        let little = (FADE / PACE).min(go / 3.0);
+        for (at, col) in [(0.0, seen), (rest / time, seen), ((rest + little) / time, gone), ((time - little) / time, gone), (1.0, seen)] {
+            soft.InsertKeyFrameWithEasingFunction(at, col, &linear)?;
+        }
+        repeat(&soft.cast()?)?;
+
         let b = c.CreateMaskBrush()?;
         b.SetSource(line.brush())?;
-        b.SetMask(mask.brush())?;
+        b.SetMask(&mask)?;
         let visual = c.CreateSpriteVisual()?;
         visual.SetSize(v2(r.w, r.h))?;
         visual.SetOffset(v3(r.x, r.y))?;
         visual.SetBrush(&b)?;
-        // Rest, pass by, rest again.
-        let a = c.CreateScalarKeyFrameAnimation()?;
-        let linear = c.CreateLinearEasingFunction()?;
-        let (rest, go) = (if laps.is_some() { 1.6 } else { 1.1 }, one / 38.0);
-        a.InsertKeyFrame(0.0, 0.0)?;
-        a.InsertKeyFrame(rest / (rest + go), 0.0)?;
-        a.InsertKeyFrameWithEasingFunction(1.0, -(one * scale).round(), &linear)?;
-        a.SetDuration(span(Duration::from_secs_f32(rest + go)))?;
-        match laps {
-            // The last lap ends where the first one begins.
-            Some(n) => a.SetIterationCount(n)?,
-            None => a.SetIterationBehavior(AnimationIterationBehavior::Forever)?,
+        let m = Marquee { visual, text: line };
+        if laps != Some(0) {
+            m.text.brush().StartAnimation(h!("Offset.X"), &a)?;
+            first.StartAnimation(h!("Color"), &soft)?;
         }
-        line.brush().StartAnimation(h!("Offset.X"), &a)?;
-        Ok(Marquee { visual, text: line, _mask: mask })
+        Ok(m)
     }
-    /// Stay at the beginning.
-    pub fn rest(&self) -> Result<()> {
-        put(self.text.brush(), h!("Offset.X"), 0.0)
+}
+/// It as one line of a length that can be painted.
+fn line_of(text: &str) -> String {
+    let mut s: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((at, _)) = s.char_indices().nth(LETTERS) {
+        s.truncate(at);
+        s.push('…');
     }
+    s
 }
 
 /// Let a strip of scrolled content fade out at the edges of its view instead of being cut off.
@@ -317,5 +348,16 @@ impl Lens {
         a.InsertKeyFrame(1.0, k)?;
         a.SetDuration(span(time.max(Duration::from_millis(1))))?;
         self.props.StartAnimation(h!("k"), &a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_passing_line_is_one_line_and_not_endless() {
+        assert_eq!(line_of("one\n two\r\n\tthree "), "one two three");
+        let long = line_of(&"ñ".repeat(5000));
+        assert_eq!((long.chars().count(), long.ends_with('…')), (LETTERS + 1, true));
     }
 }

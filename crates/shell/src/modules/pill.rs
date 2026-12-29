@@ -88,6 +88,9 @@ const RING: smoothly_core::Rect = rect(6.2, 6.2, 35.6, 35.6);
 pub fn page(cx: Cx) -> Page {
     let m = cx.m;
     let s = shows(m);
+    let (outer, r) = (cx.t().r.pill(RING.w / 2.0), cx.t().r);
+    // As far within the ring as its edges are from it.
+    let within = r.within(outer, 4.0);
     let mut page = Page::new(WIDTH, BAR);
     let act = act(m, s);
     let open = cx.open(Panel::Music);
@@ -205,7 +208,7 @@ pub fn page(cx: Cx) -> Page {
         Shows::Timer => {
             let (run, secs) = (m.timer.run, m.timer.seconds(m.media.now));
             let share = run.map_or(0.0, |r| r.left(m.media.now) as f32 / r.total.max(1) as f32);
-            page.live.push((RING, Live::Ring { share, hot: false, width: 1.8 }));
+            page.live.push((RING, Live::Ring { share, hot: false, width: 1.8, radius: outer }));
             page.part(rect(6.0, 6.0, 36.0, 36.0), "timer", move |ui| ui.icon(Icon::Timer, ui.area(), 18.0, ui.t.text));
             words(&mut page, lang::clock(secs), END + 84.0);
             if run.is_some_and(|r| r.since.is_none()) {
@@ -216,11 +219,11 @@ pub fn page(cx: Cx) -> Page {
             let (cover, share, there) = (m.media.cover(), m.media.share(), m.media.track.is_some());
             let which = cover.as_ref().map(|c| Rc::as_ptr(c) as usize);
             if there {
-                page.live.push((RING, Live::Ring { share, hot: false, width: 1.8 }));
+                page.live.push((RING, Live::Ring { share, hot: false, width: 1.8, radius: outer }));
             }
             page.part(rect(6.0, 6.0, 36.0, 36.0), (which, there), move |ui| match &cover {
-                Some(c) => ui.p.image(c, rect(4.0, 4.0, 28.0, 28.0), 14.0, 1.0),
-                None if there => super::media::no_cover(ui.p, ui.t, rect(4.0, 4.0, 28.0, 28.0), 14.0),
+                Some(c) => ui.p.image(c, rect(4.0, 4.0, 28.0, 28.0), within, 1.0),
+                None if there => super::media::no_cover(ui.p, ui.t, rect(4.0, 4.0, 28.0, 28.0), within),
                 None => {
                     ui.p.fill(ui.area(), ui.t.r.button, ui.t.fill);
                     ui.icon(Icon::Music, ui.area(), 18.0, ui.t.dim);

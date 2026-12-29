@@ -17,9 +17,11 @@ mod screen;
 mod sheet;
 mod stage;
 mod ui;
+mod update;
 mod win;
 
 use smoothly_platform::{taskbar, util};
+use std::process::Command;
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::System::DispatcherQueueController;
@@ -34,8 +36,9 @@ const HELP: &str = "smoothly [option]
   --restore     bring the Windows taskbar back
   --install     copy it to the user's programs, with a shortcut in Start
   --uninstall   undo that
-  --render <folder> [scale] [radius]   pictures of the interface
-  --stage <folder> [scale] [radius]    pictures of the real glass as it moves
+  --render <folder> [scale] [radius] [es|en]   pictures of the interface
+  --stage <folder> [scale] [radius] [es|en]    pictures of the real glass as it moves
+  --film <folder> [scale] [radius] [es|en]     the same as a film: a picture for each frame
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -59,15 +62,21 @@ fn main() {
     }
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let done = match first {
-        "" | "--try" => run(app::Run { trial: first == "--try" }),
+        "" => match install::welcome() {
+            install::Start::Full => run(app::Run { trial: false }),
+            install::Start::Trial => run(app::Run { trial: true }),
+            install::Start::Nothing => Ok(()),
+        },
+        "--try" => run(app::Run { trial: true }),
         "--render" => prepare().and_then(|_queue| render::run(&args[1..])),
-        "--stage" => prepare().and_then(|_queue| stage::run(&args[1..])),
+        "--stage" => prepare().and_then(|_queue| stage::run(&args[1..], false)),
+        "--film" => prepare().and_then(|_queue| stage::run(&args[1..], true)),
         "--guard" => {
-            guard::detach(arg(1).parse().unwrap_or(0));
+            guard::detach(arg(1).parse().unwrap_or(0), arg(2) == "--try");
             Ok(())
         }
         "--watch" => {
-            guard::watch(arg(1).parse().unwrap_or(0));
+            guard::watch(arg(1).parse().unwrap_or(0), arg(2) == "--try");
             Ok(())
         }
         "--restore" => {
@@ -112,23 +121,38 @@ fn run(how: app::Run) -> Result<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
     if !how.trial {
+        // What came while the last one ran takes its place now, before there is anything to be seen.
+        let auto = smoothly_core::settings::Settings::parse(&app::settings()).updates.auto;
+        if let Some(exe) = auto.then(update::apply).flatten() {
+            return Command::new(exe).spawn().map(drop).map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string()));
+        }
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);
-        guard::start();
     }
+    guard::start(how.trial);
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
-        let text = format!("{} {}\n{p}\n{}\n", smoothly_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
-        let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
+        util::note(app::CRASH, &format!("{} {} at {}\n{p}\n{}\n", smoothly_core::APP, env!("CARGO_PKG_VERSION"), util::now(), std::backtrace::Backtrace::force_capture()));
         before(p);
     }));
     let done = std::panic::catch_unwind(|| {
         let _queue = prepare()?;
-        app::App::new(how)?.main_loop();
-        Ok(())
+        let mut a = app::App::new(how)?;
+        a.main_loop();
+        Result::Ok(a.next.take())
     });
-    if !matches!(done, Ok(Ok(()))) && !how.trial {
+    match done {
+        Ok(Ok(next)) => {
+            // It waits until this one is gone.
+            next.into_iter().for_each(|exe| drop(Command::new(exe).spawn()));
+            return Ok(());
+        }
+        // At logon Windows may not be ready for us yet.
+        Ok(Err(e)) => util::note(app::CRASH, &format!("cannot start: {e}")),
+        Err(_) => {}
+    }
+    if !how.trial {
         taskbar::give_back(PATIENCE);
     }
-    done.unwrap_or_else(|_| std::process::exit(guard::PANIC as i32))
+    std::process::exit(guard::PANIC as i32)
 }

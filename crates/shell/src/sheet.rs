@@ -1,8 +1,8 @@
 //! A page on screen: one picture for each part, painted again only when what it shows has changed.
 use crate::act::Act;
-use crate::ui::{Live, Page, Passing, Ui, Zone, TRACK};
+use crate::ui::{Live, Page, Passing, Tones, Ui, Zone, TRACK};
 use smoothly_compose::glass::{fade, go, put, scale};
-use smoothly_compose::live::{Columns, Dance, Flow, Meter, Ring};
+use smoothly_compose::live::{Columns, Dance, Flow, Line, LineLook, Meter, Ring};
 use smoothly_compose::parts::{Caret, Frame, Marquee};
 use smoothly_compose::play;
 use smoothly_compose::{Gfx, Layer};
@@ -46,6 +46,7 @@ enum Moving {
     Caret(Caret),
     Ring(Ring),
     Meter(Meter),
+    Line(Line),
     /// A thumb or a knob.
     Slab(Frame),
 }
@@ -63,6 +64,7 @@ impl Moving {
             Moving::Caret(c) => c.visual.cast(),
             Moving::Ring(r) => r.visual.cast(),
             Moving::Meter(m) => m.visual.cast(),
+            Moving::Line(l) => l.visual.cast(),
             Moving::Slab(f) => f.visual.cast(),
         }
     }
@@ -264,8 +266,12 @@ impl Sheet {
                 };
                 // It only glides among the ones it belongs to.
                 let home = match (&m.now, l) {
-                    (Live::Thumb { well: a, radius: q }, Live::Thumb { well: b, radius: r }) | (Live::Knob { well: a, radius: q, .. }, Live::Knob { well: b, radius: r, .. }) => a == b && q == r,
+                    (Live::Thumb { well: a, radius: q, .. }, Live::Thumb { well: b, radius: r, .. }) | (Live::Knob { well: a, radius: q, .. }, Live::Knob { well: b, radius: r, .. }) => {
+                        a == b && q == r
+                    }
                     (_, Live::Caret) => true,
+                    // It stays with what it belongs to, wherever that goes.
+                    (_, Live::Line(_)) => (m.at.w, m.at.h) == (at.w, at.h),
                     _ => m.at == *at,
                 };
                 same && count && !anew && home
@@ -280,6 +286,7 @@ impl Sheet {
                     Live::Caret => Moving::Caret(Caret::new(&self.gfx, t.accent)?),
                     Live::Ring { width, radius, .. } => Moving::Ring(Ring::new(&self.gfx, p, width * k, radius * k, t.text.alpha(TRACK))?),
                     Live::Meter { .. } => Moving::Meter(Meter::new(&self.gfx, p, t.r.upto(at.h / 2.0) * k, t.fill)?),
+                    Live::Line(_) => Moving::Line(Line::new(&self.gfx, p)?),
                     Live::Thumb { .. } | Live::Knob { .. } => Moving::Slab(Frame::new(&self.gfx, (self.size.0 * k, self.size.1 * k), 0.0, t.accent)?),
                 };
                 let below = |l: &Live| if matches!(l, Live::Thumb { .. }) { &self.under } else { &self.moving };
@@ -299,6 +306,11 @@ impl Sheet {
             }
             (m.at, m.now) = (*at, l.clone());
             match (&m.thing, l) {
+                (Moving::Line(v), Live::Line(l)) => {
+                    v.place(px(*at, k))?;
+                    let look = LineLook { wide: l.w * k, radius: t.r.upto(at.h / 2.0) * k, share: l.share, busy: l.busy, color: t.tone(l.tone), track: t.text.alpha(TRACK) };
+                    v.set(&self.gfx, look, self.motion.follow().filter(|_| lively), time(fresh, 160))?;
+                }
                 (Moving::Dance(d), Live::Dance { on }) => d.set(&self.gfx, *on, lively, if *on { t.accent } else { t.dim })?,
                 (Moving::Flow(f), Live::Flow { share, on }) => {
                     f.reach(*share)?;
@@ -319,6 +331,7 @@ impl Sheet {
                     let col = match l {
                         Live::Knob { on: false, .. } => t.text,
                         Live::Knob { .. } => t.on_accent,
+                        Live::Thumb { soft: true, .. } => t.open,
                         _ => t.accent,
                     };
                     f.color(&self.gfx, col)?;

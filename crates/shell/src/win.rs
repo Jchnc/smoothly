@@ -35,6 +35,8 @@ pub enum Cursor {
     Slide,
     /// Something is being carried.
     Carry,
+    /// A point of the screen is being chosen.
+    Cross,
 }
 impl Cursor {
     fn show(self) {
@@ -44,6 +46,7 @@ impl Cursor {
             Cursor::Text => IDC_IBEAM,
             Cursor::Slide => IDC_SIZEWE,
             Cursor::Carry => IDC_SIZEALL,
+            Cursor::Cross => IDC_CROSS,
         };
         unsafe {
             if let Ok(c) = LoadCursorW(None, name) {

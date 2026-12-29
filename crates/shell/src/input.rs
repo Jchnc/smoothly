@@ -1,5 +1,5 @@
 //! What the mouse and the keyboard do.
-use crate::act::{Act, Choice, Panel, PowerAct, Switch};
+use crate::act::{Act, Choice, Effect, Panel, PowerAct, Switch};
 use crate::app::file_of_settings;
 use crate::app::{App, Grip, Guest, Held, Tick};
 use crate::drop;
@@ -8,13 +8,14 @@ use crate::install;
 use crate::lang::t;
 use crate::modules::menu::{Menu, Of, Ties};
 use crate::modules::switcher::Switcher;
-use crate::modules::{pill, start, start::Goal};
+use crate::modules::{jobs, pill, start, start::Goal};
 use crate::place::{self, Aim};
 use crate::screen::Id;
 use crate::win::{self, Button, Cursor, Ev, Ime};
 use smoothly_core::commands::{Command, Step};
 use smoothly_core::edit::Move;
-use smoothly_core::settings::{Island, Look, Row};
+use smoothly_core::jobs::{From, Jobs};
+use smoothly_core::settings::{flip, Island, Look, Row};
 use smoothly_core::tasks;
 use smoothly_platform::keys::{self, Key};
 use smoothly_platform::util::{self, session};
@@ -220,6 +221,7 @@ impl App {
     fn rest(&mut self) {
         let app = self.hover.as_ref().and_then(|(s, h)| match &h.zone.act {
             Act::App(id) if h.id == Id::Island(Island::Apps) => Some((*s, id.clone())),
+            Act::Jobs => Some((*s, jobs::ALL.to_string())),
             _ => None,
         });
         if self.clicked.is_some() && self.clicked.as_ref() != app.as_ref().map(|a| &a.1) {
@@ -233,7 +235,7 @@ impl App {
                 self.wanted = None;
             } else if self.wanted.as_ref() != Some(&app) {
                 // One without windows has nothing to show; what is open has to go nevertheless.
-                if self.m.apps.windows_of(&app.1).is_empty() {
+                if !self.shows(&app.1) {
                     self.wanted = None;
                     self.cancel(Tick::Preview);
                     if self.shown.previews.is_some() {
@@ -658,6 +660,14 @@ impl App {
                 self.m.apps.windows_of(&id).iter().for_each(|w| wins::close(w.hwnd));
                 self.after(Tick::Windows, 300);
             }
+            Act::Jobs => {
+                let from = Jobs::first(&jobs::seen(&self.m)).map(|j| j.from.clone());
+                match from {
+                    Some(From::Window(h)) => self.act(Act::Window(h), screen),
+                    Some(From::Agent(id)) => self.act(Act::Agent(id), screen),
+                    None => {}
+                }
+            }
             Act::TaskManager => {
                 self.close(false);
                 self.open_file(util::system("Taskmgr.exe"));
@@ -718,8 +728,12 @@ impl App {
                 }
             }
             Act::Tab(t) => self.m.options.tab = t,
+            Act::Effect(e) => self.m.options.effect = e,
             Act::Settings(tab) => {
                 self.m.options.tab = tab;
+                if self.shown.panel.is_some_and(|p| p.1 == Panel::Tools) {
+                    self.m.options.effect = Effect::Tools;
+                }
                 let open = self.shown.panel.map(|p| p.1);
                 if open != Some(Panel::Settings) {
                     self.m.options.from = open;
@@ -741,6 +755,14 @@ impl App {
             Act::AllScreens => self.m.controls.all ^= true,
             Act::Switch(s) => self.switch(s),
             Act::Power(p) => self.power(p),
+
+            Act::Tool(which) => self.tool(which, screen),
+            Act::Shot(s) => self.m.tools.shot = s,
+            Act::Awake(minutes) => self.stay_awake(minutes),
+            Act::ReadCode => self.read_code(),
+            Act::MakeCode => self.make_code(),
+            Act::Recent(which) => self.again(which),
+            Act::Draw => self.draw(),
 
             Act::Note(id) => self.open_note(id),
             Act::Dismiss(id) => self.dismiss(id),
@@ -813,6 +835,24 @@ impl App {
                     s.usual_islands(&name, primary);
                 }
             }
+            Choice::TasksOn => s.tasks.on ^= true,
+            Choice::TasksPlace(p) => s.tasks.place = p,
+            Choice::TasksShow(w) => flip(&mut s.tasks.shows, w),
+            Choice::TasksDone => s.tasks.done ^= true,
+            Choice::RestOn => s.rest.on ^= true,
+            Choice::RestShow(g) => flip(&mut s.rest.shows, g),
+            Choice::RestScreens(w) => s.rest.screens = w,
+            Choice::RestVideo => s.rest.waits_for_video ^= true,
+            Choice::RestOled => s.rest.oled ^= true,
+            Choice::LightOn => s.light.on ^= true,
+            Choice::LightTone(x) => s.light.tone = x,
+            Choice::LightAll(all) => s.light.all = all,
+            Choice::LightGames => s.light.rests_in_games ^= true,
+            Choice::LightBattery => s.light.rests_on_battery ^= true,
+            Choice::ToolsWide(w) => s.tools.wide = w,
+            Choice::ToolPin(x) => s.tools.pin(x),
+            Choice::ToolKeys => s.tools.keys ^= true,
+            Choice::ToolSave => s.tools.save ^= true,
             Choice::Updates => s.updates.auto ^= true,
             Choice::Autostart => {}
         });
@@ -1147,6 +1187,7 @@ impl App {
                     }
                 }
             }
+            Key::Tool(which) => self.tool(which, here),
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => self.mute(),

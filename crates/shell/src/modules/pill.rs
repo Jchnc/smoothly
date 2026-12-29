@@ -19,6 +19,8 @@ const END: f32 = 16.0;
 pub enum Flash {
     Volume,
     Message(Icon, String),
+    /// A picture was taken, so large. It can be drawn on.
+    Shot(u32, u32),
 }
 
 #[derive(Default)]
@@ -34,6 +36,7 @@ pub struct Pill {
 pub enum Shows {
     Volume,
     Message,
+    Shot,
     Agent,
     Note,
     /// The card says the rest; this leads to it.
@@ -50,6 +53,7 @@ pub fn shows(m: &Model) -> Shows {
     match &m.pill.flash {
         Some(Flash::Volume) => return Shows::Volume,
         Some(Flash::Message(..)) => return Shows::Message,
+        Some(Flash::Shot(..)) => return Shows::Shot,
         None => {}
     }
     let something = agent(m).is_some() || !m.notes.toasts.is_empty();
@@ -73,6 +77,7 @@ fn act(m: &Model, s: Shows) -> Act {
     };
     match s {
         Shows::Volume => Act::Toggle(Panel::Controls),
+        Shows::Shot => Act::Draw,
         Shows::Agent => Act::Toggle(Panel::Ai),
         Shows::Details => agent(m).map_or_else(newest, |a| Act::Agent(a.id.clone())),
         Shows::Note => newest(),
@@ -85,18 +90,20 @@ const LEFT: f32 = 47.0;
 /// Around the cover, and around the sign of the timer.
 const RING: smoothly_core::Rect = rect(6.2, 6.2, 35.6, 35.6);
 
-pub fn page(cx: Cx) -> Page {
+/// `w` is all the room there is: less than usual when there is something beside it.
+pub fn page<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
     let m = cx.m;
     let s = shows(m);
     let (outer, r) = (cx.t().r.pill(RING.w / 2.0), cx.t().r);
     // As far within the ring as its edges are from it.
     let within = r.within(outer, 4.0);
-    let mut page = Page::new(WIDTH, BAR);
+    let mut page = Page::new(w, BAR);
     let act = act(m, s);
     let open = cx.open(Panel::Music);
-    let inner = WIDTH - 12.0;
+    let inner = w - 12.0;
     let name = match s {
         Shows::Volume => t("Volumen", "Volume"),
+        Shows::Shot => t("Dibujar encima", "Draw on it"),
         Shows::Agent => t("Un agente te espera", "An agent waits for you"),
         Shows::Note | Shows::Details => t("Notificación", "Notification"),
         Shows::Timer => t("Temporizador", "Timer"),
@@ -146,6 +153,18 @@ pub fn page(cx: Cx) -> Page {
             if let Some(Flash::Message(icon, text)) = &m.pill.flash {
                 sign(&mut page, *icon);
                 words(&mut page, text.clone(), END);
+            }
+        }
+        Shows::Shot => {
+            sign(&mut page, Icon::Picture);
+            let w = tag(&mut page, t("Dibujar", "Draw"));
+            if let Some(Flash::Shot(a, b)) = m.pill.flash {
+                let size = format!("{a} × {b}");
+                page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - w, 36.0), size.clone(), move |ui| {
+                    let w = ui.area().w;
+                    ui.text(t("Copiada", "Copied"), rect(0.0, 1.0, w, 17.0), TextStyle::new(13.0, 500, ui.t.text));
+                    ui.text(&size, rect(0.0, 18.0, w, 17.0), TextStyle::new(12.0, 400, ui.t.dim));
+                });
             }
         }
         Shows::Agent => {

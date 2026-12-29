@@ -1,7 +1,7 @@
 //! The apps: those that are pinned and those that run.
 use super::Cx;
 use crate::act::Act;
-use crate::ui::{Art, Page};
+use crate::ui::{Art, Line, Live, Page, Tone};
 use smoothly_compose::TextStyle;
 use smoothly_core::tasks::{self, Shortcut, Task};
 use smoothly_core::theme::{BAR, BUTTON, ISLAND_PAD};
@@ -129,7 +129,12 @@ pub fn island(cx: Cx) -> Page {
         let words = rect(at.x + 38.0, at.y, at.w - 48.0, at.h);
         // Twice is enough to read it. Something that never rests at the edge of one's sight is tiring.
         let passes = cx.pass(&mut page, words, &name, TextStyle::new(13.0, 500, cx.t().text), named, Some(2));
-        page.part(at, (task.id.clone(), art.key(), name.clone(), active, running, (several, named, passes)), move |ui| {
+        // The line under it says that it runs, and how far it is with what it does.
+        let rests = running.then(|| Line { w: if active { 14.0 } else { [4.0, 9.0][several as usize] }, share: None, busy: false, tone: if active { Tone::Accent } else { Tone::Dim } });
+        if let Some(l) = super::jobs::of_app(cx.m, &task.id).or(rests) {
+            page.live.push((rect(at.x + 7.0, at.bottom() - 3.0, 22.0, 3.0), Live::Line(l)));
+        }
+        page.part(at, (task.id.clone(), art.key(), name.clone(), active, (named, passes)), move |ui| {
             let (a, t) = (ui.area(), ui.t);
             if active {
                 ui.p.fill(a, t.r.button, t.fill);
@@ -138,16 +143,6 @@ pub fn island(cx: Cx) -> Page {
             ui.art(&art, mark, t.r.icon);
             if named && !passes {
                 ui.text(&name, rect(38.0, 0.0, a.w - 48.0, a.h), TextStyle::new(13.0, 500, t.text));
-            }
-            if running {
-                let w = if active {
-                    14.0
-                } else if several {
-                    9.0
-                } else {
-                    4.0
-                };
-                ui.p.fill(rect(mark.cx() - w / 2.0, a.h - 3.0, w, 3.0), 1.5, if active { t.accent } else { t.dim });
             }
             ui.zone(a, t.r.button, Act::App(task.id.clone()), &name);
         });

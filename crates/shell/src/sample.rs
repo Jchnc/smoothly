@@ -62,6 +62,19 @@ fn tile(g: &Gfx, colour: u32, i: Icon) -> Pixels {
     })
 }
 
+/// What somebody has done with the tools.
+pub fn tools(g: &Gfx) -> crate::modules::tools::Tools {
+    let seen = picture(g, 320, 200, |p| wallpaper(p, rect(0.0, 0.0, 320.0, 200.0)));
+    let says = "https://example.com/menu".to_string();
+    crate::modules::tools::Tools {
+        last: Some(crate::modules::tools::Last { file: Some("x.png".into()), small: Some(shared(seen)) }),
+        color: Some(0xe27a58),
+        text: Some(t("Reunión a las 4, sala norte. Llevar el informe.", "Meeting at 4, north room. Bring the report.").into()),
+        code: smoothly_platform::read::encode(&says).map(|c| (c, says)),
+        ..Default::default()
+    }
+}
+
 /// A quiet evening over a lake: something to see the glass against.
 pub fn wallpaper(p: &Painter, a: Rect) {
     // Drawn on 1180 × 738, and cut where the screen has another shape.
@@ -240,6 +253,21 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
     m.pictures.put(r"preview:D:\Projects\PLAN.md".into(), Some(doc));
     m.pictures.put(r"preview:D:\Pictures\lake.png".into(), Some(picture(g, 256, 160, |p| wallpaper(p, rect(0.0, 0.0, 256.0, 160.0)))));
     m
+}
+
+/// Something of every kind that takes a while: a download, a copy, an agent, and one that went wrong.
+pub fn jobs(m: &mut Model) {
+    use smoothly_core::jobs::Said;
+    use smoothly_core::settings::Work;
+    let files = t("Explorador", "Files");
+    m.media.now = 60_000;
+    for (h, app, work, share) in [(2, "Chrome", Work::Downloads, 0.38), (4, "Steam", Work::Downloads, 0.72), (9, files, Work::Copies, 0.9)] {
+        let who = || (app.to_string(), work, String::new());
+        m.jobs.hear(h, Said::Share(share * 0.5), 30_000, who);
+        m.jobs.hear(h, Said::Share(share), 60_000, who);
+    }
+    m.jobs.hear(4, Said::Failed, 59_000, || (String::new(), Work::Downloads, String::new()));
+    m.jobs.agents("T3 Code", 10_000, &[("1".into(), t("Construir la barra", "Build the bar").into())], &[]);
 }
 
 /// Four that differ: from a person, with a code, from a site, and a plain one.

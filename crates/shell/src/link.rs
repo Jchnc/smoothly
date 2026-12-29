@@ -51,6 +51,16 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     /// Something was written in our own folder, by us or by somebody else.
     DataChanged,
+    /// What can be heard, from the deep to the high.
+    Beat([f32; 5]),
+    /// A picture of the screen is on the clipboard, and in a file.
+    Shot(Option<crate::toolbox::Taken>),
+    /// The words that were in a part of the screen, if there were any.
+    Words(Option<String>),
+    /// What a code on the screen says.
+    Code(Option<String>),
+    /// Where the film is, if there is one.
+    Filmed(Option<PathBuf>),
     /// How far a new version has come, and whether somebody asked for it.
     Update(smoothly_core::update::State, bool),
     /// Something nobody waits for.
@@ -86,7 +96,7 @@ impl Link {
         let me = Mutex::new(self.clone());
         Arc::new(move |v| me.lock().unwrap_or_else(|e| e.into_inner()).send(wrap(v)))
     }
-    fn job(&self, name: &str, f: impl FnOnce(&Link) + Send + 'static) {
+    pub fn job(&self, name: &str, f: impl FnOnce(&Link) + Send + 'static) {
         let link = self.clone();
         thread(name, move || f(&link));
     }

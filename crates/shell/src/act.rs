@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language, Pace, Stat};
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tone, Tool, Which, Work};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -11,6 +11,7 @@ pub enum Panel {
     Controls,
     /// Programs that work in the background.
     Tray,
+    Tools,
     Calendar,
     Settings,
 }
@@ -35,6 +36,14 @@ pub enum PowerAct {
     ShutDown,
 }
 
+/// What a picture or a film is taken of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Shot {
+    #[default]
+    Area,
+    Window,
+    Screen,
+}
 /// What unfolds in a panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fold {
@@ -49,8 +58,18 @@ pub enum Tab {
     Look,
     Islands,
     Bar,
+    Effects,
     Notices,
     System,
+}
+/// What the page about effects is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Effect {
+    #[default]
+    Tasks,
+    Rest,
+    Light,
+    Tools,
 }
 
 /// A setting that is a number.
@@ -60,6 +79,12 @@ pub enum Knob {
     Gap,
     Tint,
     Size,
+    /// How long something has to take to be shown.
+    TaskAfter,
+    /// How long nobody has to be there, and how much darker the bar is then.
+    RestAfter,
+    RestDim,
+    LightStrength,
 }
 /// A setting that is one of a few, or that is on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -86,6 +111,26 @@ pub enum Choice {
     Stay(u8),
     /// On the screen the settings are about.
     Island(Island),
+    TasksOn,
+    TasksPlace(Spot),
+    TasksShow(Work),
+    TasksDone,
+    RestOn,
+    RestShow(Glimpse),
+    RestScreens(Which),
+    RestVideo,
+    RestOled,
+    LightOn,
+    LightTone(Tone),
+    /// Every island, or the one with the music.
+    LightAll(bool),
+    LightGames,
+    LightBattery,
+    /// Whether those that are pinned are on the bar.
+    ToolsWide(bool),
+    ToolPin(Tool),
+    ToolKeys,
+    ToolSave,
     /// The look of the design.
     UsualLook,
     /// The islands of the design, in their order.
@@ -108,6 +153,8 @@ pub enum Act {
     Admin(String),
     CloseApp(String),
     TaskManager,
+    /// Go to what takes a while.
+    Jobs,
     /// Hide all windows, or bring them back.
     Desktop,
     /// With the rights of an administrator, or without.
@@ -140,6 +187,18 @@ pub enum Act {
     Switch(Switch),
     Tray(usize),
     Power(PowerAct),
+    // Tools.
+    Tool(Tool),
+    Shot(Shot),
+    /// Stay awake for so many minutes, or until this is asked for again.
+    Awake(Option<u32>),
+    /// Look for a code on the screens, or make one of what was copied.
+    ReadCode,
+    MakeCode,
+    /// Take what this tool brought last once more.
+    Recent(Tool),
+    /// Draw on the last capture.
+    Draw,
     // Notifications.
     Note(u32),
     Dismiss(u32),
@@ -149,6 +208,7 @@ pub enum Act {
     Turn(Knob),
     Choose(Choice),
     Tab(Tab),
+    Effect(Effect),
     /// Open the settings on this page.
     Settings(Tab),
     /// Make one piece of glass of two neighbours on a screen, or two of one.

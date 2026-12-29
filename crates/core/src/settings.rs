@@ -63,6 +63,8 @@ pub enum Island {
     Pill,
     Performance,
     Ai,
+    /// Captures, colours and the like.
+    Tools,
     /// What a file or a program of the user's says.
     Custom,
     /// Programs that work in the background.
@@ -71,10 +73,16 @@ pub enum Island {
     Clock,
     /// The strip at the end that clears the desktop.
     Desktop,
+    /// What takes a while, beside the music. It comes and goes by itself and is in no file.
+    #[serde(skip)]
+    Bubble,
+    /// The one piece there is while nobody is at the computer.
+    #[serde(skip)]
+    Rest,
 }
 impl Island {
     /// Those everybody has, in their usual order.
-    pub const ALL: [Island; 9] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tray, Island::Controls, Island::Clock, Island::Desktop];
+    pub const ALL: [Island; 10] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tools, Island::Tray, Island::Controls, Island::Clock, Island::Desktop];
 }
 
 /// The islands of a screen from left to right, and which of them share one piece of glass.
@@ -351,6 +359,179 @@ impl Default for Keys {
     }
 }
 
+/// Something that takes a while.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Work {
+    Downloads,
+    Copies,
+    Agents,
+    Builds,
+}
+impl Work {
+    pub const ALL: [Work; 4] = [Work::Downloads, Work::Copies, Work::Agents, Work::Builds];
+}
+/// Where such things are to be seen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Spot {
+    /// The line under the app that works fills up.
+    #[default]
+    App,
+    /// A bubble beside the music.
+    Bubble,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tasks {
+    pub on: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub place: Spot,
+    #[serde(deserialize_with = "lenient")]
+    pub shows: Vec<Work>,
+    /// Only what takes longer than so many seconds.
+    pub after: f32,
+    /// Say for a moment that it is done.
+    pub done: bool,
+}
+impl Default for Tasks {
+    fn default() -> Self {
+        Tasks { on: true, place: Spot::App, shows: Work::ALL.to_vec(), after: 5.0, done: true }
+    }
+}
+
+/// Where the light of the music has its colour from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Cover,
+    Accent,
+}
+/// The bar breathes with the music.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Light {
+    pub on: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub tone: Tone,
+    /// Every island, and not only the one with the music.
+    pub all: bool,
+    /// 0.1 to 1.
+    pub strength: f32,
+    /// Not while playing.
+    pub rests_in_games: bool,
+    /// Not without the cable.
+    pub rests_on_battery: bool,
+}
+impl Default for Light {
+    fn default() -> Self {
+        Light { on: false, tone: Tone::Cover, all: true, strength: 0.6, rests_in_games: true, rests_on_battery: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Which {
+    #[default]
+    All,
+    Main,
+    Others,
+}
+/// What there is to be seen besides the time while nobody is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Glimpse {
+    Music,
+    Date,
+    Notices,
+}
+impl Glimpse {
+    pub const ALL: [Glimpse; 3] = [Glimpse::Music, Glimpse::Date, Glimpse::Notices];
+}
+/// After a while without mouse and keyboard the islands become one quiet piece.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rest {
+    pub on: bool,
+    pub minutes: f32,
+    #[serde(deserialize_with = "lenient")]
+    pub shows: Vec<Glimpse>,
+    #[serde(deserialize_with = "lenient")]
+    pub screens: Which,
+    /// How much darker it is, 0 to 0.6.
+    pub dim: f32,
+    /// Not while a film or a game runs.
+    pub waits_for_video: bool,
+    /// Moves by a few pixels now and then.
+    pub oled: bool,
+}
+impl Default for Rest {
+    fn default() -> Self {
+        Rest { on: false, minutes: 3.0, shows: Glimpse::ALL.to_vec(), screens: Which::All, dim: 0.0, waits_for_video: true, oled: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tool {
+    Capture,
+    Record,
+    /// Copies words from a picture.
+    Text,
+    Color,
+    Measure,
+    Zoom,
+    /// QR codes.
+    Code,
+    /// The computer does not go to sleep.
+    Awake,
+}
+impl Tool {
+    pub const ALL: [Tool; 8] = [Tool::Capture, Tool::Record, Tool::Text, Tool::Color, Tool::Measure, Tool::Zoom, Tool::Code, Tool::Awake];
+}
+/// So many tools have a button of their own on the bar at most.
+pub const PINNED: usize = 3;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tools {
+    /// Those that are pinned are on the bar too.
+    pub wide: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub pinned: Vec<Tool>,
+    /// Win + Shift + a letter.
+    pub keys: bool,
+    /// Captures are kept among the pictures, and not only copied.
+    pub save: bool,
+}
+impl Default for Tools {
+    fn default() -> Self {
+        Tools { wide: false, pinned: vec![Tool::Capture, Tool::Color], keys: true, save: true }
+    }
+}
+impl Tools {
+    /// Pin one, or no longer. The first one makes room when there are too many.
+    pub fn pin(&mut self, t: Tool) {
+        match self.pinned.iter().position(|x| *x == t) {
+            Some(at) => drop(self.pinned.remove(at)),
+            None => {
+                self.pinned.push(t);
+                let more = self.pinned.len().saturating_sub(PINNED);
+                self.pinned.drain(..more);
+            }
+        }
+    }
+}
+
+/// Put it in a list, or take it out.
+pub fn flip<T: PartialEq + Ord>(all: &mut Vec<T>, one: T) {
+    match all.iter().position(|x| *x == one) {
+        Some(at) => drop(all.remove(at)),
+        None => all.push(one),
+    }
+    all.sort();
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Updates {
@@ -376,6 +557,14 @@ pub struct Settings {
     pub clock: Clock,
     #[serde(deserialize_with = "lenient")]
     pub keys: Keys,
+    #[serde(deserialize_with = "lenient")]
+    pub tasks: Tasks,
+    #[serde(deserialize_with = "lenient")]
+    pub light: Light,
+    #[serde(deserialize_with = "lenient")]
+    pub rest: Rest,
+    #[serde(deserialize_with = "lenient")]
+    pub tools: Tools,
     #[serde(deserialize_with = "lenient")]
     pub updates: Updates,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
@@ -406,6 +595,21 @@ impl Settings {
         within(&mut self.look.tint, 0.3, 0.95, 0.7);
         within(&mut self.bar.gap, 0.0, 24.0, 8.0);
         within(&mut self.notices.seconds, 2.0, 30.0, 5.0);
+        within(&mut self.tasks.after, 0.0, 30.0, 5.0);
+        within(&mut self.light.strength, 0.1, 1.0, 0.6);
+        within(&mut self.rest.minutes, 1.0, 30.0, 3.0);
+        within(&mut self.rest.dim, 0.0, 0.6, 0.0);
+        self.tasks.shows.sort();
+        self.tasks.shows.dedup();
+        self.rest.shows.sort();
+        self.rest.shows.dedup();
+        let mut seen = vec![];
+        self.tools.pinned.retain(|t| {
+            !seen.contains(t) && seen.len() < PINNED && {
+                seen.push(*t);
+                true
+            }
+        });
         self.custom.every = self.custom.every.clamp(2, 86400);
         if self.bar.islands.is_empty() {
             self.bar.islands = Island::ALL.to_vec();
@@ -520,7 +724,8 @@ mod tests {
     #[test]
     fn neighbours_share_glass_and_part_again() {
         use Island::*;
-        let mut r = Row { islands: Island::ALL.to_vec(), joined: vec![] };
+        let all = || Island::ALL.into_iter().filter(|i| *i != Tools).collect::<Vec<_>>();
+        let mut r = Row { islands: all(), joined: vec![] };
         r.join(Performance, Ai);
         r.join(Ai, Tray);
         assert_eq!(r.block(Tray), [Performance, Ai, Tray]);
@@ -538,7 +743,7 @@ mod tests {
         r.join(Tray, Controls);
         r.toggle(Clock);
         r.toggle(Clock);
-        assert_eq!(r.islands, Island::ALL);
+        assert_eq!(r.islands, all());
         r.cut(Ai, Tray);
         assert_eq!((r.block(Ai), r.block(Tray)), (vec![Performance, Ai], vec![Tray, Controls]));
     }
@@ -586,6 +791,27 @@ mod tests {
         s.toggle_stat(Stat::Vram);
         assert_eq!(s.bar.stats, [Stat::Vram, Stat::Network]);
         assert_eq!(Settings::parse("[bar]\nstats = []").bar.stats, Stat::USUAL);
+    }
+    #[test]
+    fn what_is_new_stays_within_reason_and_survives_the_file() {
+        let s = Settings::parse("[tasks]\nplace = \"moon\"\nshows = [\"builds\", \"copies\", \"copies\"]\nafter = 99\n[rest]\ndim = 3\nminutes = 0\n[light]\nstrength = nan");
+        assert_eq!((s.tasks.place, s.tasks.after, s.rest.dim, s.rest.minutes, s.light.strength), (Spot::App, 30.0, 0.6, 1.0, 0.6));
+        assert_eq!(s.tasks.shows, [Work::Copies, Work::Builds]);
+        assert_eq!(Settings::parse(&s.text()), s);
+        // Nothing but the tasks shows up without having been asked for.
+        let s = Settings::default();
+        assert!(s.tasks.on && !s.light.on && !s.rest.on);
+    }
+    #[test]
+    fn no_more_than_three_tools_are_pinned() {
+        let mut t = Tools::default();
+        t.pin(Tool::Zoom);
+        t.pin(Tool::Awake);
+        assert_eq!(t.pinned, [Tool::Color, Tool::Zoom, Tool::Awake]);
+        t.pin(Tool::Zoom);
+        assert_eq!(t.pinned, [Tool::Color, Tool::Awake]);
+        let s = Settings::parse("[tools]\npinned = [\"zoom\", \"zoom\", \"text\", \"color\", \"code\"]");
+        assert_eq!(s.tools.pinned, [Tool::Zoom, Tool::Text, Tool::Color]);
     }
     #[test]
     fn commands_are_the_usual_ones_until_there_are_others() {

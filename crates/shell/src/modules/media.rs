@@ -16,6 +16,8 @@ use std::sync::Arc;
 pub struct Media {
     pub track: Option<Track>,
     cover: Option<(Arc<Pixels>, Rc<Bitmap>, Rc<Bitmap>)>,
+    /// The colour of the cover, as light.
+    pub tone: Option<Color>,
     /// While the position is dragged: where to, 0–1.
     pub seeking: Option<f32>,
     /// The clock of the timer, in milliseconds.
@@ -28,10 +30,11 @@ impl Media {
             Some(p) => {
                 // A tiny blurred copy is enough for the ground behind it.
                 let mut small = p.shrink(48, (48 * p.h / p.w.max(1)).max(1));
+                self.tone = tone(&small);
                 small.blur(5);
                 self.cover = Some((p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()), Bitmap::new(small.w, small.h, small.bgra)));
             }
-            None => self.cover = None,
+            None => (self.cover, self.tone) = (None, None),
         }
         self.track = t;
     }
@@ -55,6 +58,27 @@ impl Media {
     pub fn share(&self) -> f32 {
         self.track.as_ref().filter(|t| t.duration > 0.0).map_or(0.0, |t| (self.position() / t.duration) as f32)
     }
+}
+
+/// The colour that a picture is remembered by, bright enough to be light. Not there: it has none.
+fn tone(p: &Pixels) -> Option<Color> {
+    // By hue, so two colours do not make a brown one.
+    let mut hues = [(0.0f32, [0.0f32; 3]); 12];
+    for c in p.bgra.as_chunks::<4>().0 {
+        let [b, g, r] = [c[0], c[1], c[2]].map(|v| v as f32 / 255.0);
+        let (h, s, l) = Color { r, g, b, a: 1.0 }.hsl();
+        let weight = s * (1.0 - (2.0 * l - 1.0).abs());
+        let at = &mut hues[(h / 30.0) as usize % 12];
+        at.0 += weight;
+        [r, g, b].into_iter().zip(&mut at.1).for_each(|(v, sum)| *sum += v * weight);
+    }
+    let (weight, sum) = hues.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    if weight < p.bgra.len() as f32 / 4.0 * 0.02 {
+        return None;
+    }
+    let [r, g, b] = sum.map(|v| v / weight);
+    let (h, s, l) = Color { r, g, b, a: 1.0 }.hsl();
+    Some(Color::from_hsl(h, s.max(0.55), l.clamp(0.55, 0.72)))
 }
 
 /// What stands for a song without a picture.
@@ -147,4 +171,17 @@ pub fn panel(cx: Cx) -> Page {
     });
     page.h = y + 60.0;
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_cover_is_remembered_by_its_strongest_colour() {
+        let paint = |all: &[[u8; 4]]| Pixels { w: all.len() as u32, h: 1, bgra: all.concat() };
+        // Much grey, some red, a little blue.
+        let t = tone(&paint(&[[90, 90, 90, 255], [90, 90, 90, 255], [20, 20, 200, 255], [20, 20, 200, 255], [200, 20, 20, 255]])).unwrap();
+        assert!(t.r > 0.7 && t.b < 0.6 && t.g < 0.6);
+        assert_eq!(tone(&paint(&[[128, 128, 128, 255], [10, 10, 10, 255]])), None);
+    }
 }

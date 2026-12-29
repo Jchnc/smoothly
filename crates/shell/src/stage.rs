@@ -5,18 +5,20 @@ use crate::lang::t as tr;
 use crate::modules::menu::{Menu, Of};
 use crate::modules::{notes::Toast, pill::Flash, Model};
 use crate::screen::{Screen, View};
+use crate::snip::{Aim, Snip, Use};
+use crate::win::{Button, Ev};
 use crate::{place::Room, sample, win};
 use smoothly_compose::Gfx;
 use smoothly_core::rect;
-use smoothly_core::settings::{Alerts, Island, Language};
+use smoothly_core::settings::{Alerts, Island, Language, Spot};
 use smoothly_core::theme::Theme;
 use smoothly_motion::{Motion, Speed, Style};
 use smoothly_platform::image::{save_png, Pixels};
+use smoothly_platform::screen;
 use smoothly_platform::util::{self, hwnd, Monitor};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use windows::core::*;
-use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Vector2;
@@ -35,7 +37,7 @@ struct Shown {
 type Step = (&'static str, fn(&mut Model, &mut Shown), &'static [u64]);
 
 /// What happens, and after how many milliseconds pictures are taken.
-const STEPS: [Step; 21] = [
+const STEPS: &[Step] = &[
     ("rest", |_, _| {}, &[500]),
     ("start", |_, s| s.panel = Some(Panel::Start), &[30, 90, 180, 600]),
     ("start-to-music", |_, s| s.panel = Some(Panel::Music), &[60, 600]),
@@ -43,10 +45,11 @@ const STEPS: [Step; 21] = [
     ("controls", |_, s| s.panel = Some(Panel::Controls), &[90, 600]),
     ("performance", |_, s| s.panel = Some(Panel::Performance), &[700]),
     ("ai", |_, s| s.panel = Some(Panel::Ai), &[700]),
+    ("tools", |_, s| s.panel = Some(Panel::Tools), &[90, 700]),
     ("calendar", |_, s| s.panel = Some(Panel::Calendar), &[700]),
     ("settings", |_, s| s.panel = Some(Panel::Settings), &[90, 700]),
     ("menu-on-panel", |_, s| (s.panel, s.menu) = (Some(Panel::Start), Some(Menu { of: Of::App("Chrome".into()), x: 420.0, bottom: 500.0 })), &[700]),
-    ("menu", |_, s| (s.panel, s.menu) = (None, Some(Menu { of: Of::Bar(Default::default()), x: 700.0, bottom: 640.0 })), &[90, 600]),
+    ("menu", |_, s| (s.panel, s.menu) = (None, Some(Menu { of: Of::Bar(Default::default()), x: 700.0, bottom: 640.0 })), &[40, 90, 600]),
     (
         "note",
         |m, s| {
@@ -88,6 +91,37 @@ const STEPS: [Step; 21] = [
         },
         &[60, 600],
     ),
+    (
+        "jobs-app",
+        |m, s| {
+            s.previews = None;
+            sample::jobs(m);
+        },
+        &[60, 500],
+    ),
+    ("jobs-bubble", |m, _| m.settings.tasks.place = Spot::Bubble, &[30, 80, 160, 600]),
+    ("jobs-card", |_, s| s.previews = Some(crate::modules::jobs::ALL.into()), &[60, 700]),
+    (
+        "jobs-over",
+        |m, s| {
+            s.previews = None;
+            m.settings.tasks.on = false;
+        },
+        &[60, 160, 600],
+    ),
+    ("asleep", |m, _| m.rest.screens = vec![1], &[40, 100, 200, 700]),
+    ("told", |m, _| m.rest.notice = Some(3), &[60, 600]),
+    ("awake", |m, _| m.rest = Default::default(), &[30, 80, 160, 700]),
+    ("light", |m, _| m.settings.light.on = true, &[300]),
+];
+
+/// The tools that lie over the screen, and where the pointer goes.
+type Drag = (&'static str, Aim, &'static [(i32, i32)]);
+const SNIPS: &[Drag] = &[
+    ("snip-area", Aim::Area(Use::Capture), &[(300, 180), (420, 260), (760, 430)]),
+    ("snip-color", Aim::Color, &[(880, 150)]),
+    ("snip-measure", Aim::Measure, &[(560, 677)]),
+    ("snip-measure-drag", Aim::Measure, &[(500, 200), (690, 250)]),
 ];
 
 type Scene = (u64, fn(&mut Model, &mut Shown));
@@ -141,22 +175,7 @@ fn view<'v>(m: &'v Model, s: &'v Shown) -> View<'v> {
 
 /// What can be seen in a part of the desktop.
 fn capture(x: i32, y: i32, w: i32, h: i32) -> Option<Pixels> {
-    unsafe {
-        let screen = GetDC(None);
-        let dc = CreateCompatibleDC(Some(screen));
-        let bits = CreateCompatibleBitmap(screen, w, h);
-        let old = SelectObject(dc, bits.into());
-        let ok = BitBlt(dc, 0, 0, w, h, Some(screen), x, y, SRCCOPY).is_ok();
-        SelectObject(dc, old);
-        let p = smoothly_platform::image::from_hbitmap(bits);
-        let _ = DeleteObject(bits.into());
-        let _ = DeleteDC(dc);
-        ReleaseDC(None, screen);
-        p.filter(|_| ok).map(|mut p| {
-            p.bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|c| c[3] = 255);
-            p
-        })
-    }
+    screen::grab(screen::Area::new(x, y, w, h))
 }
 
 /// Let messages through until then, and finish what has arrived meanwhile.
@@ -253,16 +272,42 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
     for (name, step, times) in STEPS {
         step(&mut m, &mut shown);
         m.panel = shown.panel;
+        m.peek = shown.previews.clone();
         m.pill.covered = matches!(shown.panel, Some(Panel::Start | Panel::Music | Panel::Performance)) || shown.previews.is_some() || shown.switcher;
         let since = Instant::now();
         screen.update(view(&m, &shown))?;
+        screen.beat(&[0.9, 0.7, 0.8, 0.5, 0.6], Duration::from_millis(120));
         log += &format!("{name}: {:.2} ms, {} parts so far\n", since.elapsed().as_secs_f32() * 1000.0, screen.painted());
-        for ms in times {
+        for ms in *times {
             wait(&mut screen, since + Duration::from_millis(*ms));
             if let Some(p) = capture(at.x, at.y, w, h) {
                 save_png(&dir.join(format!("{name}-{ms:03}.png")), &p)?;
             }
         }
+    }
+    // What the tools show over it. The desktop ends where the picture does.
+    for (name, aim, path) in SNIPS {
+        let to = |(x, y): (i32, i32)| (at.x + (x as f32 * scale) as i32, at.y + (y as f32 * scale) as i32);
+        let first = to(path[0]);
+        let mut snip = Snip::new(&gfx, m.theme, view(&m, &shown).motion, 1.0, std::slice::from_ref(&at), *aim, first)?;
+        wait(&mut screen, Instant::now() + Duration::from_millis(90));
+        let take = |screen: &mut Screen, n: &str, ms: u64| -> Result<()> {
+            wait(screen, Instant::now() + Duration::from_millis(ms));
+            capture(at.x, at.y, w, h).map_or(Ok(()), |p| save_png(&dir.join(format!("{name}-{n}.png")), &p))
+        };
+        take(&mut screen, "a", 250)?;
+        if path.len() > 1 {
+            let (x, y) = first;
+            snip.input(&Ev::Press(0, Button::Left, x, y));
+        }
+        for p in &path[1..] {
+            let (x, y) = to(*p);
+            snip.input(&Ev::Move(0, x, y));
+            wait(&mut screen, Instant::now() + Duration::from_millis(30));
+        }
+        take(&mut screen, "b", 160)?;
+        snip.leave();
+        take(&mut screen, "c", 60)?;
     }
     // Once it has begun, a movement is the business of Windows: it goes on while we are busy with something else.
     shown.panel = Some(Panel::Controls);

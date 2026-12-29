@@ -35,6 +35,24 @@ pub struct Part<'a> {
     pub draw: Box<dyn Fn(&mut Ui) + 'a>,
 }
 
+/// What colour something has, by what it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tone {
+    Accent,
+    Dim,
+    Warn,
+}
+/// A short line: under an app that runs, or for how far something is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    pub w: f32,
+    /// How much of it is full. Not there: it is a line and no measure.
+    pub share: Option<f32>,
+    /// Something goes on, but nobody knows how far it is.
+    pub busy: bool,
+    pub tone: Tone,
+}
+
 /// Things the compositor keeps moving.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Live {
@@ -70,7 +88,11 @@ pub enum Live {
     Thumb {
         well: Rect,
         radius: f32,
+        /// Only a little lighter than what is around it, instead of the accent.
+        soft: bool,
     },
+    /// In the middle of its place.
+    Line(Line),
     /// The knob of a switch, which is `well`.
     Knob {
         well: Rect,
@@ -199,9 +221,30 @@ impl<'a> Page<'a> {
                         p.fill(rect(at.x, at.y, (at.w * share).max(at.h), at.h), r, if *hot { t.warn } else { t.accent });
                     }
                 }
-                Live::Thumb { radius, .. } => p.fill(at, *radius, t.accent),
+                Live::Line(l) => {
+                    let (a, r, col) = (rect(at.cx() - l.w / 2.0, at.y, l.w, at.h), t.r.upto(at.h / 2.0), t.tone(l.tone));
+                    if l.share.is_some() || l.busy {
+                        p.fill(a, r, t.text.alpha(TRACK));
+                    }
+                    p.fill(rect(a.x, a.y, (a.w * l.share.unwrap_or(if l.busy { 0.4 } else { 1.0 })).max(a.h), a.h), r, col);
+                }
+                Live::Thumb { radius, soft, .. } => p.fill(at, *radius, if *soft { t.open } else { t.accent }),
                 Live::Knob { radius, on, .. } => p.fill(at, *radius, if *on { t.on_accent } else { t.text }),
             }
+        }
+    }
+}
+
+/// The colours of a theme by what they say.
+pub trait Tones {
+    fn tone(&self, t: Tone) -> Color;
+}
+impl Tones for Theme {
+    fn tone(&self, t: Tone) -> Color {
+        match t {
+            Tone::Accent => self.accent,
+            Tone::Dim => self.dim,
+            Tone::Warn => self.warn,
         }
     }
 }
@@ -242,6 +285,9 @@ impl<'u, 'a> Ui<'u, 'a> {
     }
     pub fn text(&self, s: &str, a: Rect, style: TextStyle) {
         self.p.text(s, a, style);
+    }
+    pub fn tone(&self, tone: Tone) -> Color {
+        self.t.tone(tone)
     }
     pub fn icon(&self, i: Icon, a: Rect, size: f32, col: Color) {
         icon::draw(self.p, i, a, size, col);

@@ -1,18 +1,19 @@
 //! The settings, as a panel. Everything takes effect while it is being changed.
 use super::{heading, Cx};
-use crate::act::{Act, Choice, Knob, Panel, Switch, Tab};
+use crate::act::{Act, Choice, Effect, Knob, Panel, Switch, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::{Live, Page, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language, Pace, Row, Settings, Stat};
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tone, Tool, Which, Work};
 use smoothly_core::update::{State, Version};
 use smoothly_core::{rect, Rect};
 
 #[derive(Default)]
 pub struct Options {
     pub tab: Tab,
+    pub effect: Effect,
     /// Whose islands they are about. Not there: those of the screen the panel is on.
     pub screen: Option<isize>,
     /// The panel they were opened from. They come out of the same island.
@@ -30,6 +31,10 @@ impl Knob {
             Knob::Gap => (0.0, 24.0, 1.0),
             Knob::Tint => (0.3, 0.95, 0.01),
             Knob::Size => (0.75, 1.5, 0.01),
+            Knob::TaskAfter => (0.0, 30.0, 1.0),
+            Knob::RestAfter => (1.0, 30.0, 1.0),
+            Knob::RestDim => (0.0, 0.6, 0.01),
+            Knob::LightStrength => (0.1, 1.0, 0.01),
         }
     }
     /// The value so far along.
@@ -44,6 +49,10 @@ impl Knob {
             Knob::Gap => &mut s.bar.gap,
             Knob::Tint => &mut s.look.tint,
             Knob::Size => &mut s.look.size,
+            Knob::TaskAfter => &mut s.tasks.after,
+            Knob::RestAfter => &mut s.rest.minutes,
+            Knob::RestDim => &mut s.rest.dim,
+            Knob::LightStrength => &mut s.light.strength,
         }
     }
     fn value(self, s: &Settings) -> f32 {
@@ -52,6 +61,10 @@ impl Knob {
             Knob::Gap => s.bar.gap,
             Knob::Tint => s.look.tint,
             Knob::Size => s.look.size,
+            Knob::TaskAfter => s.tasks.after,
+            Knob::RestAfter => s.rest.minutes,
+            Knob::RestDim => s.rest.dim,
+            Knob::LightStrength => s.light.strength,
         }
     }
     pub fn share(self, s: &Settings) -> f32 {
@@ -65,20 +78,26 @@ impl Knob {
             Knob::Gap => (Icon::Spacing, t("Separación", "Spacing"), t("Entre las islas", "Between islands")),
             Knob::Tint => (Icon::Moon, t("Oscuridad", "Darkness"), t("Del cristal", "Of the glass")),
             Knob::Size => (Icon::Size, t("Tamaño", "Size"), t("De toda la barra", "Of the whole bar")),
+            Knob::TaskAfter => (Icon::Timer, t("Mínimo", "At least"), t("Lo que tarda menos no sale", "Shorter ones stay hidden")),
+            Knob::RestAfter => (Icon::Timer, t("Tiempo", "Time"), t("Sin tocar el PC", "Without anybody there")),
+            Knob::RestDim => (Icon::Sun, t("Atenuar", "Dim"), t("Lo que se oscurece", "How much darker")),
+            Knob::LightStrength => (Icon::Sun, t("Intensidad", "Strength"), t("De la luz", "Of the light")),
         }
     }
     fn text(self, s: &Settings) -> String {
         let v = self.value(s);
         match self {
             Knob::Radius | Knob::Gap => format!("{v:.0}"),
-            Knob::Tint | Knob::Size => format!("{:.0} %", v * 100.0),
+            Knob::TaskAfter => format!("{v:.0} s"),
+            Knob::RestAfter => format!("{v:.0} min"),
+            Knob::Tint | Knob::Size | Knob::RestDim | Knob::LightStrength => format!("{:.0} %", v * 100.0),
         }
     }
 }
 
-const WIDE: f32 = 440.0;
+const WIDE: f32 = 480.0;
 /// Every page is as high as the longest one, so the tabs stay under the pointer.
-const TALL: f32 = 430.0;
+const TALL: f32 = 440.0;
 const ROW: f32 = 52.0;
 const STEP: f32 = ROW + 4.0;
 /// The same for those that are half as wide.
@@ -114,6 +133,13 @@ impl Tabs {
         let widths = vec![(w - 2.0 * Self::PAD) / names.len().max(1) as f32; names.len()];
         Tabs { names, widths }
     }
+    /// As wide as their words ask for, with the rest shared out.
+    fn fair(cx: Cx, names: Vec<(Option<Icon>, String, bool, Act)>, w: f32) -> Tabs {
+        let mut widths: Vec<f32> = names.iter().map(|n| cx.wide(&n.1, 13.0, 500) + if n.0.is_some() { 21.0 } else { 0.0 }).collect();
+        let spare = (w - 2.0 * Self::PAD - widths.iter().sum::<f32>()) / names.len().max(1) as f32;
+        widths.iter_mut().for_each(|x| *x += spare);
+        Tabs { names, widths }
+    }
     /// Between the well and what is in it.
     const PAD: f32 = 3.0;
     /// `on_card`: the well itself is drawn by somebody else.
@@ -127,7 +153,7 @@ impl Tabs {
         for ((icon, name, on, act), w) in self.names.into_iter().zip(self.widths) {
             let a = rect(x, at.y + Self::PAD, w, at.h - 2.0 * Self::PAD);
             if on {
-                page.live.push((a, Live::Thumb { well: at, radius: inner }));
+                page.live.push((a, Live::Thumb { well: at, radius: inner, soft: false }));
             }
             page.part(a, (icon, name.clone(), on), move |ui| {
                 let (a, th) = (ui.area(), ui.t);
@@ -162,6 +188,34 @@ fn choice<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, icon: Icon, (title, detai
     let names = all.into_iter().map(|(l, on, c)| (None, l.to_string(), on, Act::Choose(c))).collect();
     Tabs { names, widths }.lay(page, cx.t(), well, true);
     y + STEP
+}
+/// Between chips that are side by side.
+const CHIP: f32 = 4.0;
+/// Any of these can be on, each for itself.
+fn several<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, icon: Icon, (title, detail): Labels, all: Vec<(&'static str, bool, Choice)>) -> f32 {
+    let widths: Vec<f32> = all.iter().map(|o| cx.wide(o.0, 13.0, 500) + 24.0).collect();
+    let w = widths.iter().sum::<f32>() + CHIP * (all.len() as f32 - 1.0);
+    let at = row(y);
+    page.ground(at, (title, detail, w as i32), move |ui| words(ui, icon, title, detail, w));
+    let mut x = at.right() - w - 10.0;
+    for ((name, on, c), w) in all.into_iter().zip(widths) {
+        chip(page, rect(x, at.y + 9.0, w, 34.0), None, name, on, Act::Choose(c));
+        x += w + CHIP;
+    }
+    y + STEP
+}
+fn chip<'a>(page: &mut Page<'a>, at: Rect, icon: Option<Icon>, name: &'static str, on: bool, act: Act) {
+    page.part(at, (name, on), move |ui| {
+        let (a, th) = (ui.area(), ui.t);
+        let r = th.r.card.min(a.h / 2.0);
+        ui.p.fill(a, r, if on { th.accent } else { th.fill });
+        let ink = if on { th.on_accent } else { th.text };
+        match icon {
+            Some(i) => ui.icon(i, a, 18.0, ink),
+            None => ui.text(name, a, TextStyle::new(13.0, 500, ink).center()),
+        }
+        ui.zone(a, r, act.clone(), name);
+    });
 }
 /// A row that is switched on or off, wherever it is clicked.
 fn switch<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, icon: Icon, (title, detail): Labels, on: bool, act: Act) {
@@ -220,6 +274,9 @@ pub fn called(i: Island) -> (Icon, &'static str) {
         Island::Tray => (Icon::Up, t("Segundo plano", "Background apps")),
         Island::Controls => (Icon::Volume, t("Controles", "Controls")),
         Island::Clock => (Icon::Clock, t("Reloj", "Clock")),
+        Island::Tools => (Icon::Tools, t("Herramientas", "Tools")),
+        Island::Bubble => (Icon::Download, t("En curso", "In progress")),
+        Island::Rest => (Icon::Moon, t("Reposo", "Rest")),
         Island::Desktop => (Icon::Desktop, t("Ver escritorio", "Show desktop")),
     }
 }
@@ -377,6 +434,117 @@ fn bar<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     }
 }
 
+/// What a tool is called.
+pub fn tool(t_: Tool) -> (Icon, &'static str) {
+    match t_ {
+        Tool::Capture => (Icon::Area, t("Capturar", "Capture")),
+        Tool::Record => (Icon::Record, t("Grabar", "Record")),
+        Tool::Text => (Icon::Text, t("Copiar texto", "Copy text")),
+        Tool::Color => (Icon::Pick, "Color"),
+        Tool::Measure => (Icon::Rule, t("Medir", "Measure")),
+        Tool::Zoom => (Icon::Zoom, t("Lupa", "Magnifier")),
+        Tool::Code => (Icon::Qr, t("Código QR", "QR code")),
+        Tool::Awake => (Icon::Cup, t("Despierto", "Stay awake")),
+    }
+}
+
+/// Everything on this page is off or on as a whole first, and then in its details.
+fn effects<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+    let m = &cx.m;
+    let all = [(Effect::Tasks, t("Tareas", "Tasks")), (Effect::Rest, t("Reposo", "Rest")), (Effect::Light, t("Luz", "Light")), (Effect::Tools, t("Herramientas", "Tools"))];
+    let names = all.into_iter().map(|(e, name)| (None, name.to_string(), e == m.options.effect, Act::Effect(e))).collect();
+    let at = rect(10.0, y, WIDE - 20.0, 34.0);
+    Tabs::even(names, at.w).lay(page, cx.t(), at, false);
+    y += 44.0;
+    match m.options.effect {
+        Effect::Tasks => in_progress(cx, page, y),
+        Effect::Rest => at_rest(cx, page, y),
+        Effect::Light => light(cx, page, y),
+        Effect::Tools => tools(cx, page, y),
+    }
+}
+fn in_progress<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+    let s = &cx.m.settings;
+    let k = &s.tasks;
+    let on = (t("Tareas en curso", "Tasks in progress"), t("Hasta dónde ha llegado lo que tarda", "How far along things are"));
+    switch(cx, page, row(y), Icon::Download, on, k.on, Act::Choose(Choice::TasksOn));
+    y += STEP;
+    let place = |l, p| (l, k.place == p, Choice::TasksPlace(p));
+    let names = (t("Dónde", "Where"), t("En su app o aparte", "In its app or apart"));
+    y = choice(cx, page, y, Icon::Apps, names, vec![place(t("En la app", "In the app"), Spot::App), place(t("En burbuja", "In a bubble"), Spot::Bubble)]);
+    y = knob(page, y, Knob::TaskAfter, s);
+    let done = (t("Avisar al terminar", "Say when it is done"), t("Un momento, y se va", "For a moment, then it goes"));
+    switch(cx, page, row(y), Icon::Check, done, k.done, Act::Choose(Choice::TasksDone));
+    y = heading(page, y + STEP + 6.0, t("Qué se muestra", "What is shown"));
+    let each = (WIDE - 20.0 - 3.0 * CHIP) / 4.0;
+    for (i, work) in Work::ALL.into_iter().enumerate() {
+        let name = match work {
+            Work::Downloads => t("Descargas", "Downloads"),
+            Work::Copies => t("Copias", "Copies"),
+            Work::Agents => t("Asistentes", "Assistants"),
+            Work::Builds => t("Lo demás", "The rest"),
+        };
+        chip(page, rect(10.0 + i as f32 * (each + CHIP), y, each, 36.0), None, name, k.shows.contains(&work), Act::Choose(Choice::TasksShow(work)));
+    }
+}
+fn at_rest<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+    let s = &cx.m.settings;
+    let r = &s.rest;
+    let on = (t("Modo reposo", "Rest"), t("Sin nadie, la barra se recoge en una pieza", "With nobody there the bar becomes one piece"));
+    switch(cx, page, row(y), Icon::Moon, on, r.on, Act::Choose(Choice::RestOn));
+    y = knob(page, y + STEP, Knob::RestAfter, s);
+    let shows = Glimpse::ALL.map(|g| {
+        let name = match g {
+            Glimpse::Music => t("Música", "Music"),
+            Glimpse::Date => t("Fecha", "Date"),
+            Glimpse::Notices => t("Avisos", "Notices"),
+        };
+        (name, r.shows.contains(&g), Choice::RestShow(g))
+    });
+    y = several(cx, page, y, Icon::Clock, (t("Qué se ve", "What is there"), t("Además de la hora", "Besides the time")), shows.to_vec());
+    let on = |l, w| (l, r.screens == w, Choice::RestScreens(w));
+    let screens = vec![on(t("Todos", "All"), Which::All), on(t("Principal", "Main"), Which::Main), on(t("Los demás", "Others"), Which::Others)];
+    y = choice(cx, page, y, Icon::Desktop, (t("Monitores", "Screens"), ""), screens);
+    y = knob(page, y, Knob::RestDim, s);
+    switch(cx, page, half(0, y), Icon::Film, (t("Respetar vídeos", "Not during films"), ""), r.waits_for_video, Act::Choose(Choice::RestVideo));
+    switch(cx, page, half(1, y), Icon::Desktop, (t("Cuidar OLED", "Spare OLED"), ""), r.oled, Act::Choose(Choice::RestOled));
+}
+fn light<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+    let s = &cx.m.settings;
+    let l = &s.light;
+    let on = (t("Luz con la música", "Light with the music"), t("La barra respira con lo que suena", "The bar breathes with what plays"));
+    switch(cx, page, row(y), Icon::Music, on, l.on, Act::Choose(Choice::LightOn));
+    y = knob(page, y + STEP, Knob::LightStrength, s);
+    let tone = |n, c| (n, l.tone == c, Choice::LightTone(c));
+    y = choice(cx, page, y, Icon::Drop, (t("Color", "Colour"), t("De dónde sale", "Where it comes from")), vec![tone(t("Portada", "Cover"), Tone::Cover), tone(t("Acento", "Accent"), Tone::Accent)]);
+    let all = |n, a| (n, l.all == a, Choice::LightAll(a));
+    y = choice(cx, page, y, Icon::Bar, (t("Dónde", "Where"), ""), vec![all(t("Toda la barra", "The whole bar"), true), all(t("Solo la música", "Only the music"), false)]);
+    switch(cx, page, half(0, y), Icon::Game, (t("Parar en juegos", "Not in games"), ""), l.rests_in_games, Act::Choose(Choice::LightGames));
+    switch(cx, page, half(1, y), Icon::Power, (t("Parar con batería", "Not on battery"), ""), l.rests_on_battery, Act::Choose(Choice::LightBattery));
+}
+fn tools<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+    let m = &cx.m;
+    let k = &m.settings.tools;
+    let which = m.options.screen.unwrap_or(cx.screen);
+    let here = m.controls.screens.iter().find(|s| s.id == which).is_some_and(|s| m.settings.islands(&s.device, s.primary).contains(&Island::Tools));
+    let on = (t("Isla Herramientas", "Tools island"), t("Capturas, colores, medidas y más", "Captures, colours, measures and more"));
+    switch(cx, page, row(y), Icon::Tools, on, here, Act::Choose(Choice::Island(Island::Tools)));
+    y += STEP;
+    let wide = |n, w| (n, k.wide == w, Choice::ToolsWide(w));
+    y = choice(cx, page, y, Icon::Bar, (t("En la barra", "On the bar"), ""), vec![wide(t("Solo el icono", "Just the icon"), false), wide(t("Con fijadas", "With pinned ones"), true)]);
+    let keys = (t("Atajos", "Shortcuts"), t("Win + Mayús + una letra", "Win + Shift + a letter"));
+    switch(cx, page, row(y), Icon::Key, keys, k.keys, Act::Choose(Choice::ToolKeys));
+    y += STEP;
+    let save = (t("Guardar capturas", "Keep captures"), t("En Imágenes, además de copiarlas", "In Pictures, besides copying them"));
+    switch(cx, page, row(y), Icon::Picture, save, k.save, Act::Choose(Choice::ToolSave));
+    y = heading(page, y + STEP + 6.0, t("Fijadas, tres como mucho", "Pinned, three at most"));
+    let each = (WIDE - 20.0 - 7.0 * CHIP) / 8.0;
+    for (i, one) in Tool::ALL.into_iter().enumerate() {
+        let (icon, name) = tool(one);
+        chip(page, rect(10.0 + i as f32 * (each + CHIP), y, each, 40.0), Some(icon), name, k.pinned.contains(&one), Act::Choose(Choice::ToolPin(one)));
+    }
+}
+
 fn notices<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let n = &cx.m.settings.notices;
     let quiet = n.do_not_disturb;
@@ -469,17 +637,19 @@ pub fn panel(cx: Cx) -> Page {
         (Tab::Look, Icon::Drop, t("Aspecto", "Look")),
         (Tab::Islands, Icon::Apps, t("Islas", "Islands")),
         (Tab::Bar, Icon::Bar, t("Barra", "Bar")),
+        (Tab::Effects, Icon::Scene, t("Efectos", "Effects")),
         (Tab::Notices, Icon::Bell, t("Avisos", "Notices")),
         (Tab::System, Icon::Gear, t("Sistema", "System")),
     ];
     let names = all.into_iter().map(|(which, icon, name)| (Some(icon), name.to_string(), which == tab, Act::Tab(which))).collect();
     let at = rect(10.0, 10.0, WIDE - 20.0, 40.0);
-    Tabs::even(names, at.w).lay(&mut page, cx.t(), at, false);
+    Tabs::fair(cx, names, at.w).lay(&mut page, cx.t(), at, false);
     const TOP: f32 = 60.0;
     match tab {
         Tab::Look => look(cx, &mut page, TOP),
         Tab::Islands => islands(cx, &mut page, TOP),
         Tab::Bar => bar(cx, &mut page, TOP),
+        Tab::Effects => effects(cx, &mut page, TOP),
         Tab::Notices => notices(cx, &mut page, TOP),
         Tab::System => system(cx, &mut page, TOP),
     }

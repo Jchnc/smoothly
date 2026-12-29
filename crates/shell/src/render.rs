@@ -1,5 +1,5 @@
 //! `--render <folder>`: every piece of the interface as a picture, over an invented desktop.
-use crate::act::{Fold, Panel, Tab};
+use crate::act::{Effect, Fold, Panel, Tab};
 use crate::modules::{self, apps, notes::Toast, pill, switcher, Cx, Model};
 use crate::ui::Page;
 use crate::{look, place, sample};
@@ -7,7 +7,7 @@ use place::Room;
 use smoothly_compose::blob::Pose;
 use smoothly_compose::{Gfx, Painter};
 use smoothly_core::color::Color;
-use smoothly_core::settings::{Alerts, Island, Language, Stat};
+use smoothly_core::settings::{Alerts, Island, Language, Stat, Tool};
 use smoothly_core::theme::Theme;
 use smoothly_core::{rect, Rect};
 use smoothly_platform::image::{save_png, Pixels};
@@ -74,7 +74,7 @@ impl Studio {
     fn pill(&self, p: &mut Painter, cx: Cx, bar: &place::Bar, whole: Rect) {
         let Some(at) = bar.find(Island::Pill) else { return };
         let t = &cx.m.theme;
-        let (page, card) = (pill::page(cx), modules::notes::card(cx));
+        let (page, card) = (pill::page(cx, at.w), modules::notes::card(cx));
         let Some(card) = card else {
             self.glass(p, t, whole, t.r.island, &Page::new(0.0, 0.0));
             return p.inner(at, |p| page.paint(p, t));
@@ -125,6 +125,11 @@ pub fn run(args: &[String]) -> Result<()> {
         m.options.tab = tab;
         s.shot(dir, name, &m, None, nothing)?;
     }
+    m.options.tab = Tab::Effects;
+    for (effect, name) in [(Effect::Tasks, "effects-tasks"), (Effect::Rest, "effects-rest"), (Effect::Light, "effects-light"), (Effect::Tools, "effects-tools")] {
+        m.options.effect = effect;
+        s.shot(dir, name, &m, None, nothing)?;
+    }
     m.panel = Some(Panel::Performance);
     let usual = std::mem::replace(&mut m.settings.bar.stats, Stat::ALL.to_vec());
     s.shot(dir, "performance-all", &m, None, nothing)?;
@@ -134,6 +139,18 @@ pub fn run(args: &[String]) -> Result<()> {
         m.controls.fold = Some(fold);
         s.shot(dir, name, &m, None, nothing)?;
     }
+    m.panel = Some(Panel::Tools);
+    s.shot(dir, "tools", &m, None, nothing)?;
+    m.tools = sample::tools(&s.gfx);
+    m.settings.tools.wide = true;
+    s.shot(dir, "tools-recent", &m, None, nothing)?;
+    m.tools.open = Some(Tool::Awake);
+    m.tools.wake(Some(60), 0);
+    s.shot(dir, "tools-awake", &m, None, nothing)?;
+    m.tools.open = Some(Tool::Code);
+    m.tools.film = Some(-12_000);
+    s.shot(dir, "tools-code", &m, None, nothing)?;
+    (m.tools, m.settings.tools.wide) = Default::default();
     m.panel = Some(Panel::Start);
     m.start.asks = true;
     s.shot(dir, "start-power", &m, None, nothing)?;
@@ -216,6 +233,8 @@ pub fn run(args: &[String]) -> Result<()> {
     s.shot(dir, "pill-agent", &m, None, nothing)?;
     m.pill.flash = Some(pill::Flash::Volume);
     s.shot(dir, "pill-volume", &m, None, nothing)?;
+    m.pill.flash = Some(pill::Flash::Shot(1280, 720));
+    s.shot(dir, "pill-shot", &m, None, nothing)?;
     m.panel = Some(Panel::Ai);
     m.pill.flash = None;
     s.shot(dir, "ai-agent", &m, None, nothing)?;

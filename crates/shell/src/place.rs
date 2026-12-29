@@ -1,5 +1,5 @@
 //! Where things go on a screen, in its own units.
-use crate::modules::{self, pill, Cx};
+use crate::modules::{self, jobs, rest, Cx};
 use crate::ui::Page;
 use smoothly_compose::Form;
 use smoothly_core::settings::{Island, Row};
@@ -38,7 +38,10 @@ pub fn bar<'a>(cx: Cx<'a>, room: Room, row: &Row) -> Bar<'a> {
     let y = room.h - room.gap - BAR;
     // Whole units, so nothing between them is blurred at common scales.
     let mut x = ((room.w - total) / 2.0).round();
-    let blocks = blocks(&pages);
+    let mut blocks = blocks(&pages);
+    if jobs::bubbles(cx.m) {
+        blow(cx, room.gap, &mut pages, &mut blocks);
+    }
     let mut plates = vec![];
     let mut islands = vec![];
     let mut pages = pages.into_iter();
@@ -55,10 +58,46 @@ pub fn bar<'a>(cx: Cx<'a>, room: Room, row: &Row) -> Bar<'a> {
         plates.push((b, rect(from, y, x - from, BAR)));
         x += room.gap;
     }
-    Bar { islands, plates, y }
+    let bar = Bar { islands, plates, y };
+    if cx.m.rest.screens.contains(&cx.screen) {
+        return bar.asleep(cx);
+    }
+    bar
+}
+/// Let the pill give a part of itself to a bubble beside it. All the others stay where they are.
+fn blow<'a>(cx: Cx<'a>, gap: f32, pages: &mut Vec<(Island, Page<'a>)>, blocks: &mut Vec<Vec<Island>>) {
+    let Some(n) = blocks.iter().position(|b| b.contains(&Island::Pill)) else { return };
+    let Some(at) = pages.iter().position(|p| p.0 == Island::Pill) else { return };
+    let alone = [blocks[n].last(), blocks[n].first()].map(|i| i == Some(&Island::Pill));
+    let whole = jobs::BUBBLE + gap;
+    pages[at].1.w -= whole;
+    let mut bubble = |w: f32, at: usize| pages.insert(at, (Island::Bubble, jobs::bubble(cx, w)));
+    match alone {
+        [true, _] => {
+            bubble(jobs::BUBBLE, at + 1);
+            blocks.insert(n + 1, vec![Island::Bubble]);
+        }
+        [_, true] => {
+            bubble(jobs::BUBBLE, at);
+            blocks.insert(n, vec![Island::Bubble]);
+        }
+        // Between two others it has no end where something could come loose.
+        _ => {
+            bubble(whole, at + 1);
+            let i = blocks[n].iter().position(|i| *i == Island::Pill).unwrap_or(0);
+            blocks[n].insert(i + 1, Island::Bubble);
+        }
+    }
 }
 
-impl Bar<'_> {
+impl<'a> Bar<'a> {
+    /// All of it as one piece, as wide as before.
+    fn asleep(self, cx: Cx<'a>) -> Bar<'a> {
+        let Some((l, r)) = self.ends() else { return self };
+        let at = rect(l + cx.m.rest.shift, self.y, r - l, BAR);
+        let on = self.islands.iter().map(|i| i.0).chain([Island::Rest]).collect();
+        Bar { islands: vec![(Island::Rest, at, rest::page(cx, at.w))], plates: vec![(on, at)], y: self.y }
+    }
     pub fn find(&self, i: Island) -> Option<Rect> {
         self.islands.iter().find(|p| p.0 == i).map(|p| p.1)
     }
@@ -175,9 +214,15 @@ pub fn menu(bar: &Bar, room: Room, m: &modules::menu::Menu, size: (f32, f32)) ->
     rect(x.round(), (bottom - size.1).round(), size.0, size.1)
 }
 
+/// What small glass opens from: as wide as what it belongs to and right above it, within the place it will have.
+pub fn bud(at: Rect, x: f32, w: f32) -> Rect {
+    let (w, h) = (w.max(BAR).min(at.w), BAR.min(at.h));
+    rect((x - w / 2.0).clamp(at.x, at.right() - w), at.bottom() - h, w, h)
+}
+
 /// The shape of the glass with the pill, as wide as its card is when it grows.
 pub fn form(pill: Rect, bar: Rect, gap: f32, t: &smoothly_core::theme::Theme) -> Form {
-    Form { pill, bar, wide: (modules::notes::CARD - pill::WIDTH) / 2.0, gap, pill_radius: t.r.island, card_radius: t.r.panel }
+    Form { pill, bar, wide: (modules::notes::CARD - pill.w) / 2.0, gap, pill_radius: t.r.island, card_radius: t.r.panel }
 }
 
 #[cfg(test)]
@@ -189,6 +234,13 @@ mod tests {
         let make = |i, x: f32, w: f32| (i, rect(x, y, w, BAR), Page::new(w, BAR));
         let islands = vec![make(Island::Start, 200.0, 48.0), make(Island::Clock, 700.0, 100.0)];
         Bar { plates: islands.iter().map(|i| (vec![i.0], i.1)).collect(), islands, y }
+    }
+    #[test]
+    fn small_glass_opens_within_its_own_place() {
+        let at = rect(100.0, 300.0, 272.0, 200.0);
+        assert_eq!(bud(at, 236.0, 40.0), rect(212.0, 452.0, 48.0, 48.0));
+        // Pushed aside by the edge of the screen it still opens on the side it belongs to.
+        assert_eq!(bud(at, 90.0, 60.0), rect(100.0, 452.0, 60.0, 48.0));
     }
     #[test]
     fn panels_stay_within_the_bar() {

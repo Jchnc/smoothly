@@ -5,6 +5,7 @@ pub mod apps;
 pub mod calendar;
 pub mod controls;
 pub mod custom;
+pub mod jobs;
 pub mod media;
 pub mod menu;
 pub mod notes;
@@ -12,9 +13,11 @@ pub mod options;
 pub mod pages;
 pub mod performance;
 pub mod pill;
+pub mod rest;
 pub mod start;
 pub mod switcher;
 pub mod timer;
+pub mod tools;
 pub mod tray;
 
 use crate::act::{Act, Panel, Tab};
@@ -102,6 +105,12 @@ pub struct Model {
     pub start: start::Start,
     pub pill: pill::Pill,
     pub switcher: switcher::Switcher,
+    /// What takes a while.
+    pub jobs: smoothly_core::jobs::Jobs,
+    pub rest: rest::Rest,
+    pub tools: tools::Tools,
+    /// Whose windows are shown, or `jobs::ALL`.
+    pub peek: Option<String>,
     /// Whether it starts together with Windows.
     pub autostart: bool,
     /// Whether there is a newer version, and how far that is.
@@ -132,6 +141,10 @@ impl Model {
             start: Default::default(),
             pill: Default::default(),
             switcher: Default::default(),
+            jobs: Default::default(),
+            rest: Default::default(),
+            tools: Default::default(),
+            peek: None,
             autostart: false,
             update: Default::default(),
             settings,
@@ -237,6 +250,9 @@ pub fn island<'a>(cx: Cx<'a>, i: Island) -> Page<'a> {
         Island::Clock => calendar::island(cx),
         Island::Desktop => desktop(),
         Island::Pill => Page::new(pill::WIDTH, theme::BAR),
+        Island::Tools => tools::island(cx),
+        // These two come and go by themselves, see `place`.
+        Island::Bubble | Island::Rest => Page::new(0.0, theme::BAR),
     }
 }
 pub fn panel<'a>(cx: Cx<'a>, p: Panel) -> Page<'a> {
@@ -246,6 +262,7 @@ pub fn panel<'a>(cx: Cx<'a>, p: Panel) -> Page<'a> {
         Panel::Performance => performance::panel(cx),
         Panel::Ai => ai::panel(cx),
         Panel::Tray => tray::panel(cx),
+        Panel::Tools => tools::panel(cx),
         Panel::Controls => controls::panel(cx),
         Panel::Calendar => calendar::panel(cx),
         Panel::Settings => options::panel(cx),
@@ -262,6 +279,7 @@ pub fn home(m: &Model, p: Panel) -> Island {
         Panel::Ai => Island::Ai,
         Panel::Controls | Panel::Settings => Island::Controls,
         Panel::Tray => Island::Tray,
+        Panel::Tools => Island::Tools,
         Panel::Calendar => Island::Clock,
     }
 }

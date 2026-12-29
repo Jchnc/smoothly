@@ -12,6 +12,7 @@ pub mod flow;
 pub mod habits;
 pub mod hush;
 pub mod i18n;
+pub mod jobs;
 pub mod keyboard;
 pub mod layout;
 pub mod looks;

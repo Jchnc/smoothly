@@ -1,0 +1,146 @@
+//! The icons of the shell: one hand, one line width, drawn on a grid of 24.
+use smoothly_compose::{Painter, Path};
+use smoothly_core::color::Color;
+use smoothly_core::Rect;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+enum Stroke {
+    Line(&'static str),
+    /// Filled as well, for the signs of a player.
+    Solid(&'static str),
+    Thick(&'static str, f32),
+}
+use Stroke::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Icon {
+    Search,
+    Previous,
+    Next,
+    Pause,
+    Play,
+    Timer,
+    Settings,
+    Lock,
+    Power,
+    Volume,
+    Sun,
+    Network,
+    Bluetooth,
+    Bell,
+    Moon,
+    Microphone,
+    Agent,
+    Folder,
+    Web,
+    Chat,
+    Terminal,
+    Code,
+    Music,
+    Document,
+    Calculator,
+    Close,
+    Left,
+    Right,
+    Muted,
+    Picture,
+    Headphones,
+    Warm,
+    Burst,
+    Hexagon,
+    Check,
+    Clock,
+    Speaker,
+    Film,
+    Game,
+    Wifi,
+    Offline,
+    MicrophoneOff,
+    Pin,
+    More,
+}
+
+impl Icon {
+    #[rustfmt::skip]
+    fn strokes(self) -> &'static [Stroke] {
+        match self {
+            Icon::Search => &[Line("M4.5 11a6.5 6.5 0 1 1 13 0a6.5 6.5 0 1 1 -13 0z"), Line("M16 16l4.5 4.5")],
+            Icon::Previous => &[Solid("M18 6v12l-9-6zM6 6v12")],
+            Icon::Next => &[Solid("M6 6v12l9-6zM18 6v12")],
+            Icon::Pause => &[Thick("M9 6v12M15 6v12", 3.4)],
+            Icon::Play => &[Solid("M8 5.5v13l11-6.5z")],
+            Icon::Timer => &[Line("M5 13.5a7 7 0 1 1 14 0a7 7 0 1 1 -14 0z"), Line("M12 10v3.5l2 2M9.5 3h5")],
+            Icon::Settings => &[Line("M4 7h9M17 7h3M4 17h3M11 17h9"), Line("M12.8 7a2.2 2.2 0 1 1 4.4 0a2.2 2.2 0 1 1 -4.4 0z"), Line("M6.8 17a2.2 2.2 0 1 1 4.4 0a2.2 2.2 0 1 1 -4.4 0z")],
+            Icon::Lock => &[Line("M8 11h8a2.5 2.5 0 0 1 2.5 2.5v4a2.5 2.5 0 0 1 -2.5 2.5h-8a2.5 2.5 0 0 1 -2.5 -2.5v-4a2.5 2.5 0 0 1 2.5 -2.5z"), Line("M8.5 11V8a3.5 3.5 0 017 0v3")],
+            Icon::Power => &[Line("M12 3.5V12M7 6.8a7.5 7.5 0 1010 0")],
+            Icon::Volume => &[Line("M4 10v4h3.5L12 18V6L7.5 10zM15.5 9.5a4 4 0 010 5M18 7a7.5 7.5 0 010 10")],
+            Icon::Sun => &[Line("M8.2 12a3.8 3.8 0 1 1 7.6 0a3.8 3.8 0 1 1 -7.6 0z"), Line("M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M18 6l-1.4 1.4M7.4 16.6L6 18")],
+            Icon::Network => &[Line("M10.2 3.5h3.6a1.2 1.2 0 0 1 1.2 1.2v2.6a1.2 1.2 0 0 1 -1.2 1.2h-3.6a1.2 1.2 0 0 1 -1.2 -1.2v-2.6a1.2 1.2 0 0 1 1.2 -1.2z"), Line("M4.7 15.5h3.6a1.2 1.2 0 0 1 1.2 1.2v2.6a1.2 1.2 0 0 1 -1.2 1.2h-3.6a1.2 1.2 0 0 1 -1.2 -1.2v-2.6a1.2 1.2 0 0 1 1.2 -1.2z"), Line("M15.7 15.5h3.6a1.2 1.2 0 0 1 1.2 1.2v2.6a1.2 1.2 0 0 1 -1.2 1.2h-3.6a1.2 1.2 0 0 1 -1.2 -1.2v-2.6a1.2 1.2 0 0 1 1.2 -1.2z"), Line("M12 8.5V12M6.5 15.5V12h11v3.5")],
+            Icon::Bluetooth => &[Line("M7 7.5l10 9-5 4.5V3l5 4.5-10 9")],
+            Icon::Bell => &[Line("M6 16.5V11a6 6 0 0112 0v5.5l1.5 1.5h-15zM10 20.5h4")],
+            Icon::Moon => &[Line("M19.5 14.5A8 8 0 119.5 4.5a6.5 6.5 0 0010 10z")],
+            Icon::Microphone => &[Line("M12 3.5h0a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3h0a3 3 0 0 1 -3 -3v-5a3 3 0 0 1 3 -3z"), Line("M5.5 11.5a6.5 6.5 0 0013 0M12 18v3")],
+            Icon::Agent => &[Line("M8 8h8a3.5 3.5 0 0 1 3.5 3.5v4a3.5 3.5 0 0 1 -3.5 3.5h-8a3.5 3.5 0 0 1 -3.5 -3.5v-4a3.5 3.5 0 0 1 3.5 -3.5z"), Line("M12 8V4.5M9 13v1.5M15 13v1.5")],
+            Icon::Folder => &[Line("M3.5 7a2 2 0 012-2H10l2 2.5h6.5a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2z")],
+            Icon::Web => &[Line("M4 12a8 8 0 1 1 16 0a8 8 0 1 1 -16 0z"), Line("M8.8 12a3.2 3.2 0 1 1 6.4 0a3.2 3.2 0 1 1 -6.4 0z"), Line("M12 8.8h7.3M9.3 13.7L5.6 7.4M14.7 13.7L11 20")],
+            Icon::Chat => &[Line("M5 6.5h14v9.5h-7l-4 3.5V16H5z")],
+            Icon::Terminal => &[Line("M5 8l4 4-4 4M12.5 16.5H19")],
+            Icon::Code => &[Line("M9 7l-5 5 5 5M15 7l5 5-5 5")],
+            Icon::Music => &[Line("M9 17V6l10-2v11"), Line("M4 17a2.5 2.5 0 1 1 5 0a2.5 2.5 0 1 1 -5 0z"), Line("M14 15a2.5 2.5 0 1 1 5 0a2.5 2.5 0 1 1 -5 0z")],
+            Icon::Document => &[Line("M7 3.5h7l4 4v13H7zM10 12h5M10 16h5")],
+            Icon::Calculator => &[Line("M8 3.5h8a2.5 2.5 0 0 1 2.5 2.5v12a2.5 2.5 0 0 1 -2.5 2.5h-8a2.5 2.5 0 0 1 -2.5 -2.5v-12a2.5 2.5 0 0 1 2.5 -2.5z"), Line("M9 8h6M9 12.5h0.01M12 12.5h0.01M15 12.5h0.01M9 16.5h0.01M12 16.5h0.01M15 16.5h0.01")],
+            Icon::Close => &[Line("M7 7l10 10M17 7L7 17")],
+            Icon::Left => &[Line("M14 7l-5 5 5 5")],
+            Icon::Right => &[Line("M10 7l5 5-5 5")],
+            Icon::Muted => &[Line("M4 10v4h3.5L12 18V6L7.5 10zM16 10l4.5 4.5M20.5 10L16 14.5")],
+            Icon::Picture => &[Line("M6.5 5h11a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1 -2.5 2.5h-11a2.5 2.5 0 0 1 -2.5 -2.5v-9a2.5 2.5 0 0 1 2.5 -2.5z"), Line("M5 17l5-5 3 3 2.5-2.5L19 16"), Line("M14 9.5a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z")],
+            Icon::Headphones => &[Line("M5 15v-3a7 7 0 0114 0v3M5 14.5h2.5V19H6a1 1 0 01-1-1zM19 14.5h-2.5V19H18a1 1 0 001-1z")],
+            Icon::Warm => &[Line("M4.5 12a7.5 7.5 0 1 1 15 0a7.5 7.5 0 1 1 -15 0z"), Line("M12 4.5v15M12 8h6M12 12h7.5M12 16h6")],
+            Icon::Burst => &[Line("M12 4v16M5 8l14 8M19 8L5 16")],
+            Icon::Hexagon => &[Line("M12 3.5l7.4 4.25v8.5L12 20.5l-7.4-4.25v-8.5z")],
+            Icon::Check => &[Line("M5.5 12.5l4.5 4.5 9-10")],
+            Icon::Clock => &[Line("M4 12a8 8 0 1 1 16 0a8 8 0 1 1 -16 0z"), Line("M12 7.5V12l3 2")],
+            Icon::Speaker => &[Line("M9 3.5h6a2.5 2.5 0 0 1 2.5 2.5v12a2.5 2.5 0 0 1 -2.5 2.5h-6a2.5 2.5 0 0 1 -2.5 -2.5v-12a2.5 2.5 0 0 1 2.5 -2.5z"), Line("M9 14.5a3 3 0 1 1 6 0a3 3 0 1 1 -6 0z"), Line("M12 7.5h0.01")],
+            Icon::Film => &[Line("M6.5 5h11a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1 -2.5 2.5h-11a2.5 2.5 0 0 1 -2.5 -2.5v-9a2.5 2.5 0 0 1 2.5 -2.5z"), Solid("M10.5 9.5v5l4-2.5z")],
+            Icon::Game => &[Line("M7.5 7.5h9a4.5 4.5 0 0 1 4.4 5.4l-0.7 3.5a2.3 2.3 0 01-4 1L14.5 15.5h-5l-1.7 1.9a2.3 2.3 0 01-4-1l-0.7-3.5a4.5 4.5 0 0 1 4.4-5.4zM8.5 10v3M7 11.5h3M16 11.5h0.01")],
+            Icon::Wifi => &[Line("M3.5 9.5a12.500 12.500 0 0117 0M6.500 13a8 8 0 0111 0M9.500 16.300a3.700 3.700 0 015 0"), Solid("M11.4 19a0.6 0.6 0 1 1 1.2 0a0.6 0.6 0 1 1 -1.2 0z")],
+            Icon::Offline => &[Line("M4 12a8 8 0 1 1 16 0a8 8 0 1 1 -16 0z"), Line("M6.500 6.500l11 11")],
+            Icon::MicrophoneOff => &[Line("M9 8.500V11.500a3 3 0 005 2.200M15 10.500V6.500a3 3 0 00-5.600-1.500M5.500 11.500a6.500 6.500 0 0010.500 5.100M18.500 11.500a6.500 6.500 0 01-.6 2.700M12 18v3M5 4l14 16")],
+            Icon::Pin => &[Line("M9 4h6l-.7 5.500 3 3.500H6.700l3-3.500zM12 13v7")],
+            Icon::More => &[Solid("M5 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z"), Solid("M11 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z"), Solid("M17 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z")],
+        }
+    }
+}
+
+/// Lines are this wide on a grid of 24, whatever the size of the icon.
+const WIDTH: f32 = 1.6;
+
+type Parsed = Rc<Vec<(Path, bool, f32)>>;
+thread_local! {
+    static PARSED: RefCell<HashMap<Icon, Parsed>> = RefCell::default();
+}
+fn parsed(i: Icon) -> Parsed {
+    PARSED.with_borrow_mut(|all| {
+        let read = |s: &Stroke| match s {
+            Line(d) => (Path::parse(d), false, WIDTH),
+            Solid(d) => (Path::parse(d), true, WIDTH),
+            Thick(d, w) => (Path::parse(d), false, *w),
+        };
+        all.entry(i).or_insert_with(|| Rc::new(i.strokes().iter().map(read).collect())).clone()
+    })
+}
+
+/// Draw it `size` large in the middle of `a`.
+pub fn draw(p: &Painter, i: Icon, a: Rect, size: f32, col: Color) {
+    let k = size / 24.0;
+    let b = a.center(size, size);
+    for (path, solid, width) in parsed(i).iter() {
+        if *solid {
+            p.fill_path(path, (b.x, b.y), k, col);
+        }
+        // Small icons keep lines that can be seen.
+        p.stroke_path(path, (b.x, b.y), k, (width * k).max(1.15), col);
+    }
+}

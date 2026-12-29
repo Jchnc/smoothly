@@ -1,0 +1,264 @@
+//! The piece in the middle. It says one thing at a time, the most urgent first.
+use super::{notes::Face, Cx, Model};
+use crate::act::{Act, Panel};
+use crate::icon::Icon;
+use crate::lang::{self, t};
+use crate::ui::{Live, Page};
+use smoothly_compose::TextStyle;
+use smoothly_core::agents::Agent;
+use smoothly_core::rect;
+use smoothly_core::settings::Alerts;
+use smoothly_core::theme::BAR;
+use std::rc::Rc;
+
+pub const WIDTH: f32 = 248.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Flash {
+    Volume,
+    Message(Icon, String),
+}
+
+#[derive(Default)]
+pub struct Pill {
+    /// Something to say for a moment.
+    pub flash: Option<Flash>,
+    /// Something else is where the card would be.
+    pub covered: bool,
+}
+
+/// What it shows now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shows {
+    Volume,
+    Message,
+    Agent,
+    Note,
+    /// The card says the rest; this leads to it.
+    Details,
+    Timer,
+    Music,
+}
+
+/// The agent that waits for the user, unless nobody is to be disturbed or it is already in sight.
+pub fn agent(m: &Model) -> Option<&Agent> {
+    m.ai.waiting().filter(|_| !m.settings.notices.do_not_disturb && m.panel != Some(Panel::Ai))
+}
+pub fn shows(m: &Model) -> Shows {
+    match &m.pill.flash {
+        Some(Flash::Volume) => return Shows::Volume,
+        Some(Flash::Message(..)) => return Shows::Message,
+        None => {}
+    }
+    let something = agent(m).is_some() || !m.notes.toasts.is_empty();
+    let full = !m.pill.covered && (m.settings.notices.alerts == Alerts::Full || m.notes.near);
+    match (something, full) {
+        // Shown in full by itself there is nothing to lead to.
+        (true, true) if m.notes.near => Shows::Details,
+        (true, false) if agent(m).is_some() => Shows::Agent,
+        (true, false) => Shows::Note,
+        _ if m.timer.run.is_some() => Shows::Timer,
+        _ => Shows::Music,
+    }
+}
+
+fn act(m: &Model, s: Shows) -> Act {
+    let newest = || {
+        m.notes.newest().map_or(Act::Toggle(Panel::Calendar), |n| match n.code {
+            Some(_) => Act::Copy(n.note.id),
+            None => Act::Note(n.note.id),
+        })
+    };
+    match s {
+        Shows::Volume => Act::Toggle(Panel::Controls),
+        Shows::Agent => Act::Toggle(Panel::Ai),
+        Shows::Details => agent(m).map_or_else(newest, |a| Act::Agent(a.id.clone())),
+        Shows::Note => newest(),
+        _ => Act::Toggle(Panel::Music),
+    }
+}
+
+const LEFT: f32 = 47.0;
+
+pub fn page(cx: Cx) -> Page {
+    let m = cx.m;
+    let s = shows(m);
+    let mut page = Page::new(WIDTH, BAR);
+    let act = act(m, s);
+    let open = m.panel == Some(Panel::Music);
+    let inner = WIDTH - 12.0;
+    let name = match s {
+        Shows::Volume => t("Volumen", "Volume"),
+        Shows::Agent => t("Un agente te espera", "An agent waits for you"),
+        Shows::Note | Shows::Details => t("Notificación", "Notification"),
+        Shows::Timer => t("Temporizador", "Timer"),
+        _ => t("Música y temporizador", "Music and timer"),
+    };
+    page.part(rect(6.0, 6.0, inner, 36.0), (open, act.clone()), move |ui| {
+        let a = ui.area();
+        if open {
+            ui.p.fill(a, ui.t.r.button, ui.t.open);
+        }
+        ui.zone(a, ui.t.r.button, act.clone(), name);
+    });
+    // An icon on a ground, and words.
+    let sign = |page: &mut Page<'_>, icon: Icon| {
+        page.part(rect(6.0, 6.0, 36.0, 36.0), icon, move |ui| {
+            ui.p.fill(ui.area(), ui.t.r.button, ui.t.fill);
+            ui.icon(icon, ui.area(), 18.0, ui.t.text);
+        });
+    };
+    let words = |page: &mut Page<'_>, s: String, right: f32| {
+        page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - right, 36.0), s.clone(), move |ui| ui.text(&s, ui.area(), TextStyle::new(13.0, 500, ui.t.text)));
+    };
+    // A label that asks to be pressed.
+    let tag = |page: &mut Page<'_>, label: &'static str| -> f32 {
+        let w = cx.wide(label, 13.0, 600) + 22.0;
+        page.part(rect(6.0 + inner - 6.0 - w, 12.0, w, 24.0), label, move |ui| {
+            ui.p.fill(ui.area(), ui.t.r.upto(12.0), ui.t.accent);
+            ui.text(label, ui.area(), TextStyle::new(13.0, 600, ui.t.on_accent).center());
+        });
+        w + 14.0
+    };
+    match s {
+        Shows::Volume => {
+            let v = m.controls.volume();
+            sign(&mut page, super::controls::volume_icon(v));
+            let n = (v * 100.0).round() as i32;
+            page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - 12.0, 36.0), n, move |ui| {
+                let a = ui.area();
+                ui.meter(rect(0.0, 14.0, a.w - 36.0, 8.0), v, ui.t.light);
+                ui.text(&n.to_string(), rect(a.w - 28.0, 0.0, 28.0, a.h), TextStyle::new(13.0, 500, ui.t.text).right());
+            });
+        }
+        Shows::Message => {
+            if let Some(Flash::Message(icon, text)) = &m.pill.flash {
+                sign(&mut page, *icon);
+                words(&mut page, text.clone(), 12.0);
+            }
+        }
+        Shows::Agent => {
+            sign(&mut page, Icon::Agent);
+            let w = tag(&mut page, t("Ver", "View"));
+            words(&mut page, agent(m).map_or("", |a| super::ai::wants(a.phase)).into(), w);
+        }
+        Shows::Details => match (agent(m), m.notes.newest()) {
+            (Some(_), _) => {
+                sign(&mut page, Icon::Agent);
+                words(&mut page, t("Abrir la conversación", "Open the conversation").into(), 12.0);
+            }
+            (_, Some(n)) if n.code.is_some() => {
+                sign(&mut page, Icon::Check);
+                words(&mut page, if n.copied { t("Copiado", "Copied") } else { t("Copiar el código", "Copy the code") }.into(), 12.0);
+            }
+            (_, n) => {
+                sign(&mut page, Icon::Right);
+                words(&mut page, format!("{} {}", t("Abrir", "Open"), n.map_or("", |n| &n.note.app)), 12.0);
+            }
+        },
+        Shows::Note => {
+            if let Some(n) = m.notes.newest() {
+                let face = Face::of(cx, &n.note);
+                page.part(rect(6.0, 6.0, 44.0, 42.0), face.key(), move |ui| face.draw(ui, rect(1.0, 1.0, 34.0, 34.0)));
+                let more = m.notes.toasts.len() - 1;
+                let right = match &n.code {
+                    Some(_) => tag(&mut page, if n.copied { t("Copiado", "Copied") } else { t("Copiar", "Copy") }),
+                    None if more > 0 => {
+                        page.part(rect(6.0 + inner - 34.0, 6.0, 24.0, 36.0), more, move |ui| ui.text(&format!("+{more}"), ui.area(), TextStyle::new(12.0, 400, ui.t.dim).right()));
+                        42.0
+                    }
+                    None => 12.0,
+                };
+                let title = if n.note.title.is_empty() { n.note.app.clone() } else { n.note.title.clone() };
+                let (body, strong) = match &n.code {
+                    Some(c) => (super::notes::spaced(c), true),
+                    None => (n.note.body.replace('\n', " "), false),
+                };
+                page.part(rect(6.0 + 48.0, 6.0, inner - 48.0 - right, 36.0), (title.clone(), body.clone()), move |ui| {
+                    let w = ui.area().w;
+                    if body.is_empty() {
+                        return ui.text(&title, ui.area(), TextStyle::new(13.0, 500, ui.t.text));
+                    }
+                    ui.text(&title, rect(0.0, 1.0, w, 17.0), TextStyle::new(13.0, 500, ui.t.text));
+                    let below = if strong { TextStyle::new(13.0, 500, ui.t.text) } else { TextStyle::new(12.0, 400, ui.t.dim) };
+                    ui.text(&body, rect(0.0, 18.0, w, 17.0), below);
+                });
+            }
+        }
+        Shows::Timer => {
+            let (run, secs) = (m.timer.run, m.timer.seconds(m.media.now));
+            let share = run.map_or(0.0, |r| r.left(m.media.now) as f32 / r.total.max(1) as f32);
+            page.part(rect(6.0, 6.0, 36.0, 36.0), (share * 500.0) as i32, move |ui| {
+                ui.p.ring(18.0, 18.0, 16.9, 1.8, share, ui.t.accent, ui.t.light.alpha(0.18));
+                ui.icon(Icon::Timer, ui.area(), 18.0, ui.t.text);
+            });
+            words(&mut page, lang::clock(secs), 80.0);
+            if run.is_some_and(|r| r.since.is_none()) {
+                page.part(rect(6.0 + inner - 92.0, 6.0, 80.0, 36.0), (), |ui| ui.text(t("en pausa", "paused"), ui.area(), TextStyle::new(13.0, 400, ui.t.dim).right()));
+            }
+        }
+        Shows::Music => {
+            let (cover, share, there) = (m.media.cover(), m.media.share(), m.media.track.is_some());
+            let which = cover.as_ref().map(|c| Rc::as_ptr(c) as usize);
+            page.part(rect(6.0, 6.0, 36.0, 36.0), (which, (share * 500.0) as i32, there), move |ui| {
+                if there {
+                    ui.p.ring(18.0, 18.0, 16.9, 1.8, share, ui.t.accent, ui.t.light.alpha(0.18));
+                }
+                match &cover {
+                    Some(c) => ui.p.image(c, rect(4.0, 4.0, 28.0, 28.0), 14.0, 1.0),
+                    None if there => super::media::no_cover(ui.p, ui.t, rect(4.0, 4.0, 28.0, 28.0), 14.0),
+                    None => {
+                        ui.p.fill(ui.area(), ui.t.r.button, ui.t.fill);
+                        ui.icon(Icon::Music, ui.area(), 18.0, ui.t.dim);
+                    }
+                }
+            });
+            match &m.media.track {
+                Some(track) => {
+                    words(&mut page, track.title.clone(), 52.0);
+                    page.live.push((rect(6.0 + inner - 12.0 - 32.5, 15.0, 35.0, 18.0), Live::Dance { on: track.playing }));
+                }
+                None => {
+                    let s = t("Nada suena ahora", "Nothing is playing");
+                    page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - 12.0, 36.0), s, move |ui| ui.text(s, ui.area(), TextStyle::new(13.0, 400, ui.t.dim)));
+                }
+            }
+        }
+    }
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::notes::Toast;
+    use smoothly_core::agents::Phase;
+    use smoothly_core::settings::Settings;
+    fn waits() -> Agent {
+        Agent { id: "1".into(), title: "x".into(), project: "y".into(), run: "r".into(), phase: Phase::Approval }
+    }
+    #[test]
+    fn the_most_urgent_comes_first() {
+        let mut m = Model::new(Settings::default());
+        assert_eq!(shows(&m), Shows::Music);
+        m.timer.start(0);
+        assert_eq!(shows(&m), Shows::Timer);
+        m.notes.toasts.push(Toast { id: 1, left: 1 });
+        assert_eq!(shows(&m), Shows::Note);
+        m.ai.agents.push(waits());
+        assert_eq!(shows(&m), Shows::Agent);
+        m.notes.near = true;
+        assert_eq!(shows(&m), Shows::Details);
+        m.pill.covered = true;
+        assert_eq!(shows(&m), Shows::Agent);
+        m.pill.flash = Some(Flash::Volume);
+        assert_eq!(shows(&m), Shows::Volume);
+    }
+    #[test]
+    fn agents_wait_quietly_when_nobody_is_to_be_disturbed() {
+        let mut m = Model::new(Settings::default());
+        m.ai.agents.push(waits());
+        m.settings.notices.do_not_disturb = true;
+        assert_eq!(shows(&m), Shows::Music);
+    }
+}

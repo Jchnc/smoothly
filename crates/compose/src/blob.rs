@@ -136,7 +136,7 @@ impl IGeometrySource2DInterop_Impl for Outline_Impl {
         Err(windows::Win32::Foundation::E_NOTIMPL.into())
     }
 }
-fn composed(gfx: &Gfx, p: &Path) -> Result<CompositionPath> {
+pub(crate) fn composed(gfx: &Gfx, p: &Path) -> Result<CompositionPath> {
     let g = p.geometry(&gfx.factory, (0.0, 0.0), 1.0, true)?;
     CompositionPath::Create(&IGeometrySource2D::from(Outline(g.cast()?)))
 }

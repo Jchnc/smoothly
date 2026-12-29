@@ -32,6 +32,10 @@ pub struct Icon {
 }
 
 impl Icon {
+    /// One that belongs to nobody, to look at.
+    pub fn example(uid: u32, tip: &str, image: Pixels) -> Icon {
+        Icon { hwnd: 0, uid, guid: 0, pin_key: String::new(), tip: tip.into(), image: Some(std::sync::Arc::new(image)), hidden: false, callback: 0, version: 0 }
+    }
     pub fn available(&self) -> bool {
         !self.hidden && !self.of_windows() && self.image.is_some()
     }

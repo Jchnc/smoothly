@@ -1,0 +1,230 @@
+//! Small things that keep moving on their own: bars that dance, a wave that flows, columns that
+//! rise. The compositor runs them; the program only says when something changes. Physical pixels.
+use crate::blob::composed;
+use crate::gfx::Gfx;
+use crate::glass::{put, span, ui_color};
+use crate::path::Path;
+use smoothly_shapes::color::Color;
+use smoothly_shapes::Rect;
+use std::time::Duration;
+use windows::core::*;
+use windows::UI::Composition::*;
+use windows_numerics::{Vector2, Vector3};
+
+fn v2(x: f32, y: f32) -> Vector2 {
+    Vector2 { X: x, Y: y }
+}
+fn v3(x: f32, y: f32) -> Vector3 {
+    Vector3 { X: x, Y: y, Z: 0.0 }
+}
+fn brush(gfx: &Gfx, c: Color) -> Result<CompositionColorBrush> {
+    gfx.compositor.CreateColorBrushWithColor(ui_color(c))
+}
+
+/// How high each bar of the wave stands at one end of its swing.
+pub const SWING: [f32; 7] = [0.5, 0.9, 0.6, 1.0, 0.45, 0.8, 0.55];
+
+/// Bars that dance while something plays, and lie flat while it does not.
+pub struct Dance {
+    pub visual: ContainerVisual,
+    bars: Vec<(ShapeVisual, CompositionSpriteShape)>,
+}
+impl Dance {
+    pub fn new(gfx: &Gfx, r: Rect, k: f32) -> Result<Dance> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        visual.SetOffset(v3(r.x, r.y))?;
+        visual.SetSize(v2(r.w, r.h))?;
+        let (w, step) = ((2.5 * k).round().max(2.0), (r.w / SWING.len() as f32).max(1.0));
+        let mut bars = vec![];
+        for i in 0..SWING.len() {
+            let v = c.CreateShapeVisual()?;
+            v.SetSize(v2(w, r.h))?;
+            v.SetOffset(v3((i as f32 * step).round(), 0.0))?;
+            v.SetCenterPoint(v3(0.0, r.h / 2.0))?;
+            let g = c.CreateRoundedRectangleGeometry()?;
+            g.SetSize(v2(w, r.h))?;
+            g.SetCornerRadius(v2(w / 2.0, w / 2.0))?;
+            let s = c.CreateSpriteShapeWithGeometry(&g)?;
+            v.Shapes()?.Append(&s)?;
+            visual.Children()?.InsertAtTop(&v)?;
+            bars.push((v, s));
+        }
+        Ok(Dance { visual, bars })
+    }
+    pub fn set(&self, gfx: &Gfx, on: bool, moving: bool, col: Color) -> Result<()> {
+        let c = &gfx.compositor;
+        for (i, (v, s)) in self.bars.iter().enumerate() {
+            s.SetFillBrush(&brush(gfx, col)?)?;
+            if !on || !moving {
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                a.InsertKeyFrame(1.0, if on { SWING[i] } else { 0.2 })?;
+                a.SetDuration(span(Duration::from_millis(220)))?;
+                v.StartAnimation(h!("Scale.Y"), &a)?;
+                continue;
+            }
+            let swing = c.CreateCubicBezierEasingFunction(v2(0.42, 0.0), v2(0.58, 1.0))?;
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            // Each begins somewhere else in its swing, so they never move as one.
+            let (high, low, at) = (SWING[i], 0.4, (i as f32 * 0.23).fract());
+            let mid = high + (low - high) * at;
+            a.InsertKeyFrame(0.0, mid)?;
+            a.InsertKeyFrameWithEasingFunction((1.0 - at) / 2.0, low, &swing)?;
+            a.InsertKeyFrameWithEasingFunction(1.0 - at / 2.0, high, &swing)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, mid, &swing)?;
+            a.SetDuration(span(Duration::from_millis(2000)))?;
+            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            v.StartAnimation(h!("Scale.Y"), &a)?;
+        }
+        Ok(())
+    }
+}
+
+/// The played part of a song: a wave that flows, and is a straight line while paused.
+pub struct Flow {
+    pub visual: ContainerVisual,
+    line: ShapeVisual,
+    geometry: CompositionPathGeometry,
+    clip: InsetClip,
+    width: f32,
+    k: f32,
+    height: f32,
+    waving: std::cell::Cell<Option<bool>>,
+}
+/// How long one wave is.
+const WAVE: f32 = 24.0;
+
+/// `waves` waves from the left, as high as `lift` each way.
+pub fn sine(waves: usize, lift: f32, k: f32, y: f32) -> Path {
+    let mut p = Path::new().move_to(0.0, y);
+    let half = WAVE * k / 2.0;
+    for i in 0..waves * 2 {
+        let (x, up) = (i as f32 * half, if i % 2 == 0 { -lift } else { lift });
+        p = p.curve_to((x + half * 0.364, y + up), (x + half * 0.636, y + up), (x + half, y));
+    }
+    p
+}
+
+impl Flow {
+    pub fn new(gfx: &Gfx, r: Rect, k: f32, col: Color) -> Result<Flow> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        visual.SetOffset(v3(r.x, r.y))?;
+        visual.SetSize(v2(r.w, r.h))?;
+        let clip = c.CreateInsetClip()?;
+        visual.SetClip(&clip)?;
+        let line = c.CreateShapeVisual()?;
+        let waves = (r.w / (WAVE * k)).ceil() as usize + 2;
+        line.SetSize(v2(waves as f32 * WAVE * k, r.h))?;
+        let geometry = c.CreatePathGeometryWithPath(&composed(gfx, &sine(waves, 0.0, k, r.h / 2.0))?)?;
+        let s = c.CreateSpriteShapeWithGeometry(&geometry)?;
+        s.SetStrokeThickness(3.0 * k)?;
+        s.SetStrokeBrush(&brush(gfx, col)?)?;
+        line.Shapes()?.Append(&s)?;
+        visual.Children()?.InsertAtTop(&line)?;
+        Ok(Flow { visual, line, geometry, clip, width: r.w, k, height: r.h, waving: Default::default() })
+    }
+    /// How much of it is there, 0–1.
+    pub fn reach(&self, share: f32) -> Result<()> {
+        self.clip.SetRightInset(self.width * (1.0 - share.clamp(0.0, 1.0)))
+    }
+    pub fn wave(&self, gfx: &Gfx, on: bool) -> Result<()> {
+        if self.waving.replace(Some(on)) == Some(on) {
+            return Ok(());
+        }
+        let c = &gfx.compositor;
+        let waves = (self.width / (WAVE * self.k)).ceil() as usize + 2;
+        let a = c.CreatePathKeyFrameAnimation()?;
+        let lift = if on { 5.0 * self.k } else { 0.0 };
+        a.InsertKeyFrame(1.0, &composed(gfx, &sine(waves, lift, self.k, self.height / 2.0))?)?;
+        a.SetDuration(span(Duration::from_millis(400)))?;
+        self.geometry.StartAnimation(h!("Path"), &a)?;
+        if on {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, 0.0)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, -WAVE * self.k, &c.CreateLinearEasingFunction()?)?;
+            a.SetDuration(span(Duration::from_millis(1300)))?;
+            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            self.line.StartAnimation(h!("Offset.X"), &a)
+        } else {
+            put(&self.line, h!("Offset.X"), 0.0)
+        }
+    }
+}
+
+/// Columns side by side that glide to their heights.
+pub struct Columns {
+    pub visual: ShapeVisual,
+    bars: Vec<(CompositionRoundedRectangleGeometry, CompositionSpriteShape)>,
+    size: (f32, f32),
+}
+/// One column: its place within `w`, and how wide it is.
+pub fn column(i: usize, n: usize, w: f32, gap: f32) -> (f32, f32) {
+    let each = (w - gap * (n as f32 - 1.0)) / n as f32;
+    let x = (i as f32 * (each + gap)).round();
+    (x, ((i as f32 * (each + gap)) + each).round() - x)
+}
+impl Columns {
+    pub fn new(gfx: &Gfx, r: Rect, n: usize, gap: f32, radius: f32, track: Color) -> Result<Columns> {
+        let c = &gfx.compositor;
+        let visual = c.CreateShapeVisual()?;
+        visual.SetOffset(v3(r.x, r.y))?;
+        visual.SetSize(v2(r.w, r.h))?;
+        let mut bars = vec![];
+        for i in 0..n {
+            let (x, w) = column(i, n, r.w, gap);
+            let q = radius.min(w / 2.0);
+            let make = |y: f32, h: f32| -> Result<_> {
+                let g = c.CreateRoundedRectangleGeometry()?;
+                g.SetCornerRadius(v2(q, q))?;
+                g.SetOffset(v2(x, y))?;
+                g.SetSize(v2(w, h))?;
+                let s = c.CreateSpriteShapeWithGeometry(&g)?;
+                visual.Shapes()?.Append(&s)?;
+                Ok((g, s))
+            };
+            make(0.0, r.h)?.1.SetFillBrush(&brush(gfx, track)?)?;
+            bars.push(make(r.h, 0.0)?);
+        }
+        Ok(Columns { visual, bars, size: (r.w, r.h) })
+    }
+    /// `values` 0–1, each with its colour. None is lower than `least` pixels.
+    pub fn set(&self, gfx: &Gfx, values: &[(f32, Color)], least: f32, time: Duration) -> Result<()> {
+        let c = &gfx.compositor;
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.3, 0.8), v2(0.3, 1.0))?;
+        for ((g, s), (v, col)) in self.bars.iter().zip(values) {
+            s.SetFillBrush(&brush(gfx, *col)?)?;
+            let h = (v.clamp(0.0, 1.0) * self.size.1).max(least);
+            for (name, to) in [(h!("Size.Y"), h), (h!("Offset.Y"), self.size.1 - h)] {
+                if time.is_zero() {
+                    put(g, name, to)?;
+                    continue;
+                }
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                a.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+                a.SetDuration(span(time))?;
+                g.StartAnimation(name, &a)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn columns_fill_the_width_on_whole_pixels() {
+        for (n, w) in [(16, 302.0), (4, 20.0), (12, 477.0)] {
+            let all: Vec<_> = (0..n).map(|i| column(i, n, w, 4.0f32.min(w / 20.0))).collect();
+            let (x, last) = *all.last().unwrap();
+            assert!((x + last - w).abs() < 0.51, "{x} {last} {w}");
+            assert!(all.iter().all(|(x, w)| x.fract() == 0.0 && w.fract() == 0.0 && *w >= 1.0));
+        }
+    }
+    #[test]
+    fn a_wave_and_a_line_have_the_same_commands() {
+        assert_eq!(sine(5, 4.0, 1.0, 8.0).steps.len(), sine(5, 0.0, 1.0, 8.0).steps.len());
+        assert_eq!(sine(2, 4.0, 1.0, 8.0).bounds(), smoothly_shapes::rect(0.0, 4.0, 48.0, 8.0));
+    }
+}

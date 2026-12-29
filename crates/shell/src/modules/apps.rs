@@ -1,0 +1,178 @@
+//! The apps: those that are pinned and those that run.
+use super::Cx;
+use crate::act::Act;
+use crate::ui::{Art, Page};
+use smoothly_compose::TextStyle;
+use smoothly_core::tasks::{self, Shortcut, Task};
+use smoothly_core::theme::{BAR, BUTTON, ISLAND_PAD};
+use smoothly_core::{rect, Rect};
+use smoothly_platform::apps::App;
+use smoothly_platform::util::file_stem;
+use smoothly_platform::wins::Win;
+use std::collections::HashMap;
+
+/// The button of the app in front, which also has its name.
+const WIDE: f32 = 112.0;
+const GAP: f32 = 2.0;
+
+#[derive(Default)]
+pub struct Apps {
+    pub installed: Vec<App>,
+    pub shortcuts: Vec<Shortcut>,
+    pub windows: Vec<Win>,
+    pub tasks: Vec<Task>,
+    /// Which app each window belongs to.
+    pub owner: HashMap<isize, String>,
+    /// Names of programs that are in no list of apps.
+    pub names: HashMap<String, String>,
+    pub order: Vec<String>,
+    /// The window in front.
+    pub active: isize,
+    /// Windows by when they were used, the last one first.
+    pub recent: Vec<isize>,
+}
+
+impl Apps {
+    pub fn name(&self, id: &str) -> String {
+        let known = self.installed.iter().find(|a| a.id == id).map(|a| a.name.clone());
+        known.or_else(|| self.names.get(id).cloned()).unwrap_or_else(|| file_stem(id))
+    }
+    pub fn pins(&self, chosen: Option<&Vec<String>>) -> Vec<String> {
+        let own: Vec<String> = self.shortcuts.iter().map(|s| s.id.clone()).collect();
+        let list: Vec<(&str, &str)> = self.installed.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+        tasks::mend(chosen.unwrap_or(&own), &self.shortcuts, &list, &self.shared())
+    }
+    fn shared(&self) -> Vec<&str> {
+        self.installed.iter().map(|a| if a.shared { a.name.as_str() } else { "" }).collect()
+    }
+    /// Take in what is open now. Returns programs nobody has a name for yet.
+    pub fn see(&mut self, all: Vec<(Win, Option<tasks::Aside>)>, chosen: Option<&Vec<String>>, hidden: &[String]) -> Vec<String> {
+        let list: Vec<(&str, &str)> = self.installed.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+        let shared = self.shared();
+        let pins = self.pins(chosen);
+        let mut owner = HashMap::new();
+        for (w, _) in all.iter().filter(|w| w.1.is_none()) {
+            let was = self.owner.get(&w.hwnd).map_or("", |o| o);
+            let id = tasks::own_shortcut(&w.aumid, &self.shortcuts, &list).map(str::to_string).unwrap_or_else(|| {
+                let app = match tasks::match_window(&w.aumid, &w.exe, &w.title, was, &list, &shared) {
+                    Some(i) => list[i].0,
+                    None if !w.exe.is_empty() => &w.exe,
+                    None => &w.aumid,
+                };
+                tasks::pinned_as(app, &pins, &self.shortcuts).to_string()
+            });
+            owner.insert(w.hwnd, id);
+        }
+        let windows: Vec<Win> = all.into_iter().filter(|w| w.1.is_none()).map(|w| w.0).collect();
+        let pairs: Vec<_> = windows.iter().map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
+        let mut unknown: Vec<String> = owner.values().filter(|id| id.contains(":\\") && !self.names.contains_key(*id) && !self.installed.iter().any(|a| a.id == **id)).cloned().collect();
+        unknown.sort();
+        unknown.dedup();
+        self.tasks = tasks::arrange(&mut self.order, &pins, &pairs, hidden);
+        (self.windows, self.owner) = (windows, owner);
+        unknown
+    }
+    pub fn is_active(&self, t: &Task) -> bool {
+        t.windows.contains(&self.active)
+    }
+    pub fn windows_of(&self, id: &str) -> Vec<&Win> {
+        self.windows.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect()
+    }
+}
+
+/// Where each app has its button, from the left edge of the island.
+pub fn places(cx: Cx) -> Vec<(Task, Rect)> {
+    let apps = &cx.m.apps;
+    let mut x = ISLAND_PAD;
+    apps.tasks
+        .iter()
+        .map(|t| {
+            let w = if apps.is_active(t) { WIDE } else { BUTTON };
+            let r = rect(x, ISLAND_PAD, w, BUTTON);
+            x += w + GAP;
+            (t.clone(), r)
+        })
+        .collect()
+}
+
+pub fn island(cx: Cx) -> Page {
+    let places = places(cx);
+    let w = places.last().map_or(0.0, |p| p.1.right() + ISLAND_PAD);
+    let mut page = Page::new(w, BAR);
+    for (task, at) in places {
+        let art = cx.m.pictures.art(&task.id);
+        let name = cx.m.apps.name(&task.id);
+        let (active, running) = (cx.m.apps.is_active(&task), !task.windows.is_empty());
+        let several = task.windows.len() > 1;
+        page.part(at, (task.id.clone(), art.key(), name.clone(), active, running, several), move |ui| {
+            let (a, t) = (ui.area(), ui.t);
+            if active {
+                ui.p.fill(a, t.r.button, t.fill);
+            }
+            let mark = rect(7.0, 7.0, 22.0, 22.0);
+            ui.art(&art, mark, t.r.icon);
+            if active {
+                ui.text(&name, rect(38.0, 0.0, a.w - 48.0, a.h), TextStyle::new(13.0, 500, t.text));
+            }
+            if running {
+                let w = if active {
+                    14.0
+                } else if several {
+                    9.0
+                } else {
+                    4.0
+                };
+                ui.p.fill(rect(mark.cx() - w / 2.0, a.h - 3.0, w, 3.0), 1.5, if active { t.accent } else { t.dim });
+            }
+            ui.zone(a, t.r.button, Act::App(task.id.clone()), &name);
+        });
+    }
+    page
+}
+
+/// A window in a row of previews: its picture, its icon and title.
+pub const PREVIEW: (f32, f32) = (196.0, 6.0 + 103.0 + 33.0);
+/// Where the picture goes within such a card.
+pub fn picture(card: Rect) -> Rect {
+    rect(card.x + 6.0, card.y + 6.0, card.w - 12.0, 103.0)
+}
+pub fn window_card<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, hwnd: isize, closable: bool, chosen: bool) {
+    let apps = &cx.m.apps;
+    let Some(w) = apps.windows.iter().find(|w| w.hwnd == hwnd) else { return };
+    let id = apps.owner.get(&hwnd).cloned().unwrap_or_default();
+    let art: Art = cx.m.pictures.art(&id);
+    let title = if w.title.is_empty() { apps.name(&id) } else { w.title.clone() };
+    let minimized = w.minimized;
+    page.thumbs.push((hwnd, picture(at)));
+    page.part(at, (title.clone(), art.key(), closable, chosen, minimized), move |ui| {
+        let (a, t) = (ui.area(), ui.t);
+        if chosen {
+            ui.p.fill(a, t.r.card, t.fill);
+            ui.p.stroke(a, t.r.card, 2.0, t.accent);
+        }
+        // Shows where the picture is not, or not yet.
+        let pic = picture(a);
+        ui.p.fill(pic, t.r.inner, t.card);
+        ui.art(&art, pic.center(32.0, 32.0), t.r.inner);
+        ui.art(&art, rect(9.0, 117.0, 18.0, 18.0), t.r.upto(5.0));
+        let right = if closable { 38.0 } else { 9.0 };
+        ui.text(&title, rect(35.0, 114.0, a.w - 35.0 - right, 24.0), TextStyle::new(13.0, 400, t.text));
+        ui.zone(a, t.r.card, Act::Window(hwnd), &title);
+        if closable {
+            let x = rect(a.w - 34.0, 112.0, 28.0, 28.0);
+            ui.icon(crate::icon::Icon::Close, x, 15.0, t.dim);
+            ui.zone(x, t.r.inner, Act::CloseWindow(hwnd), crate::lang::t("Cerrar", "Close"));
+        }
+    });
+}
+/// The windows of an app side by side, for pointing at its button.
+pub fn previews<'a>(cx: Cx<'a>, id: &str, most: f32) -> Page<'a> {
+    let all: Vec<isize> = cx.m.apps.windows_of(id).iter().map(|w| w.hwnd).collect();
+    let fit = (((most - 20.0 + 8.0) / (PREVIEW.0 + 8.0)) as usize).max(1);
+    let n = all.len().min(fit);
+    let mut page = Page::new(20.0 + n as f32 * PREVIEW.0 + (n.max(1) - 1) as f32 * 8.0, 20.0 + PREVIEW.1);
+    for (i, h) in all.into_iter().take(n).enumerate() {
+        window_card(cx, &mut page, rect(10.0 + i as f32 * (PREVIEW.0 + 8.0), 10.0, PREVIEW.0, PREVIEW.1), h, true, false);
+    }
+    page
+}

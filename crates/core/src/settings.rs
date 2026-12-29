@@ -11,7 +11,7 @@ fn lenient<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Re
     Ok(T::deserialize(toml::Value::deserialize(d)?).unwrap_or_default())
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GlassKind {
     /// Blurs whatever is behind, as it moves.
@@ -20,14 +20,14 @@ pub enum GlassKind {
     /// No transparency.
     Solid,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Feel {
     #[default]
     Springy,
     Calm,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Pace {
     Relaxed,
@@ -35,7 +35,7 @@ pub enum Pace {
     #[default]
     Snappy,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
     #[default]
@@ -43,7 +43,7 @@ pub enum Language {
     En,
 }
 /// How a notification is announced.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Alerts {
     /// One line in the pill; the rest when pointed at.
@@ -91,7 +91,17 @@ pub struct Look {
 }
 impl Default for Look {
     fn default() -> Self {
-        Look { radius: 24.0, accent: "#facc15".into(), size: 1.0, tint: 0.7, glass: Default::default(), motion: Default::default(), speed: Default::default(), language: Default::default(), font: String::new() }
+        Look {
+            radius: 24.0,
+            accent: "#facc15".into(),
+            size: 1.0,
+            tint: 0.7,
+            glass: Default::default(),
+            motion: Default::default(),
+            speed: Default::default(),
+            language: Default::default(),
+            font: String::new(),
+        }
     }
 }
 impl Look {
@@ -216,9 +226,11 @@ impl Settings {
         }
         let once = |v: &mut Vec<Island>| {
             let mut seen = vec![];
-            v.retain(|i| !seen.contains(i) && {
-                seen.push(*i);
-                true
+            v.retain(|i| {
+                !seen.contains(i) && {
+                    seen.push(*i);
+                    true
+                }
             });
         };
         once(&mut self.bar.islands);

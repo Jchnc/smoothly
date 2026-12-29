@@ -108,7 +108,10 @@ impl Meter {
                 return None;
             }
             let list = std::slice::from_raw_parts(items, count as usize);
-            Some(busiest(list.iter().filter(|i| i.FmtValue.CStatus == 0 && i.FmtValue.Anonymous.doubleValue > 0.0).filter_map(|i| Some((i.szName.to_string().ok()?, i.FmtValue.Anonymous.doubleValue))), &self.name))
+            Some(busiest(
+                list.iter().filter(|i| i.FmtValue.CStatus == 0 && i.FmtValue.Anonymous.doubleValue > 0.0).filter_map(|i| Some((i.szName.to_string().ok()?, i.FmtValue.Anonymous.doubleValue))),
+                &self.name,
+            ))
         }
     }
     fn heat(&self) -> Option<f32> {

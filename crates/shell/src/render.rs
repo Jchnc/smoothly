@@ -1,0 +1,167 @@
+//! `--render <folder>`: every piece of the interface as a picture, over an invented desktop.
+use crate::act::Panel;
+use crate::modules::{self, apps, notes::Toast, pill, switcher, Cx, Model};
+use crate::ui::Page;
+use crate::{look, place, sample};
+use place::Room;
+use smoothly_compose::blob::Pose;
+use smoothly_compose::{Gfx, Painter};
+use smoothly_core::color::Color;
+use smoothly_core::settings::{Alerts, Island};
+use smoothly_core::theme::Theme;
+use smoothly_core::{rect, Rect};
+use smoothly_platform::image::{save_png, Pixels};
+use std::path::Path;
+use std::rc::Rc;
+use windows::core::Result;
+
+const ROOM: Room = Room { w: 1260.0, h: 760.0, gap: 8.0 };
+
+struct Studio {
+    gfx: Rc<Gfx>,
+    scale: f32,
+    sharp: Pixels,
+    blurred: Rc<smoothly_compose::Bitmap>,
+}
+impl Studio {
+    fn new(scale: f32) -> Result<Studio> {
+        let gfx = Gfx::new()?;
+        let (w, h) = ((ROOM.w * scale) as u32, (ROOM.h * scale) as u32);
+        let sharp = Pixels { w, h, bgra: gfx.offscreen(w, h, scale, |p| sample::wallpaper(p, rect(0.0, 0.0, ROOM.w, ROOM.h)))? };
+        let mut small = sharp.shrink(w / 6, h / 6);
+        small.blur((5.0 * scale) as usize);
+        Ok(Studio { gfx, scale, sharp, blurred: sample::shared(small) })
+    }
+    /// A piece of glass and what lies on it.
+    fn glass(&self, p: &mut Painter, t: &Theme, a: Rect, radius: f32, page: &Page) {
+        for i in 0..10 {
+            let g = i as f32 * 2.2;
+            p.fill(a.offset(0.0, 9.0).inset(8.0 - g, 8.0 - g), radius + g, Color::BLACK.alpha(0.022));
+        }
+        let s = look::skin(t);
+        p.round_clip(a, radius, |p| p.image(&self.blurred, rect(0.0, 0.0, ROOM.w, ROOM.h), 0.0, 1.0));
+        p.fill_slanted(a, radius, &s.tint, (a.x, a.y), (a.x + a.w * 0.25, a.bottom()));
+        p.stroke(a, radius, 1.0, Color::WHITE.alpha(0.15));
+        p.inner(a, |p| page.paint(p, t));
+    }
+    fn shot(&self, dir: &Path, name: &str, m: &Model, hot: Option<crate::act::Act>, extra: impl Fn(&Studio, &mut Painter, Cx, &place::Bar)) -> Result<()> {
+        let (w, h) = (self.sharp.w, self.sharp.h);
+        let sharp = sample::shared(self.sharp.clone());
+        let bgra = self.gfx.offscreen(w, h, self.scale, |p| {
+            p.image(&sharp, rect(0.0, 0.0, ROOM.w, ROOM.h), 0.0, 1.0);
+            let cx = Cx { m, fonts: p.shared(), hot: hot.as_ref(), screen: 1 };
+            let bar = place::bar(cx, ROOM, &Island::ALL);
+            for (i, at, page) in &bar.islands {
+                if *i != Island::Pill {
+                    self.glass(p, &m.theme, *at, m.theme.r.island, page);
+                }
+            }
+            if let Some(at) = bar.find(Island::Pill) {
+                self.pill(p, cx, at);
+            }
+            if let Some(which) = m.panel {
+                let page = modules::panel(cx, which);
+                let at = place::panel(&bar, ROOM, which, (page.w, page.h));
+                self.glass(p, &m.theme, at, m.theme.r.panel, &page);
+            }
+            extra(self, p, cx, &bar);
+        })?;
+        save_png(&dir.join(format!("{name}.png")), &Pixels { w, h, bgra })
+    }
+    fn pill(&self, p: &mut Painter, cx: Cx, at: Rect) {
+        let t = &cx.m.theme;
+        let (page, card) = (pill::page(cx), modules::notes::card(cx));
+        let Some(card) = card else { return self.glass(p, t, at, t.r.island, &page) };
+        let form = place::form(at, ROOM.gap, t);
+        let outline = form.outline(Pose { up: card.h + ROOM.gap, out: form.wide }, 0.0);
+        let s = look::skin(t);
+        for (col, o) in [(Color::BLACK, 0.10), (t.glass, 0.90)] {
+            p.fill_path(&outline, (0.0, if o < 0.5 { 6.0 } else { 0.0 }), 1.0, col.alpha(o));
+        }
+        p.fill_path_gradient(&outline, (0.0, 0.0), 1.0, &[(0.0, Color::WHITE.alpha(0.07)), (0.4, Color::WHITE.alpha(0.0))], (at.x, at.y - card.h), (at.x + 80.0, at.bottom()));
+        p.stroke_path(&form.outline(Pose { up: card.h + ROOM.gap, out: form.wide }, 0.5), (0.0, 0.0), 1.0, 1.0, s.rim[3].1);
+        p.inner(at, |p| page.paint(p, t));
+        p.inner(rect(at.cx() - card.w / 2.0, at.y - ROOM.gap - card.h, card.w, card.h), |p| card.paint(p, t));
+    }
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    let dir = Path::new(args.first().map_or("render", |a| a));
+    let scale = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let radius: Option<f32> = args.get(2).and_then(|s| s.parse().ok());
+    let _ = std::fs::create_dir_all(dir);
+    let s = Studio::new(scale)?;
+    let make = |screens: usize| {
+        let mut m = sample::model(&s.gfx, screens);
+        if let Some(r) = radius {
+            m.theme = Theme::new(r, m.settings.look.accent(), m.settings.look.tint);
+        }
+        m
+    };
+    let nothing = |_: &Studio, _: &mut Painter, _: Cx, _: &place::Bar| {};
+    let mut m = make(2);
+    for (p, name) in [(Panel::Start, "start"), (Panel::Music, "music"), (Panel::Performance, "performance"), (Panel::Ai, "ai"), (Panel::Controls, "controls"), (Panel::Calendar, "calendar")] {
+        m.panel = Some(p);
+        s.shot(dir, name, &m, None, nothing)?;
+    }
+    m.panel = Some(Panel::Start);
+    m.start.field.set("ca");
+    m.start.look(&m.apps);
+    s.shot(dir, "search", &m, None, nothing)?;
+    m.start.field.set("12,5*4");
+    m.start.comma = true;
+    m.start.look(&m.apps);
+    s.shot(dir, "calculator", &m, None, nothing)?;
+    m.panel = Some(Panel::Music);
+    m.timer.start(0);
+    m.media.now = 9 * 60_000;
+    s.shot(dir, "timer", &m, None, nothing)?;
+
+    let mut m = make(4);
+    m.panel = Some(Panel::Controls);
+    m.controls.power = true;
+    s.shot(dir, "controls-many", &m, None, nothing)?;
+    let mut m = make(1);
+    m.panel = Some(Panel::Controls);
+    s.shot(dir, "controls-one", &m, None, nothing)?;
+
+    let mut m = make(2);
+    m.panel = None;
+    s.shot(dir, "previews", &m, None, |s, p, cx, bar| {
+        let page = apps::previews(cx, "Chrome", ROOM.w);
+        let x = bar.find(Island::Apps).map_or(0.0, |r| r.x) + apps::places(cx)[1].1.cx();
+        s.glass(p, cx.t(), place::above(bar, ROOM, x, (page.w, page.h)), cx.t().r.panel, &page);
+        let page = switcher::page(cx, ROOM.w, ROOM.h);
+        let at = rect((ROOM.w - page.w) / 2.0, 120.0, page.w, page.h);
+        s.glass(p, cx.t(), at, cx.t().r.panel, &page);
+    })?;
+    // The pill in all its states.
+    m.notes.all = (1..=4).map(|i| sample::note(i, m.utc - 60)).collect();
+    let toast = |id| Toast { id, left: 5000 };
+    m.notes.toasts = vec![toast(3)];
+    s.shot(dir, "pill-note", &m, None, nothing)?;
+    m.notes.toasts = vec![toast(4), toast(3)];
+    s.shot(dir, "pill-code", &m, None, nothing)?;
+    m.notes.near = true;
+    m.notes.toasts = vec![toast(3), toast(4), toast(1), toast(2)];
+    s.shot(dir, "card", &m, None, nothing)?;
+    m.ai.agents[0].phase = smoothly_core::agents::Phase::Approval;
+    s.shot(dir, "card-agent", &m, None, nothing)?;
+    m.notes.near = false;
+    m.settings.notices.alerts = Alerts::Discreet;
+    s.shot(dir, "pill-agent", &m, None, nothing)?;
+    m.pill.flash = Some(pill::Flash::Volume);
+    s.shot(dir, "pill-volume", &m, None, nothing)?;
+    m.panel = Some(Panel::Ai);
+    m.pill.flash = None;
+    s.shot(dir, "ai-agent", &m, None, nothing)?;
+
+    let mut m = Model::new(m.settings.clone());
+    m.now = 1_000_000_000;
+    m.utc = m.now;
+    for (p, name) in [(Panel::Music, "empty-music"), (Panel::Ai, "empty-ai"), (Panel::Calendar, "empty-calendar"), (Panel::Start, "empty-start"), (Panel::Controls, "empty-controls")] {
+        m.panel = Some(p);
+        s.shot(dir, name, &m, None, nothing)?;
+    }
+    Ok(())
+}

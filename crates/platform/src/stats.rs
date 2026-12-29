@@ -122,7 +122,11 @@ impl Sampler {
         }
         let load = |((i0, t0), (i1, t1)): (&(u64, u64), &(u64, u64))| {
             let total = t1.saturating_sub(*t0);
-            if total == 0 { 0.0 } else { (1.0 - i1.saturating_sub(*i0) as f32 / total as f32).clamp(0.0, 1.0) }
+            if total == 0 {
+                0.0
+            } else {
+                (1.0 - i1.saturating_sub(*i0) as f32 / total as f32).clamp(0.0, 1.0)
+            }
         };
         was.iter().zip(&self.threads).map(load).collect()
     }

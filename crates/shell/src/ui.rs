@@ -1,0 +1,254 @@
+//! What a page is made of, and the few shapes everything on it is drawn with. A page is a list of
+//! parts; each says what it depends on, and is only painted again when that has changed.
+use crate::act::Act;
+use crate::icon::{self, Icon};
+use smoothly_compose::{live, Bitmap, Painter, TextStyle};
+use smoothly_core::color::Color;
+use smoothly_core::theme::Theme;
+use smoothly_core::{rect, Rect};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+
+/// A place that can be clicked or dragged, in the coordinates of its page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Zone {
+    pub at: Rect,
+    pub radius: f32,
+    pub act: Act,
+    /// The pointer sets a value from 0 at its left end to 1 at its right.
+    pub drag: bool,
+    /// Whether it lights up under the pointer.
+    pub glow: bool,
+    /// What it is called, for those who cannot see it.
+    pub name: String,
+}
+
+pub struct Part<'a> {
+    pub at: Rect,
+    pub key: u64,
+    /// It lies in the part of the page that scrolls.
+    pub scrolls: bool,
+    pub draw: Box<dyn Fn(&mut Ui) + 'a>,
+}
+
+/// Things the compositor keeps moving.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Live {
+    Dance {
+        on: bool,
+    },
+    Flow {
+        share: f32,
+        on: bool,
+    },
+    /// Columns with their height, and whether they are hot.
+    Columns {
+        values: Vec<(f32, bool)>,
+        gap: f32,
+        radius: f32,
+        least: f32,
+    },
+    Caret,
+}
+
+pub struct Page<'a> {
+    pub w: f32,
+    pub h: f32,
+    pub parts: Vec<Part<'a>>,
+    pub live: Vec<(Rect, Live)>,
+    /// The window through which scrolling parts are seen, and how high they are together.
+    pub scroll: Option<(Rect, f32)>,
+    /// Pictures of windows, drawn by Windows itself.
+    pub thumbs: Vec<(isize, Rect)>,
+}
+
+pub fn key(of: &impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+
+impl<'a> Page<'a> {
+    pub fn new(w: f32, h: f32) -> Self {
+        Page { w, h, parts: vec![], live: vec![], scroll: None, thumbs: vec![] }
+    }
+    /// Something to paint, and all that its look depends on.
+    pub fn part(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
+        self.parts.push(Part { at, key: key(&depends), scrolls: false, draw: Box::new(draw) });
+    }
+    /// The same in the scrolling window; `at` is where it would be without scrolling.
+    pub fn scrolled(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
+        self.parts.push(Part { at, key: key(&depends), scrolls: true, draw: Box::new(draw) });
+    }
+    /// A line across the panel, with its usual space around it. Returns where things go on.
+    pub fn rule(&mut self, y: f32) -> f32 {
+        self.part(rect(0.0, y + 12.0, self.w, 1.0), (), |ui| ui.p.fill(ui.area(), 0.0, ui.t.rule));
+        y + 25.0
+    }
+    /// All of it at once, with moving things standing still. For pictures of the interface.
+    pub fn paint(&self, p: &mut Painter, t: &Theme) {
+        let mut zones = vec![];
+        for part in &self.parts {
+            if let (true, Some((view, _))) = (part.scrolls, self.scroll) {
+                p.clip(view);
+            }
+            p.inner(part.at, |p| (part.draw)(&mut Ui::new(p, t, &mut zones, part.at)));
+            if part.scrolls && self.scroll.is_some() {
+                p.unclip();
+            }
+        }
+        for (at, l) in &self.live {
+            match l {
+                Live::Dance { on } => {
+                    let step = at.w / live::SWING.len() as f32;
+                    for (i, v) in live::SWING.iter().enumerate() {
+                        let h = at.h * if *on { *v } else { 0.2 };
+                        p.fill(rect(at.x + i as f32 * step, at.cy() - h / 2.0, 2.5, h), 1.25, if *on { t.accent } else { t.dim });
+                    }
+                }
+                Live::Flow { share, on } => {
+                    p.clip(rect(at.x, at.y, at.w * share, at.h));
+                    p.stroke_path(&live::sine((at.w / 24.0) as usize + 2, if *on { 5.0 } else { 0.0 }, 1.0, at.h / 2.0), (at.x, at.y), 1.0, 3.0, t.light);
+                    p.unclip();
+                }
+                Live::Columns { values, gap, radius, least } => {
+                    for (i, (v, hot)) in values.iter().enumerate() {
+                        let (x, w) = live::column(i, values.len(), at.w, *gap);
+                        let h = (v * at.h).max(*least);
+                        p.fill(rect(at.x + x, at.y, w, at.h), *radius, t.fill);
+                        p.fill(rect(at.x + x, at.bottom() - h, w, h), *radius, if *hot { t.accent } else { t.light });
+                    }
+                }
+                Live::Caret => p.fill(*at, 0.0, t.accent),
+            }
+        }
+    }
+}
+
+/// The picture of an app: its own, or a sign on a coloured tile.
+#[derive(Clone)]
+pub enum Art {
+    Image(Rc<Bitmap>),
+    Tile(Icon, Color),
+}
+impl Art {
+    /// Changes when the picture does.
+    pub fn key(&self) -> usize {
+        match self {
+            Art::Image(b) => Rc::as_ptr(b) as usize,
+            Art::Tile(i, c) => key(&(*i, c.hex())) as usize,
+        }
+    }
+}
+
+pub struct Ui<'u, 'a> {
+    pub p: &'u mut Painter<'a>,
+    pub t: &'u Theme,
+    zones: &'u mut Vec<Zone>,
+    at: Rect,
+}
+
+impl<'u, 'a> Ui<'u, 'a> {
+    pub fn new(p: &'u mut Painter<'a>, t: &'u Theme, zones: &'u mut Vec<Zone>, at: Rect) -> Self {
+        Ui { p, t, zones, at }
+    }
+    /// The whole part, from its own corner.
+    pub fn area(&self) -> Rect {
+        rect(0.0, 0.0, self.at.w, self.at.h)
+    }
+    pub fn text(&self, s: &str, a: Rect, style: TextStyle) {
+        self.p.text(s, a, style);
+    }
+    pub fn icon(&self, i: Icon, a: Rect, size: f32, col: Color) {
+        icon::draw(self.p, i, a, size, col);
+    }
+    fn add(&mut self, at: Rect, radius: f32, act: Act, name: &str, drag: bool, glow: bool) {
+        self.zones.push(Zone { at: at.offset(self.at.x, self.at.y), radius, act, drag, glow, name: name.into() });
+    }
+    pub fn zone(&mut self, at: Rect, radius: f32, act: Act, name: &str) {
+        self.add(at, radius, act, name, false, true);
+    }
+    /// One that does not light up, for what already shows where the pointer is.
+    pub fn quiet(&mut self, at: Rect, act: Act, name: &str) {
+        self.add(at, 0.0, act, name, false, false);
+    }
+    pub fn drag(&mut self, at: Rect, act: Act, name: &str) {
+        self.add(at, 0.0, act, name, true, false);
+    }
+    pub fn card(&self, a: Rect) {
+        self.p.fill(a, self.t.r.card, self.t.card);
+        self.p.stroke(a, self.t.r.card, 1.0, self.t.card_line);
+    }
+    /// An icon that is a button, without a ground of its own.
+    pub fn round(&mut self, i: Icon, a: Rect, size: f32, act: Act, name: &str) {
+        self.icon(i, a, size, self.t.text);
+        self.zone(a, self.t.r.card.min(a.h / 2.0), act, name);
+    }
+    pub fn button(&mut self, a: Rect, label: &str, primary: bool, act: Act) {
+        let r = self.t.r.card.min(a.h / 2.0);
+        self.p.fill(a, r, if primary { self.t.accent } else { self.t.fill });
+        let (weight, col) = if primary { (600, self.t.on_accent) } else { (500, self.t.text) };
+        self.text(label, a.inset(8.0, 0.0), TextStyle::new(13.0, weight, col).center());
+        self.zone(a, r, act, label);
+    }
+    pub fn art(&self, a: &Art, at: Rect, radius: f32) {
+        paint_art(self.p, a, at, radius);
+    }
+    /// A bar to drag that carries its own label. What the light part covers is written in dark.
+    pub fn slider(&mut self, a: Rect, s: Slider, act: Act) {
+        let r = self.t.r.card.min(a.h / 2.0);
+        let big = a.h > 44.0;
+        self.p.fill(a, r, self.t.fill);
+        let (pad, gap, size) = if big { (15.0, 13.0, 14.0) } else { (10.0, 9.0, 13.0) };
+        let paint = |p: &Painter, t: &Theme, col: Color| {
+            let mark = rect(a.x + pad, a.y, 18.0, a.h);
+            match s.art {
+                Some(art) => paint_art(p, art, mark.center(18.0, 18.0), t.r.upto(5.0)),
+                None => icon::draw(p, s.icon, mark, 18.0, col),
+            }
+            let value = format!("{}", (s.value * 100.0).round() as i32);
+            let end = p.measure(&value, size, 500).ceil();
+            p.text(&value, rect(a.right() - pad - end, a.y, end + 1.0, a.h), TextStyle::new(size, 500, col).right());
+            let x = mark.right() + gap;
+            p.text(s.label, rect(x, a.y, a.right() - pad - end - 8.0 - x, a.h), TextStyle::new(size, 500, col));
+        };
+        paint(self.p, self.t, self.t.text);
+        let full = rect(a.x, a.y, a.w * s.value.clamp(0.0, 1.0), a.h);
+        if full.w >= 1.0 {
+            let t = self.t;
+            self.p.round_clip(full, r, |p| {
+                p.fill(full, 0.0, t.light);
+                paint(p, t, t.on_light);
+            });
+        }
+        self.drag(a, act, s.label);
+    }
+    /// A flat bar with round ends.
+    pub fn meter(&self, a: Rect, share: f32, col: Color) {
+        self.p.fill(a, a.h / 2.0, self.t.fill);
+        let w = a.w * share.clamp(0.0, 1.0);
+        if w > 0.5 {
+            self.p.fill(rect(a.x, a.y, w.max(a.h), a.h), a.h / 2.0, col);
+        }
+    }
+}
+
+pub struct Slider<'s> {
+    pub icon: Icon,
+    /// In place of the icon.
+    pub art: Option<&'s Art>,
+    pub label: &'s str,
+    pub value: f32,
+}
+
+pub fn paint_art(p: &Painter, art: &Art, a: Rect, radius: f32) {
+    match art {
+        Art::Image(b) => p.image_fit(b, a, 1.0),
+        Art::Tile(i, c) => {
+            let r = radius.min(a.w / 2.0);
+            p.fill(a, r, *c);
+            p.fill_gradient(a, r, &[(0.0, Color::WHITE.alpha(0.2)), (0.6, Color::WHITE.alpha(0.0))], false);
+            icon::draw(p, *i, a, a.w * 0.6, Color::WHITE);
+        }
+    }
+}

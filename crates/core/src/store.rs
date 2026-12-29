@@ -206,11 +206,6 @@ impl KeptTimer {
     }
 }
 
-
-
-
-
-
 #[cfg(test)]
 mod tests {
     use super::*;

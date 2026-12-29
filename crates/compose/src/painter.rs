@@ -36,6 +36,21 @@ pub struct TextStyle {
     pub wrap: bool,
 }
 
+impl TextStyle {
+    pub const fn new(size: f32, weight: u16, color: Color) -> Self {
+        TextStyle { size, weight, align: Align::Left, color, wrap: false }
+    }
+    pub const fn center(self) -> Self {
+        TextStyle { align: Align::Center, ..self }
+    }
+    pub const fn right(self) -> Self {
+        TextStyle { align: Align::Right, ..self }
+    }
+    pub const fn wrap(self) -> Self {
+        TextStyle { wrap: true, ..self }
+    }
+}
+
 type Key = (u32, u16, Align, bool, bool);
 
 /// Fonts; the same for every device.

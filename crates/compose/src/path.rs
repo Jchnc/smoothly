@@ -121,7 +121,15 @@ impl Path {
                 Some(c) => command = c,
                 None if n.at >= n.text.len() => return p,
                 // More numbers go on with the command before; after a move they are lines.
-                None => command = if command == b'M' { b'L' } else if command == b'm' { b'l' } else { command },
+                None => {
+                    command = if command == b'M' {
+                        b'L'
+                    } else if command == b'm' {
+                        b'l'
+                    } else {
+                        command
+                    }
+                }
             }
             let rel = command.is_ascii_lowercase();
             let base = if rel { at } else { (0.0, 0.0) };

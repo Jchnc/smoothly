@@ -92,7 +92,6 @@ impl Plan {
     }
 }
 
-
 /// The same account can be read in more than one way: keep the newest numbers, in the order of first sight. When a limit starts over is
 /// as true as before if only an older reading says it.
 pub fn merge(all: Vec<Plan>) -> Vec<Plan> {

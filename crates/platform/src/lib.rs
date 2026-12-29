@@ -5,8 +5,8 @@
 pub mod agents;
 pub mod apps;
 pub mod audio;
-mod headset;
 pub mod gpu;
+mod headset;
 pub mod hotspot;
 pub mod image;
 pub mod keyboard;

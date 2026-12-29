@@ -1,0 +1,328 @@
+//! Start: what to go on with, the apps, and one field that searches, calculates and opens.
+use super::{apps::Apps, Cx};
+use crate::act::{Act, Panel};
+use crate::icon::Icon;
+use crate::lang::t;
+use crate::ui::{Art, Live, Page};
+use smoothly_compose::TextStyle;
+use smoothly_core::color::rgb;
+use smoothly_core::edit::TextBox;
+use smoothly_core::habits::Habits;
+use smoothly_core::settings::Settings;
+use smoothly_core::theme::{BAR, BUTTON, ISLAND_PAD, START};
+use smoothly_core::{calc, rect, search, Rect};
+
+/// Tiles in the grid, and how many stand in a row.
+pub const TILES: usize = 12;
+const ROW: usize = 6;
+/// Results besides the search on the web.
+const RESULTS: usize = 6;
+
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct Recent {
+    pub name: String,
+    pub path: String,
+}
+impl Recent {
+    /// The last two folders it is in say enough.
+    fn place(&self) -> String {
+        let dir = self.path.rsplit_once('\\').map_or("", |p| p.0);
+        let parts: Vec<&str> = dir.split('\\').collect();
+        parts[parts.len().saturating_sub(2)..].join("\\")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Goal {
+    App(String),
+    /// A file or an address.
+    Open(String),
+    /// The result of a calculation, to be copied.
+    Copy(String),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub name: String,
+    pub below: String,
+    pub goal: Goal,
+    pub icon: Option<Icon>,
+}
+
+pub struct Start {
+    pub field: TextBox,
+    /// The best first.
+    pub hits: Vec<Hit>,
+    pub at: usize,
+    pub recent: Vec<Recent>,
+    /// Apps by how much they are used.
+    pub used: Vec<String>,
+    pub habits: Habits,
+    /// How this PC writes numbers: decimals with a comma, thousands with points.
+    pub comma: bool,
+    pub points: bool,
+}
+impl Default for Start {
+    fn default() -> Self {
+        Start { field: TextBox::new(""), hits: vec![], at: 0, recent: vec![], used: vec![], habits: Default::default(), comma: false, points: false }
+    }
+}
+
+impl Start {
+    pub fn clear(&mut self) {
+        self.field = TextBox::new("");
+        self.hits.clear();
+        self.at = 0;
+    }
+    pub fn step(&mut self, up: bool) {
+        let last = self.hits.len().saturating_sub(1);
+        self.at = if up { (self.at + 1).min(last) } else { self.at.saturating_sub(1) };
+    }
+    /// Look again for what the field says.
+    pub fn look(&mut self, apps: &Apps) {
+        self.at = 0;
+        self.hits = self.find(apps);
+    }
+    fn find(&self, apps: &Apps) -> Vec<Hit> {
+        let q = self.field.display_text();
+        let q = q.trim();
+        if q.is_empty() {
+            return vec![];
+        }
+        let lifts = self.habits.lifts(q);
+        let mut found: Vec<(i32, Hit)> = vec![];
+        for a in &apps.installed {
+            let by_name = search::score(q, &a.name);
+            let Some(s) = by_name.max(search::program_score(q, &a.target)) else { continue };
+            // Between names that fit equally well the one that is used more is meant.
+            let used = self.used.iter().position(|u| *u == a.id).map_or(0, |i| 40 - (i as i32).min(39));
+            let lift = lifts.get(a.id.as_str()).copied().unwrap_or(0);
+            found.push((s + used + lift, Hit { name: a.name.clone(), below: t("Aplicación", "App").into(), goal: Goal::App(a.id.clone()), icon: None }));
+        }
+        for r in &self.recent {
+            if let Some(s) = search::score_exact(q, &r.name) {
+                found.push((s - 30, Hit { name: r.name.clone(), below: r.place(), goal: Goal::Open(r.path.clone()), icon: None }));
+            }
+        }
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
+        let mut out: Vec<Hit> = vec![];
+        if let Some(v) = calc::eval(q, self.comma, self.points) {
+            let v = calc::show(v, self.comma);
+            out.push(Hit { below: t("Resultado, Entrar lo copia", "Result, Enter copies it").into(), goal: Goal::Copy(v.clone()), name: v, icon: Some(Icon::Calculator) });
+        }
+        if let Some(url) = search::as_url(q) {
+            out.push(Hit { name: q.into(), below: t("Abrir la página", "Open the page").into(), goal: Goal::Open(url), icon: Some(Icon::Web) });
+        }
+        if let Some((site, url)) = search::shortcut(q) {
+            let what = q.split_once(char::is_whitespace).map_or("", |p| p.1).trim().to_string();
+            out.push(Hit { name: what, below: t(format!("Buscar en {site}"), format!("Search {site}")), goal: Goal::Open(url), icon: Some(Icon::Search) });
+        }
+        out.extend(found.into_iter().map(|f| f.1));
+        out.truncate(RESULTS);
+        let url = format!("https://www.google.com/search?q={}", search::encode(q));
+        out.push(Hit { name: t(format!("Buscar “{q}”"), format!("Search “{q}”")), below: t("En la web", "On the web").into(), goal: Goal::Open(url), icon: Some(Icon::Search) });
+        out
+    }
+    /// The apps in the grid: those used most that are not on the bar already.
+    pub fn tiles(&self, apps: &Apps, settings: &Settings) -> Vec<String> {
+        let bar = apps.pins(settings.bar.pins.as_ref());
+        let known = |id: &&String| apps.installed.iter().any(|a| a.id == **id) && !bar.contains(id);
+        let mut out: Vec<String> = self.used.iter().filter(known).take(TILES).cloned().collect();
+        for a in &apps.installed {
+            if out.len() >= TILES {
+                break;
+            }
+            if !out.contains(&a.id) && !bar.contains(&a.id) {
+                out.push(a.id.clone());
+            }
+        }
+        out
+    }
+}
+
+/// The mark of the program: four tiles, one of them lit.
+pub fn island(cx: Cx) -> Page {
+    let mut page = Page::new(BAR, BAR);
+    let open = cx.m.panel == Some(Panel::Start);
+    page.part(rect(ISLAND_PAD, ISLAND_PAD, BUTTON, BUTTON), open, move |ui| {
+        let (a, th) = (ui.area(), ui.t);
+        if open {
+            ui.p.fill(a, th.r.button, th.open);
+        }
+        let k = 18.0 / 24.0;
+        let turned = if open { [(13.0, 13.0), (3.0, 13.0), (13.0, 3.0), (3.0, 3.0)] } else { [(3.0, 3.0), (13.0, 3.0), (3.0, 13.0), (13.0, 13.0)] };
+        for (i, (x, y)) in turned.into_iter().enumerate() {
+            let q = rect(9.0 + x * k, 9.0 + y * k, 8.0 * k, 8.0 * k);
+            ui.p.fill(q, th.r.upto(2.4 * k), if i == 3 { th.accent } else { th.text });
+        }
+        ui.zone(a, th.r.button, Act::Toggle(Panel::Start), t("Inicio", "Start"));
+    });
+    page
+}
+
+const FIELD: f32 = 46.0;
+const TEXT_X: f32 = 14.0 + 18.0 + 11.0;
+
+fn field<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) {
+    let f = &cx.m.start.field;
+    let a = rect(10.0, y, START - 20.0, FIELD);
+    let shown = f.display_text();
+    let (before, room) = (f.before(f.display_caret()), a.w - TEXT_X - 14.0);
+    let wide = |s: &str| if s.is_empty() { 0.0 } else { cx.fonts.measure(s, 15.0, 400, None).0 };
+    // Long texts move along, so that the caret stays in sight.
+    let shift = (wide(&before) - room + 2.0).max(0.0);
+    let (from, to) = f.selection();
+    let chosen = (from != to && !f.composing()).then(|| (wide(&f.before(from)), wide(&f.before(to))));
+    page.part(a, (shown.clone(), from, to, f.display_caret()), move |ui| {
+        let (a, th) = (ui.area(), ui.t);
+        ui.p.fill(a, th.r.card, th.light.alpha(0.09));
+        ui.p.stroke(a, th.r.card, 1.5, th.accent);
+        ui.icon(Icon::Search, rect(14.0, 0.0, 18.0, a.h), 18.0, th.text);
+        let words = rect(TEXT_X, 0.0, room, a.h);
+        if shown.is_empty() {
+            // Room for the caret in front of it.
+            ui.text(t("Buscar, calcular o abrir", "Search, calculate or open"), rect(TEXT_X + 4.0, 0.0, room, a.h), TextStyle::new(15.0, 400, th.dim));
+        } else {
+            ui.p.clip(words);
+            if let Some((x0, x1)) = chosen {
+                ui.p.fill(rect(TEXT_X + x0 - shift, 12.0, x1 - x0, a.h - 24.0), th.r.upto(3.0), th.accent.alpha(0.35));
+            }
+            ui.text(&shown, rect(TEXT_X - shift, 0.0, 4000.0, a.h), TextStyle::new(15.0, 400, th.text));
+            ui.p.unclip();
+        }
+        ui.quiet(a, Act::Field, t("Buscar", "Search"));
+    });
+    let x = (a.x + TEXT_X + wide(&before) - shift).round();
+    page.live.push((rect(x, y + 14.0, 1.5, 18.0), Live::Caret));
+}
+
+fn hit<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, i: usize, h: &'a Hit) {
+    let chosen = cx.m.start.at == i;
+    let art = match (&h.icon, &h.goal) {
+        (Some(i), _) => Art::Tile(*i, rgb(0x43474a)),
+        (None, Goal::App(id) | Goal::Open(id) | Goal::Copy(id)) => cx.m.pictures.art(id),
+    };
+    page.part(at, (chosen, art.key(), &h.name, &h.below), move |ui| {
+        let (a, th) = (ui.area(), ui.t);
+        if chosen {
+            ui.p.fill(a, th.r.card, th.fill);
+        }
+        ui.art(&art, rect(6.0, 6.0, 34.0, 34.0), th.r.inner);
+        ui.text(&h.name, rect(52.0, 5.0, a.w - 66.0, 18.0), TextStyle::new(13.0, 500, th.text));
+        ui.text(&h.below, rect(52.0, 23.0, a.w - 66.0, 18.0), TextStyle::new(13.0, 400, th.dim));
+        ui.zone(a, th.r.card, Act::Result(i), &h.name);
+    });
+}
+
+pub fn panel(cx: Cx) -> Page {
+    let m = &cx.m.start;
+    let mut page = Page::new(START, 0.0);
+    let w = START - 20.0;
+    let mut y = 10.0;
+    if !m.hits.is_empty() {
+        // The best is nearest to the field.
+        for (i, h) in m.hits.iter().enumerate().rev() {
+            hit(cx, &mut page, rect(10.0, y, w, 46.0), i, h);
+            y += 48.0;
+        }
+        y += 10.0;
+    } else {
+        if !m.recent.is_empty() {
+            y = super::heading(&mut page, y, t("Seguir con", "Continue with"));
+            let each = (w - 16.0) / 3.0;
+            for (i, r) in m.recent.iter().take(3).enumerate() {
+                let picture = cx.m.pictures.get(&format!("preview:{}", r.path));
+                let key = picture.as_ref().map(|p| std::rc::Rc::as_ptr(p) as usize);
+                let place = r.place();
+                page.part(rect(10.0 + i as f32 * (each + 8.0), y, each, 140.0), (key, r), move |ui| {
+                    let (a, th) = (ui.area(), ui.t);
+                    ui.p.fill(a, th.r.card, th.light.alpha(0.07));
+                    let pic = rect(6.0, 6.0, a.w - 12.0, 86.0);
+                    match &picture {
+                        // A picture fills its place. An icon in the middle of a ground is not stretched.
+                        Some(p) if p.w.max(p.h) > 100 && p.w as f32 / p.h as f32 > 0.4 => ui.p.image(p, pic, th.r.inner, 1.0),
+                        other => {
+                            ui.p.fill(pic, th.r.inner, th.card);
+                            match other {
+                                Some(p) => ui.p.image_fit(p, pic.center(48.0, 48.0), 1.0),
+                                None => ui.icon(Icon::Document, pic, 26.0, th.dim),
+                            }
+                        }
+                    }
+                    ui.text(&r.name, rect(10.0, 98.0, a.w - 20.0, 18.0), TextStyle::new(13.0, 500, th.text));
+                    ui.text(&place, rect(10.0, 116.0, a.w - 20.0, 16.0), TextStyle::new(12.0, 400, th.dim));
+                    ui.zone(a, th.r.card, Act::Open(r.path.clone()), &r.name);
+                });
+            }
+            y = page.rule(y + 140.0);
+        }
+        let tiles = m.tiles(&cx.m.apps, &cx.m.settings);
+        let each = w / ROW as f32;
+        for (i, id) in tiles.iter().enumerate() {
+            let (c, r) = (i % ROW, i / ROW);
+            let (art, name, id) = (cx.m.pictures.art(id), cx.m.apps.name(id), id.clone());
+            page.part(rect(10.0 + c as f32 * each, y + r as f32 * 93.0, each, 91.0), (art.key(), name.clone()), move |ui| {
+                let (a, th) = (ui.area(), ui.t);
+                ui.art(&art, rect((a.w - 48.0) / 2.0, 10.0, 48.0, 48.0), th.r.upto(14.0));
+                ui.text(&name, rect(3.0, 65.0, a.w - 6.0, 17.0), TextStyle::new(12.0, 400, th.text).center());
+                ui.zone(a, th.r.card, Act::Launch(id.clone()), &name);
+            });
+        }
+        if !tiles.is_empty() {
+            y += tiles.len().div_ceil(ROW) as f32 * 93.0 + 10.0;
+        }
+    }
+    field(cx, &mut page, y);
+    page.h = y + FIELD + 10.0;
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smoothly_core::removal::Remove;
+    use smoothly_platform::apps::App;
+    fn apps() -> Apps {
+        let a = |id: &str, name: &str| App { id: id.into(), name: name.into(), target: format!("C:\\{id}.exe"), shared: false, place: String::new(), remove: Remove::default() };
+        Apps { installed: vec![a("calc", "Calculadora"), a("chrome", "Google Chrome"), a("cal", "Calendario")], ..Default::default() }
+    }
+    fn names(s: &Start) -> Vec<&str> {
+        s.hits.iter().map(|h| h.name.as_str()).collect()
+    }
+    #[test]
+    fn the_app_that_is_used_comes_first_and_the_web_last() {
+        let mut s = Start { used: vec!["cal".into()], ..Default::default() };
+        s.field.set("cal");
+        s.look(&apps());
+        assert_eq!(names(&s), ["Calendario", "Calculadora", "Buscar “cal”"]);
+        s.field.set("  ");
+        s.look(&apps());
+        assert!(s.hits.is_empty());
+    }
+    #[test]
+    fn it_calculates_and_opens_addresses() {
+        let mut s = Start::default();
+        s.field.set("12*4");
+        s.look(&apps());
+        assert_eq!((s.hits[0].name.as_str(), &s.hits[0].goal), ("48", &Goal::Copy("48".into())));
+        s.field.set("github.com/rust-lang");
+        s.look(&apps());
+        assert_eq!(s.hits[0].goal, Goal::Open("https://github.com/rust-lang".into()));
+    }
+    #[test]
+    fn the_selection_stays_within_the_list() {
+        let mut s = Start::default();
+        s.step(true);
+        assert_eq!(s.at, 0);
+        s.field.set("cal");
+        s.look(&apps());
+        (0..9).for_each(|_| s.step(true));
+        assert_eq!(s.at, 2);
+        s.step(false);
+        assert_eq!(s.at, 1);
+    }
+    #[test]
+    fn files_are_told_by_their_last_folders() {
+        let r = |p: &str| Recent { name: String::new(), path: p.into() }.place();
+        assert_eq!([r"F:\smoothly\PLAN.md", r"C:\Users\x\Pictures\a.png"].map(r), [r"F:\smoothly", r"x\Pictures"]);
+    }
+}

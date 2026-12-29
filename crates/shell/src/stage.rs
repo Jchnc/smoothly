@@ -94,7 +94,7 @@ fn capture(x: i32, y: i32, w: i32, h: i32) -> Option<Pixels> {
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
         p.filter(|_| ok).map(|mut p| {
-            p.bgra.chunks_exact_mut(4).for_each(|c| c[3] = 255);
+            p.bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|c| c[3] = 255);
             p
         })
     }

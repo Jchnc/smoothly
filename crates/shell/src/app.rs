@@ -821,7 +821,7 @@ impl App {
                 let run = self.m.timer.run.is_some_and(|r| r.since.is_some());
                 if self.m.timer.over(self.clock()) {
                     self.keep_timer();
-                    self.say(Icon::Timer, &crate::lang::t("Se acabó el tiempo", "Time is up").to_string());
+                    self.say(Icon::Timer, crate::lang::t("Se acabó el tiempo", "Time is up"));
                     audio::chime();
                 }
                 let looks = self.shown.panel.is_some_and(|p| p.1 == Panel::Music);

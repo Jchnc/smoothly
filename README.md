@@ -18,11 +18,13 @@ cargo test --workspace
 ```
 smoothly --try                    # beside the Windows taskbar: hides nothing, takes no keys
 smoothly --restore                # bring the Windows taskbar back
+smoothly --install                # copy it to your programs, with a shortcut in Start
 smoothly --render out             # paint every panel to PNG files with sample data
 smoothly --help
 ```
 
-Settings live in `%LOCALAPPDATA%\Smoothly\config.toml`. Set `SMOOTHLY_HOME` to use another folder.
+Settings live in `%LOCALAPPDATA%\Smoothly\settings.toml`. Most of them are in the settings panel: right-click the bar.
+The file is read again whenever it changes. Set `SMOOTHLY_HOME` to use another folder.
 
 ## Layout
 

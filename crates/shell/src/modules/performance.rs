@@ -137,8 +137,8 @@ fn shares(cx: Cx) -> Vec<Share> {
         let id = apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(&p.exe)).map_or(p.exe.clone(), |a| a.id.clone());
         // Its own colour says more than any we could give it.
         let own = match cx.m.pictures.art(&id) {
-            crate::ui::Art::Image(b) => smoothly_core::color::accent(&b.bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect::<Vec<_>>()).map(vivid),
-            crate::ui::Art::Tile(_, c) => Some(c).filter(|_| m.top.len() < spare.len()),
+            crate::ui::Art::Image(b) => smoothly_core::color::accent(&b.bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect::<Vec<_>>()).map(vivid),
+            crate::ui::Art::Tile(_, c) => (m.top.len() < spare.len()).then_some(c),
         };
         let far = |c: &Color| out.iter().all(|o: &Share| (o.color.r - c.r).abs() + (o.color.g - c.g).abs() + (o.color.b - c.b).abs() > 0.35);
         let color = own.filter(far).unwrap_or(spare[i]);

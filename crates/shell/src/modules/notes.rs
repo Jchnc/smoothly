@@ -104,7 +104,7 @@ impl Notes {
 /// `482 913`: easier to read and to type than six in a row.
 pub fn spaced(code: &str) -> String {
     let n = code.chars().count();
-    if n < 6 || n % 2 != 0 || !code.chars().all(|c| c.is_ascii_digit()) {
+    if n < 6 || !n.is_multiple_of(2) || !code.chars().all(|c| c.is_ascii_digit()) {
         return code.into();
     }
     let half = n / 2;

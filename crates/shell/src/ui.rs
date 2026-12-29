@@ -95,7 +95,7 @@ pub enum Live {
         /// Only a little lighter than what is around it, instead of the accent.
         soft: bool,
     },
-    /// In the middle of its place.
+    /// In the middle of its place, which can stand on its end.
     Line(Line),
     /// The knob of a switch, which is `well`.
     Knob {
@@ -226,11 +226,14 @@ impl<'a> Page<'a> {
                     }
                 }
                 Live::Line(l) => {
-                    let (a, r, col) = (rect(at.cx() - l.w / 2.0, at.y, l.w, at.h), t.r.upto(at.h / 2.0), t.tone(l.tone));
+                    let upright = at.h > at.w;
+                    let thick = at.w.min(at.h);
+                    let along = |from: f32, w: f32| if upright { rect(at.x, at.cy() - l.w / 2.0 + from, thick, w) } else { rect(at.cx() - l.w / 2.0 + from, at.y, w, thick) };
+                    let (r, col) = (t.r.upto(thick / 2.0), t.tone(l.tone));
                     if l.share.is_some() || l.busy {
-                        p.fill(a, r, t.text.alpha(TRACK));
+                        p.fill(along(0.0, l.w), r, t.text.alpha(TRACK));
                     }
-                    p.fill(rect(a.x, a.y, (a.w * l.share.unwrap_or(if l.busy { 0.4 } else { 1.0 })).max(a.h), a.h), r, col);
+                    p.fill(along(0.0, (l.w * l.share.unwrap_or(if l.busy { 0.4 } else { 1.0 })).max(thick)), r, col);
                 }
                 Live::Thumb { radius, soft, .. } => p.fill(at, *radius, if *soft { t.open } else { t.accent }),
                 Live::Knob { radius, on, .. } => p.fill(at, *radius, if *on { t.on_accent } else { t.text }),

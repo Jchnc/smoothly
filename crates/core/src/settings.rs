@@ -4,6 +4,7 @@ use crate::commands::{self, Command};
 use crate::store;
 use serde::{Deserialize, Deserializer, Serialize};
 use smoothly_shapes::color::Color;
+pub use smoothly_shapes::Edge;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -88,6 +89,28 @@ impl Island {
         [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tools, Island::Tray, Island::Language, Island::Controls, Island::Clock, Island::Desktop];
     /// Those that are shown until somebody chooses.
     pub const USUAL: [Island; 10] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tools, Island::Tray, Island::Controls, Island::Clock, Island::Desktop];
+}
+
+/// Where along its edge the bar is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    /// On the left, or at the top.
+    Start,
+    #[default]
+    Center,
+    End,
+    /// Over all of it: what is before the music at one end, what is after it at the other.
+    Spread,
+}
+impl Align {
+    pub const ALL: [Align; 4] = [Align::Start, Align::Center, Align::End, Align::Spread];
+}
+/// Where the bar of a screen stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Dock {
+    pub edge: Edge,
+    pub align: Align,
 }
 
 /// The islands of a screen from left to right, and which of them share one piece of glass.
@@ -283,6 +306,12 @@ pub struct Bar {
     /// Those that share one piece of glass.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
     pub joined: Vec<Vec<Island>>,
+    /// Which edge of the main screen it stands on.
+    #[serde(deserialize_with = "lenient")]
+    pub edge: Edge,
+    /// And where along that.
+    #[serde(deserialize_with = "lenient")]
+    pub align: Align,
     /// Whether the app in front has its name beside its icon.
     pub app_name: bool,
     /// What the performance island shows.
@@ -291,7 +320,7 @@ pub struct Bar {
 }
 impl Default for Bar {
     fn default() -> Self {
-        Bar { gap: 8.0, pins: None, hidden: vec![], islands: Island::USUAL.to_vec(), joined: vec![], app_name: true, stats: Stat::USUAL.to_vec() }
+        Bar { gap: 8.0, pins: None, hidden: vec![], islands: Island::USUAL.to_vec(), joined: vec![], edge: Edge::Bottom, align: Align::Center, app_name: true, stats: Stat::USUAL.to_vec() }
     }
 }
 
@@ -324,6 +353,11 @@ pub struct Monitor {
     pub islands: Option<Vec<Island>>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
     pub joined: Vec<Vec<Island>>,
+    /// Not there: the lower one. On the main screen, what `bar` says.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Edge>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub align: Option<Align>,
     /// What to call it.
     pub name: String,
     /// The brightness it was given last, for those that cannot be asked or are darkened by us. 0 to 1.
@@ -671,6 +705,20 @@ impl Settings {
             None => Row { islands: vec![Island::Apps, Island::Clock, Island::Desktop], joined: vec![] },
         }
     }
+    /// Where the bar of a screen stands.
+    pub fn dock(&self, screen: &str, primary: bool) -> Dock {
+        let usual = if primary { Dock { edge: self.bar.edge, align: self.bar.align } } else { Dock::default() };
+        self.monitors.get(screen).map_or(usual, |m| Dock { edge: m.edge.unwrap_or(usual.edge), align: m.align.unwrap_or(usual.align) })
+    }
+    pub fn put(&mut self, screen: &str, primary: bool, to: Dock) {
+        let own = self.monitors.get(screen).is_some_and(|m| m.edge.is_some() || m.align.is_some());
+        if primary && !own {
+            (self.bar.edge, self.bar.align) = (to.edge, to.align);
+        } else if self.dock(screen, primary) != to {
+            let m = self.monitors.entry(screen.into()).or_default();
+            (m.edge, m.align) = (Some(to.edge), Some(to.align));
+        }
+    }
     pub fn islands(&self, screen: &str, primary: bool) -> Vec<Island> {
         self.row(screen, primary).islands
     }
@@ -747,6 +795,22 @@ mod tests {
         assert_eq!(s.islands("DISPLAY1", true), Island::USUAL);
         assert_eq!(s.islands("DISPLAY2", false), [Island::Apps, Island::Clock, Island::Desktop]);
         assert_eq!(s.islands("DISPLAY9", false), [Island::Clock, Island::Pill]);
+    }
+    #[test]
+    fn every_screen_has_its_bar_where_it_is_wanted() {
+        let mut s = Settings::parse("[bar]\nedge = \"left\"\nalign = \"nowhere\"\n[monitors.\"B\"]\nedge = \"up\"\nalign = \"end\"");
+        assert_eq!(s.dock("A", true), Dock { edge: Edge::Left, align: Align::Center });
+        assert_eq!(s.dock("B", false), Dock { edge: Edge::Bottom, align: Align::End });
+        assert_eq!(s.dock("C", false), Dock::default());
+        let to = Dock { edge: Edge::Right, align: Align::Spread };
+        s.put("A", true, to);
+        s.put("C", false, to);
+        s.put("D", false, Dock::default());
+        let s = Settings::parse(&s.text());
+        assert_eq!((s.dock("A", true), s.dock("C", false), s.monitors.contains_key("D")), (to, to, false));
+        // The islands of that screen are still the usual ones.
+        assert_eq!(s.islands("C", false), [Island::Apps, Island::Clock, Island::Desktop]);
+        assert_eq!(s.dock("B", false).align, Align::End);
     }
     #[test]
     fn neighbours_share_glass_and_part_again() {

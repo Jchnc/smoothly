@@ -5,12 +5,12 @@ use crate::lang::t as tr;
 use crate::modules::menu::{Menu, Of};
 use crate::modules::{notes::Toast, pill::Flash, Model};
 use crate::screen::{Screen, View};
-use crate::snip::{Aim, Edge, Snip, Use};
+use crate::snip::{self, Aim, Snip, Use};
 use crate::win::{Button, Ev};
 use crate::{place::Room, sample, win};
 use smoothly_compose::Gfx;
 use smoothly_core::rect;
-use smoothly_core::settings::{Alerts, Island, Language, Spot};
+use smoothly_core::settings::{Alerts, Align, Dock, Edge, Island, Language, Spot};
 use smoothly_core::theme::Theme;
 use smoothly_motion::{Motion, Speed, Style};
 use smoothly_platform::image::{save_png, Pixels};
@@ -23,7 +23,7 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Vector2;
 
-const SIZE: Room = Room { w: 1300.0, h: 720.0, gap: 8.0 };
+const SIZE: Room = Room { w: 1300.0, h: 720.0, gap: 8.0, dock: Dock { edge: Edge::Bottom, align: Align::Center } };
 
 #[derive(Clone, Default)]
 struct Shown {
@@ -113,6 +113,29 @@ const STEPS: &[Step] = &[
     ("told", |m, _| m.rest.notice = Some(3), &[60, 600]),
     ("awake", |m, _| m.rest = Default::default(), &[30, 80, 160, 700]),
     ("beat", |_, _| {}, &[40, 90, 400]),
+    ("to-left", |m, _| dock(m, Edge::Left, Align::Spread), &[60, 160, 280, 420, 1100]),
+    ("left-out", |m, _| m.out = Some((1, Island::Performance)), &[60, 500]),
+    ("left-panel", |m, s| (m.out, s.panel) = (None, Some(Panel::Settings)), &[90, 700]),
+    ("to-top", |m, _| dock(m, Edge::Top, Align::Center), &[60, 160, 280, 1100]),
+    ("top-music", |_, s| s.panel = Some(Panel::Music), &[90, 700]),
+    ("to-right", |m, s| (dock(m, Edge::Right, Align::Center), s.panel = None).0, &[60, 160, 280, 1100]),
+    (
+        "right-card",
+        |m, _| {
+            m.settings.notices.alerts = Alerts::Full;
+            m.notes.toasts = vec![Toast { id: 3, left: 5000 }];
+            m.notes.near = true;
+        },
+        &[90, 180, 700],
+    ),
+    (
+        "to-bottom",
+        |m, _| {
+            (m.notes.near, m.notes.toasts) = (false, vec![]);
+            dock(m, Edge::Bottom, Align::Center);
+        },
+        &[60, 160, 280, 1100],
+    ),
 ];
 
 /// The tools that lie over the screen, and where the pointer goes.
@@ -154,6 +177,9 @@ const SCENES: [Scene; 21] = [
     (300, |_, s| s.sizing = true),
     (900, |_, s| (s.sizing, s.panel) = (false, None)),
 ];
+fn dock(m: &mut Model, edge: Edge, align: Align) {
+    (m.settings.bar.edge, m.settings.bar.align) = (edge, align);
+}
 fn round(m: &mut Model, r: f32) {
     m.settings.look.radius = r;
     m.theme = Theme::new(r, m.settings.look.accent(), m.settings.look.tint);
@@ -270,8 +296,12 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
         return done;
     }
     let mut log = String::new();
+    // From this step on, to look at only a part of it.
+    let mut wanted = args.get(4).map(String::as_str);
+    let part = wanted.is_some();
     for (name, step, times) in STEPS {
         step(&mut m, &mut shown);
+        wanted = wanted.filter(|w| w != name);
         m.panel = shown.panel;
         m.peek = shown.previews.clone();
         m.pill.covered = matches!(shown.panel, Some(Panel::Start | Panel::Music | Panel::Performance)) || shown.previews.is_some() || shown.switcher;
@@ -279,7 +309,7 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
         screen.update(view(&m, &shown))?;
         screen.beat(if *name == "beat" { 1.0 } else { 0.0 });
         log += &format!("{name}: {:.2} ms, {} parts so far\n", since.elapsed().as_secs_f32() * 1000.0, screen.painted());
-        for ms in *times {
+        for ms in times.iter().filter(|_| wanted.is_none()) {
             wait(&mut screen, since + Duration::from_millis(*ms));
             if let Some(p) = capture(at.x, at.y, w, h) {
                 save_png(&dir.join(format!("{name}-{ms:03}.png")), &p)?;
@@ -287,7 +317,7 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
         }
     }
     // What the tools show over it. The desktop ends where the picture does.
-    for (name, aim, path) in SNIPS {
+    for (name, aim, path) in SNIPS.iter().filter(|_| !part) {
         let to = |(x, y): (i32, i32)| (at.x + (x as f32 * scale) as i32, at.y + (y as f32 * scale) as i32);
         let first = to(path[0]);
         let mut snip = Snip::new(&gfx, m.theme, view(&m, &shown).motion, 1.0, std::slice::from_ref(&at), *aim, first)?;
@@ -310,7 +340,7 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
         snip.leave();
         take(&mut screen, "c", 60)?;
     }
-    let edge = Edge::new(&gfx, 1.0, std::slice::from_ref(&at), smoothly_platform::screen::Area::new(at.x + 300, at.y + 150, 500, 300))?;
+    let edge = snip::Edge::new(&gfx, 1.0, std::slice::from_ref(&at), smoothly_platform::screen::Area::new(at.x + 300, at.y + 150, 500, 300))?;
     edge.reveal();
     wait(&mut screen, Instant::now() + Duration::from_millis(300));
     if let Some(p) = capture(at.x, at.y, w, h) {

@@ -1,11 +1,12 @@
 //! Glass that grows out of itself: a pill, and above it a wider card, joined into one silhouette by
-//! two hollow curves. The outline is worked out here for every step of the way and handed over as
+//! two hollow curves. It is told as if it stood on the lower edge of the screen, and is turned to the one it stands
+//! on where it is drawn. The outline is worked out here for every step of the way and handed over as
 //! key frames, so it goes on moving when the program is busy.
 use crate::gfx::Gfx;
-use crate::glass::{put, scale, span, Backdrop, GlassStyle, Skin};
+use crate::glass::{scale, span, Backdrop, GlassStyle, Skin};
 use crate::path::Path;
 use smoothly_motion::Spring;
-use smoothly_shapes::{rect, Rect};
+use smoothly_shapes::{rect, Edge, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -92,13 +93,25 @@ impl Form {
         let card = self.card(p);
         [(self.bar, 1.0), (if card.h > 1.0 { card } else { self.bar }, (card.h / (self.pill.h * 1.2)).min(1.0))]
     }
+    /// Without anything beside it or grown out of it.
+    fn plain(self, bar: Rect) -> Form {
+        Form { pill: bar, bar, ..self }
+    }
     /// So far on the way to another one.
     fn toward(&self, to: &Form, t: f32) -> Form {
         let mix = |a: Rect, b: Rect| rect(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.w + (b.w - a.w) * t, a.h + (b.h - a.h) * t);
         // The ends never get closer than the pill between them.
         let (pill, bar) = (mix(self.pill, to.pill), mix(self.bar, to.bar));
         let (x, right) = (bar.x.min(pill.x), bar.right().max(pill.right()));
-        Form { pill, bar: rect(x, bar.y, right - x, bar.h), ..*to }
+        let one = |a: f32, b: f32| (a + (b - a) * t).max(0.0);
+        Form {
+            pill,
+            bar: rect(x, bar.y, right - x, bar.h),
+            wide: one(self.wide, to.wide),
+            gap: one(self.gap, to.gap),
+            pill_radius: one(self.pill_radius, to.pill_radius),
+            card_radius: one(self.card_radius, to.card_radius),
+        }
     }
     fn card(&self, p: Pose) -> Rect {
         let h = (p.up - self.gap).max(0.0);
@@ -120,7 +133,14 @@ impl Moment {
     }
 }
 
-const FRAME: f32 = 1.0 / 60.0;
+pub(crate) const FRAME: f32 = 1.0 / 60.0;
+
+/// How many steps a spring takes until nobody sees it move any more.
+pub(crate) fn frames(s: &Spring) -> usize {
+    // One without any bounce creeps up on its target.
+    let creeps = if s.zeta < 1.0 { 1.0 } else { 1.35 };
+    (s.settle(0.001) * creeps / FRAME).ceil().max(2.0) as usize
+}
 
 /// From one pose to another: it rises first and spreads once there is something to spread, and on
 /// the way back it draws in before it sinks. `k` is how large a pixel is.
@@ -172,6 +192,8 @@ pub(crate) fn composed(gfx: &Gfx, p: &Path) -> Result<CompositionPath> {
     CompositionPath::Create(&IGeometrySource2D::from(Outline(g.cast()?)))
 }
 
+type Way = (Vec<(Moment, Form)>, Instant, f32);
+
 pub struct Blob {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
@@ -184,20 +206,26 @@ pub struct Blob {
     pub content: ContainerVisual,
     pub above: ContainerVisual,
     outline: CompositionPathGeometry,
-    edge: CompositionPathGeometry,
+    edge_line: CompositionPathGeometry,
+    /// The edge it stands on, and how large the screen is.
+    edge: Cell<Edge>,
+    size: Cell<(f32, f32)>,
     form: Cell<Form>,
-    way: RefCell<(Vec<Moment>, Instant, f32)>,
+    /// What it goes through, from when on, and how much longer a step takes than usual.
+    way: RefCell<Way>,
     height: Cell<f32>,
+    /// It is on its way across the screen.
+    roams: Cell<bool>,
     /// The backdrop is a picture of the whole window.
     whole: Cell<bool>,
     shadow: Cell<(f32, f32)>,
 }
 
 impl Blob {
-    pub fn new(gfx: &Rc<Gfx>, overlay: (f32, f32), form: Form) -> Result<Blob> {
+    pub fn new(gfx: &Rc<Gfx>, overlay: (f32, f32), edge: Edge, form: Form) -> Result<Blob> {
         let c = &gfx.compositor;
         let size = Vector2 { X: overlay.0, Y: overlay.1 };
-        let (outline, edge) = (c.CreatePathGeometry()?, c.CreatePathGeometry()?);
+        let (outline, edge_line) = (c.CreatePathGeometry()?, c.CreatePathGeometry()?);
         let root = c.CreateContainerVisual()?;
         let shadows = [c.CreateSpriteVisual()?, c.CreateSpriteVisual()?];
         let body = c.CreateContainerVisual()?;
@@ -209,7 +237,7 @@ impl Blob {
         body.Children()?.InsertAtTop(&content)?;
         let rim = c.CreateShapeVisual()?;
         rim.SetSize(size)?;
-        let line = c.CreateSpriteShapeWithGeometry(&edge)?;
+        let line = c.CreateSpriteShapeWithGeometry(&edge_line)?;
         line.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&line)?;
         let above = c.CreateContainerVisual()?;
@@ -231,60 +259,55 @@ impl Blob {
             content,
             above,
             outline,
-            edge,
+            edge_line,
+            edge: Cell::new(edge),
+            size: Cell::new(overlay),
             form: Cell::new(form),
-            way: RefCell::new((vec![Moment::default()], Instant::now(), 1.0)),
+            way: RefCell::new((vec![(Moment::default(), form)], Instant::now(), 1.0)),
             height: Cell::new(0.0),
+            roams: Cell::new(false),
             whole: Cell::new(false),
             shadow: Cell::new((0.0, 0.0)),
         };
-        b.jump(Moment::default())?;
+        b.jump(Moment::default(), form)?;
         Ok(b)
     }
     pub fn form(&self) -> Form {
         self.form.get()
     }
-    /// Take on other measures. With a spring the outline flows there from `from`, which has them as they are seen now.
-    pub fn reform(&self, form: Form, from: Option<(Form, Spring)>) -> Result<()> {
-        if self.form.replace(form) == form {
-            return Ok(());
-        }
-        let h = self.height.get();
-        let m = Moment { up: h, out: if h > 0.0 { form.wide } else { 0.0 }, ..Default::default() };
+    /// A place on the screen as the measures have it.
+    pub fn flat(&self, r: Rect) -> Rect {
+        self.edge.get().flat(r, self.size.get())
+    }
+    /// Where something is on the screen as it is.
+    fn real(&self, r: Rect) -> Rect {
+        self.edge.get().stand(r, self.size.get())
+    }
+    /// Stand on another edge from now on, without the card. Nothing moves: `at` is where the glass is seen on the screen.
+    pub fn turn(&self, edge: Edge, at: Rect) -> Result<()> {
+        self.edge.set(edge);
+        let form = self.form.get();
+        let form = form.plain(edge.flat(at, self.size.get()));
+        self.form.set(form);
+        self.height.set(0.0);
+        self.roams.set(true);
         self.place_ground()?;
-        self.jump(m)?;
-        let Some((from, spring)) = from.filter(|(f, _)| *f != form) else { return Ok(()) };
-        let time = spring.settle(0.004);
-        let n = (time / FRAME).ceil().max(2.0) as usize;
-        let c = &self.gfx.compositor;
-        let linear = c.CreateLinearEasingFunction()?;
-        let way: Vec<(f32, Form)> = (0..=n).map(|i| (i as f32 / n as f32, from.toward(&form, if i == n { 1.0 } else { spring.sample(0.0, 0.0, 1.0, i as f32 * FRAME).0 }))).collect();
-        for (g, inset) in [(&self.outline, 0.0), (&self.edge, 0.5)] {
-            let a = c.CreatePathKeyFrameAnimation()?;
-            for (t, f) in &way {
-                a.InsertKeyFrameWithEasingFunction(*t, &composed(&self.gfx, &f.outline(m.pose(), inset))?, &linear)?;
-            }
-            a.SetDuration(span(Duration::from_secs_f32(n as f32 * FRAME)))?;
-            g.StartAnimation(h!("Path"), &a)?;
-        }
-        let (reach, drop) = self.shadow.get();
-        for (i, v) in self.shadows.iter().enumerate() {
-            let (at, size) = (c.CreateVector3KeyFrameAnimation()?, c.CreateVector2KeyFrameAnimation()?);
-            for (t, f) in &way {
-                let r = f.shadow_boxes(m.pose())[i].0;
-                at.InsertKeyFrameWithEasingFunction(*t, Vector3 { X: r.x - reach, Y: r.y - reach + drop, Z: 0.0 }, &linear)?;
-                size.InsertKeyFrameWithEasingFunction(*t, Vector2 { X: r.w + reach * 2.0, Y: r.h + reach * 2.0 }, &linear)?;
-            }
-            for a in [&at.cast::<KeyFrameAnimation>()?, &size.cast()?] {
-                a.SetDuration(span(Duration::from_secs_f32(n as f32 * FRAME)))?;
-            }
-            v.StartAnimation(h!("Offset"), &at)?;
-            v.StartAnimation(h!("Size"), &size)?;
+        self.jump(Moment::default(), form)
+    }
+    /// It has got to its new edge.
+    pub fn arrive(&self) -> Result<()> {
+        if self.roams.replace(false) {
+            self.place_ground()?;
         }
         Ok(())
     }
+    /// The glass as it is seen right now.
+    pub fn seen(&self) -> Form {
+        self.now().1
+    }
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
+        self.size.set((w, h));
         self.rim.SetSize(s)?;
         self.body.SetSize(s)
     }
@@ -298,11 +321,13 @@ impl Blob {
         self.shadow.set(s.reach());
         self.whole.set(matches!(s.backdrop, Backdrop::Wallpaper(_)));
         self.place_ground()?;
-        self.jump(self.now())
+        let (m, f) = self.now();
+        self.jump(m, f)
     }
     /// The blur and the tint fill all the room there may ever be.
     fn place_ground(&self) -> Result<()> {
-        let all = self.room();
+        let (w, h) = self.size.get();
+        let all = if self.roams.get() { rect(0.0, 0.0, w, h) } else { self.real(self.room()) };
         let (at, size) = if self.whole.get() {
             // It is drawn as if the sprite were the whole window.
             (Vector3::default(), self.rim.Size()?)
@@ -316,37 +341,38 @@ impl Blob {
     }
     /// Swell and settle again, because something has become part of it.
     pub fn throb(&self, on: Option<Spring>) -> Result<()> {
-        let r = self.form.get().bar;
+        let r = self.real(self.form.get().bar);
         self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
         scale(&self.root, Some(1.03), 1.0, on, Duration::ZERO)
     }
     /// Give way a little under the finger.
     pub fn press(&self, down: bool, on: Option<Spring>) -> Result<()> {
-        let r = self.form.get().bar;
+        let r = self.real(self.form.get().bar);
         self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
         scale(&self.root, None, if down { 0.965 } else { 1.0 }, on, Duration::ZERO)
     }
     /// All the room it may ever take.
     fn room(&self) -> Rect {
         let f = self.form.get();
-        let up = f.pill.w * 2.6;
+        let up = f.pill.h * 15.0;
         // A spring goes a little too far, and other islands come and go.
         let spare = f.pill.h;
         let left = (f.pill.x - f.wide * 1.2).min(f.bar.x - spare);
         let right = (f.pill.right() + f.wide * 1.2).max(f.bar.right() + spare);
         rect(left, f.pill.y - up, right - left, f.pill.h + up)
     }
-    fn now(&self) -> Moment {
+    fn now(&self) -> (Moment, Form) {
         let way = self.way.borrow();
-        let at = way.1.elapsed().as_secs_f32() / (FRAME * way.2);
+        let at = Instant::now().saturating_duration_since(way.1).as_secs_f32() / (FRAME * way.2);
         let i = (at as usize).min(way.0.len() - 1);
         let (a, b, t) = (way.0[i], way.0[(i + 1).min(way.0.len() - 1)], (at - i as f32).clamp(0.0, 1.0));
-        let mix = |a: f32, b: f32| a + (b - a) * t;
-        Moment { up: mix(a.up, b.up), out: mix(a.out, b.out), up_speed: mix(a.up_speed, b.up_speed), out_speed: mix(a.out_speed, b.out_speed) }
+        let mix = |x: f32, y: f32| x + (y - x) * t;
+        let (p, q) = (a.0, b.0);
+        (Moment { up: mix(p.up, q.up), out: mix(p.out, q.out), up_speed: mix(p.up_speed, q.up_speed), out_speed: mix(p.out_speed, q.out_speed) }, a.1.toward(&b.1, t))
     }
     pub fn settled(&self) -> bool {
         let way = self.way.borrow();
-        way.1.elapsed().as_secs_f32() >= way.0.len() as f32 * FRAME * way.2
+        Instant::now().saturating_duration_since(way.1).as_secs_f32() >= way.0.len() as f32 * FRAME * way.2
     }
     /// Where the card ends up.
     pub fn card(&self) -> Rect {
@@ -356,79 +382,78 @@ impl Blob {
     pub fn open(&self) -> bool {
         self.height.get() > 0.0
     }
-    fn jump(&self, m: Moment) -> Result<()> {
-        *self.way.borrow_mut() = (vec![m], Instant::now(), 1.0);
-        let f = self.form.get();
-        let c = &self.gfx.compositor;
+    fn jump(&self, m: Moment, f: Form) -> Result<()> {
         // A value set after an animation can get lost, see `put`. One that stands still does not.
-        let moment = span(Duration::from_millis(1));
-        for (g, inset) in [(&self.outline, 0.0), (&self.edge, 0.5)] {
-            let to = composed(&self.gfx, &f.outline(m.pose(), inset))?;
-            g.SetPath(&to)?;
-            let a = c.CreatePathKeyFrameAnimation()?;
-            a.InsertKeyFrame(0.0, &to)?;
-            a.InsertKeyFrame(1.0, &to)?;
-            a.SetDuration(moment)?;
-            g.StartAnimation(h!("Path"), &a)?;
+        for (g, inset) in [(&self.outline, 0.0), (&self.edge_line, 0.5)] {
+            g.SetPath(&composed(&self.gfx, &self.drawn(f, m, inset))?)?;
         }
-        let (reach, drop) = self.shadow.get();
-        for (v, (r, a)) in self.shadows.iter().zip(f.shadow_boxes(m.pose())) {
-            let (at, size) = (c.CreateVector3KeyFrameAnimation()?, c.CreateVector2KeyFrameAnimation()?);
-            for t in [0.0, 1.0] {
-                at.InsertKeyFrame(t, Vector3 { X: r.x - reach, Y: r.y - reach + drop, Z: 0.0 })?;
-                size.InsertKeyFrame(t, Vector2 { X: r.w + reach * 2.0, Y: r.h + reach * 2.0 })?;
-            }
-            at.SetDuration(moment)?;
-            size.SetDuration(moment)?;
-            v.StartAnimation(h!("Offset"), &at)?;
-            v.StartAnimation(h!("Size"), &size)?;
-            put(v, h!("Opacity"), a)?;
-        }
-        Ok(())
+        self.play(vec![(m, f), (m, f)], 0.06, Duration::ZERO)
     }
-    /// Open to a card so high, or close with 0. `pace` stretches time; `None` jumps there. `k`: the size of a pixel.
-    pub fn grow(&self, height: f32, pace: Option<f32>, k: f32) -> Result<Duration> {
-        let f = self.form.get();
-        let up = if height > 0.0 { height + f.gap } else { 0.0 };
-        if self.height.replace(up) == up {
-            return Ok(Duration::ZERO);
-        }
-        let Some(pace) = pace else {
-            self.jump(Moment { up, out: if up > 0.0 { f.wide } else { 0.0 }, ..Default::default() })?;
-            return Ok(Duration::ZERO);
-        };
-        let way = travel(self.now(), up, f.wide, k);
+    fn drawn(&self, f: Form, m: Moment, inset: f32) -> Path {
+        f.outline(m.pose(), inset).stand(self.edge.get(), self.size.get())
+    }
+    /// Go through all of these, one after the other.
+    fn play(&self, way: Vec<(Moment, Form)>, pace: f32, after: Duration) -> Result<()> {
         let c = &self.gfx.compositor;
-        let time = Duration::from_secs_f32((way.len() - 1) as f32 * FRAME * pace);
         let last = (way.len() - 1) as f32;
+        let time = span(Duration::from_secs_f32(last * FRAME * pace));
         let linear = c.CreateLinearEasingFunction()?;
-        for (g, inset) in [(&self.outline, 0.0), (&self.edge, 0.5)] {
-            let a = c.CreatePathKeyFrameAnimation()?;
-            for (i, m) in way.iter().enumerate() {
-                a.InsertKeyFrameWithEasingFunction(i as f32 / last, &composed(&self.gfx, &f.outline(m.pose(), inset))?, &linear)?;
+        // Whatever moves waits where it is until it sets out.
+        let run = |o: &CompositionObject, name: &HSTRING, a: KeyFrameAnimation| -> Result<()> {
+            a.SetDuration(time)?;
+            if !after.is_zero() {
+                a.SetDelayTime(span(after))?;
+                a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
             }
-            a.SetDuration(span(time))?;
-            g.StartAnimation(h!("Path"), &a)?;
+            o.StartAnimation(name, &a)
+        };
+        for (g, inset) in [(&self.outline, 0.0), (&self.edge_line, 0.5)] {
+            let a = c.CreatePathKeyFrameAnimation()?;
+            for (i, (m, f)) in way.iter().enumerate() {
+                a.InsertKeyFrameWithEasingFunction(i as f32 / last, &composed(&self.gfx, &self.drawn(*f, *m, inset))?, &linear)?;
+            }
+            run(&g.cast()?, h!("Path"), a.cast()?)?;
         }
         let (reach, drop) = self.shadow.get();
         for (n, v) in self.shadows.iter().enumerate() {
             let (at, size, fade) = (c.CreateVector3KeyFrameAnimation()?, c.CreateVector2KeyFrameAnimation()?, c.CreateScalarKeyFrameAnimation()?);
-            for (i, m) in way.iter().enumerate() {
+            for (i, (m, f)) in way.iter().enumerate() {
                 let (r, a) = f.shadow_boxes(m.pose())[n];
-                let t = i as f32 / last;
+                let (r, t) = (self.real(r), i as f32 / last);
                 at.InsertKeyFrameWithEasingFunction(t, Vector3 { X: r.x - reach, Y: r.y - reach + drop, Z: 0.0 }, &linear)?;
                 size.InsertKeyFrameWithEasingFunction(t, Vector2 { X: r.w + reach * 2.0, Y: r.h + reach * 2.0 }, &linear)?;
                 fade.InsertKeyFrameWithEasingFunction(t, a, &linear)?;
             }
-            at.SetDuration(span(time))?;
-            size.SetDuration(span(time))?;
-            fade.SetDuration(span(time))?;
-            v.StartAnimation(h!("Offset"), &at)?;
-            v.StartAnimation(h!("Size"), &size)?;
-            v.StartAnimation(h!("Opacity"), &fade)?;
+            let v = v.cast()?;
+            run(&v, h!("Offset"), at.cast()?)?;
+            run(&v, h!("Size"), size.cast()?)?;
+            run(&v, h!("Opacity"), fade.cast()?)?;
         }
-        *self.way.borrow_mut() = (way, Instant::now(), pace);
-        Ok(time)
+        *self.way.borrow_mut() = (way, Instant::now() + after, pace);
+        Ok(())
+    }
+    /// Take on these measures and open so far above the pill, both at once and from what is seen now, or from other
+    /// measures. With 0 it closes. `on`: the spring of the measures, and how much longer
+    /// than usual opening takes; without it all of it is there at once. `k`: the size of a pixel.
+    pub fn go(&self, form: Form, up: f32, from: Option<Form>, on: Option<(Spring, f32)>, k: f32, after: Duration) -> Result<()> {
+        if self.height.get() == up && self.form.get() == form && from.is_none_or(|f| f == form) {
+            return Ok(());
+        }
+        let (m, seen) = self.now();
+        let from = from.unwrap_or(seen);
+        self.form.set(form);
+        self.height.set(up);
+        self.place_ground()?;
+        let end = Moment { up, out: if up > 0.0 { form.wide } else { 0.0 }, ..Default::default() };
+        let Some((spring, pace)) = on.filter(|_| from != form || m != end) else { return self.jump(end, form) };
+        let opens = if m == end { vec![end] } else { travel(m, up, form.wide, k) };
+        let glides = if from == form { 0 } else { (frames(&spring) as f32 / pace).ceil() as usize };
+        let n = glides.max(opens.len() - 1).max(1);
+        let way = (0..=n).map(|i| {
+            let share = if i >= glides { 1.0 } else { spring.sample(0.0, 0.0, 1.0, i as f32 * FRAME * pace).0 };
+            (opens[i.min(opens.len() - 1)], from.toward(&form, share))
+        });
+        self.play(way.collect(), pace, after)
     }
 }
 
@@ -478,6 +503,25 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_spring_is_followed_until_it_is_there() {
+        for zeta in [0.78, 0.82, 1.0] {
+            let s = Spring::new(18.0, zeta);
+            assert!((1.0 - s.sample(0.0, 0.0, 1.0, frames(&s) as f32 * FRAME).0).abs() < 0.0015);
+        }
+    }
+    #[test]
+    fn a_tongue_is_as_wide_as_what_it_comes_out_of() {
+        let bar = rect(20.0, 256.0, 504.0, 48.0);
+        let f = Form { bar, wide: 0.0, ..FORM };
+        let rest = shape(&f.outline(Pose::default(), 0.0));
+        for up in 1..200 {
+            let o = f.outline(Pose { up: up as f32, out: 0.0 }, 0.0);
+            assert_eq!((shape(&o), o.bounds()), (rest.clone(), rect(20.0, 256.0 - up as f32, 504.0, 48.0 + up as f32)));
+        }
+        let half = FORM.toward(&f, 0.5);
+        assert_eq!((half.wide, half.bar), (38.0, rect(48.0, 256.0, 376.0, 48.0)));
     }
     #[test]
     fn at_rest_it_is_the_pill_and_open_it_has_the_full_card() {

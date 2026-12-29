@@ -50,6 +50,8 @@ pub enum Tick {
     /// The same for the pill.
     Near,
     NearOver,
+    /// And for what comes out of a column.
+    Out,
     Toasts,
     Flash,
     Limits,
@@ -178,6 +180,8 @@ pub struct App {
     visible: bool,
     /// Screens on which something is in full screen.
     covered: Vec<isize>,
+    /// The island in a column that the pointer is on. It comes out when that stays there.
+    pub reaches: Option<(isize, Island)>,
     pub game: bool,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
@@ -303,6 +307,7 @@ impl App {
             written,
             visible: true,
             covered: vec![],
+            reaches: None,
             game: false,
             before: 0,
             hover: None,
@@ -471,10 +476,14 @@ impl App {
         (self.m.panel, self.m.panel_on) = (on(&self.shown.panel), self.shown.panel.map(|p| p.0));
         self.m.media.now = self.clock();
         self.m.peek = self.shown.previews.as_ref().map(|p| p.1.clone());
+        // What came out of a column makes way at once for what is opened there.
+        self.m.out = self.m.out.filter(|o| self.shown.panel.is_none_or(|p| p.0 != o.0) && self.shown.menu.as_ref().is_none_or(|p| p.0 != o.0));
         self.m.pill.covered = {
             let main = self.main();
             let over = matches!(self.shown.panel, Some((s, Panel::Start | Panel::Music | Panel::Performance)) if s == main);
-            over || self.shown.previews.as_ref().is_some_and(|p| p.0 == main) || self.shown.switcher == Some(main)
+            // Out of a column it would lie on anything that is open there.
+            let aside = self.screen(main).is_some_and(|s| s.room.upright()) && (self.shown.panel.is_some_and(|p| p.0 == main) || self.shown.menu.as_ref().is_some_and(|p| p.0 == main));
+            over || aside || self.shown.previews.as_ref().is_some_and(|p| p.0 == main) || self.shown.switcher == Some(main)
         };
         self.come_out();
         let mut failed = false;
@@ -1437,6 +1446,10 @@ impl App {
                 if self.shown.previews.take().is_some() {
                     self.dirty = true;
                 }
+            }
+            Tick::Out => {
+                self.dirty |= self.m.out != self.reaches;
+                self.m.out = self.reaches;
             }
             Tick::Near => {
                 self.m.notes.near = true;

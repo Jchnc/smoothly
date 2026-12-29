@@ -2,7 +2,7 @@
 //!
 //! Icons come in as text once and stay parsed. Whatever has the same commands in the same order can
 //! also be morphed by the compositor, which is why arcs always become a fixed number of curves.
-use smoothly_shapes::{rect, Rect};
+use smoothly_shapes::{rect, Edge, Rect};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::{ID2D1Factory1, ID2D1GeometrySink, ID2D1PathGeometry1};
@@ -107,6 +107,19 @@ impl Path {
         let flat_first = (dx * dy > 0.0) == clockwise;
         let (a, b) = if flat_first { ((fx + dx * K, fy), (x, y - dy * K)) } else { ((fx, fy + dy * K), (x - dx * K, y)) };
         self.curve_to(a, b, (x, y))
+    }
+    /// What was drawn as if that edge of a screen of `size` were the lower one, where it belongs.
+    pub fn stand(mut self, edge: Edge, size: (f32, f32)) -> Self {
+        if edge != Edge::Bottom {
+            for s in &mut self.steps {
+                match s {
+                    Step::Move(p) | Step::Line(p) => *p = edge.stand_point(*p, size),
+                    Step::Curve(a, b, p) => [a, b, p].into_iter().for_each(|p| *p = edge.stand_point(*p, size)),
+                    Step::Close => {}
+                }
+            }
+        }
+        self
     }
     /// The first `share` of such a quarter, clockwise.
     pub fn part_of_quarter(self, x: f32, y: f32, share: f32) -> Self {

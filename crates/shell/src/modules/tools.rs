@@ -87,10 +87,59 @@ fn dot(ui: &Ui, x: f32) {
     ui.p.fill(rect(x, a.cy() - 4.5, 9.0, 9.0), ui.t.r.pill(4.5), RED);
 }
 
+/// The same from top to bottom, with what they say below the signs.
+fn upright(cx: Cx) -> Page {
+    let m = cx.m;
+    let name = t("Herramientas", "Tools");
+    let small = |y: f32| rect(3.0, y, BAR - 6.0, 15.0);
+    if let Some(time) = filmed(m) {
+        let mut page = Page::new(BAR, 2.0 * ISLAND_PAD + 2.0 * BUTTON);
+        let open = cx.open(Panel::Tools);
+        page.part(rect(ISLAND_PAD, ISLAND_PAD, BUTTON, BUTTON), (open, "film"), move |ui| {
+            let a = ui.area();
+            if open {
+                ui.p.fill(a, ui.t.r.button, ui.t.open);
+            }
+            ui.p.fill(rect(a.cx() - 4.5, 6.0, 9.0, 9.0), ui.t.r.pill(4.5), RED);
+            ui.zone(a, ui.t.r.button, Act::Toggle(Panel::Tools), name);
+        });
+        page.part(small(ISLAND_PAD + 17.0), time.clone(), move |ui| ui.text(&time, ui.area(), TextStyle::new(11.0, 600, ui.t.text).center()));
+        page.part(rect(ISLAND_PAD, ISLAND_PAD + BUTTON, BUTTON, BUTTON), "stop", |ui| {
+            let a = ui.area();
+            ui.p.fill(a.center(11.0, 11.0), ui.t.r.upto(3.0), ui.t.text);
+            ui.zone(a, ui.t.r.button, Act::Tool(Tool::Record), t("Detener", "Stop"));
+        });
+        return page;
+    }
+    let time = left(m);
+    let more = if time.is_some() { 15.0 } else { 0.0 };
+    let pins = if m.settings.tools.wide { m.settings.tools.pinned.clone() } else { vec![] };
+    let mut page = framed(cx, BAR + more, Panel::Tools, name);
+    page.h += pins.len() as f32 * BUTTON;
+    let awake = m.tools.awake.is_some();
+    let icon = if awake { Icon::Cup } else { Icon::Tools };
+    page.part(rect(ISLAND_PAD, ISLAND_PAD, BUTTON, BUTTON), (icon, awake), move |ui| ui.icon(icon, ui.area(), 20.0, if awake { ui.t.accent } else { ui.t.text }));
+    if let Some(s) = time {
+        page.part(small(ISLAND_PAD + 31.0), s.clone(), move |ui| ui.text(&s, ui.area(), TextStyle::new(11.0, 500, ui.t.text).center()));
+    }
+    for (i, pin) in pins.into_iter().enumerate() {
+        let (icon, name) = super::options::tool(pin);
+        let lit = pin == Tool::Awake && awake;
+        page.part(rect(ISLAND_PAD, ISLAND_PAD + more + (i + 1) as f32 * BUTTON, BUTTON, BUTTON), (icon, lit), move |ui| {
+            ui.icon(icon, ui.area(), 19.0, if lit { ui.t.accent } else { ui.t.text });
+            ui.zone(ui.area(), ui.t.r.button, Act::Tool(pin), name);
+        });
+    }
+    page
+}
+
 pub fn island(cx: Cx) -> Page {
     let m = cx.m;
     let open = cx.open(Panel::Tools);
     let name = t("Herramientas", "Tools");
+    if cx.upright() {
+        return upright(cx);
+    }
     if let Some(time) = filmed(m) {
         // As wide as the time will be, so it does not tremble.
         let words = cx.wide(&time.replace(|c: char| c.is_ascii_digit(), "0"), 13.0, 600) + 2.0;

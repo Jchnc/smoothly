@@ -1,13 +1,13 @@
 //! What the keyboard types: two letters on the bar, and all there are to choose from behind them.
 use super::parts::{Mark, Row};
-use super::{single, title, Cx};
+use super::{framed, single, title, Cx};
 use crate::act::{Act, Panel, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::Page;
 use smoothly_compose::TextStyle;
 use smoothly_core::rect;
-use smoothly_core::theme::PANEL;
+use smoothly_core::theme::{BAR, PANEL};
 use std::borrow::Cow;
 
 const ROW: f32 = 46.0;
@@ -17,14 +17,15 @@ pub fn island(cx: Cx) -> Page {
     // As wide as the widest of them, so nothing moves when it changes.
     let all = k.layouts.iter().map(|l| l.short.as_str()).chain(k.sign).chain(["ES"]);
     let w = all.map(|s| cx.wide(s, 13.0, 600)).fold(0.0, f32::max) + 1.0;
-    let mut page = single(cx, w, Panel::Language, t("Idioma del teclado", "Keyboard language"));
+    let name = t("Idioma del teclado", "Keyboard language");
+    let mut page = if cx.upright() { framed(cx, BAR, Panel::Language, name) } else { single(cx, w, Panel::Language, name) };
     let says: Cow<str> = match (k.sign, k.layout()) {
         (Some(s), _) => s.into(),
         (None, Some(l)) => l.short.clone().into(),
         // Not known yet.
         (None, None) => "–".into(),
     };
-    page.part(rect(18.0, 6.0, w, 36.0), says.to_string(), move |ui| ui.text(&says, ui.area(), TextStyle::new(13.0, 600, ui.t.text).center()));
+    page.part(rect((page.w - w) / 2.0, 6.0, w, 36.0), says.to_string(), move |ui| ui.text(&says, ui.area(), TextStyle::new(13.0, 600, ui.t.text).center()));
     page
 }
 

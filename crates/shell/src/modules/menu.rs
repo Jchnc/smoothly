@@ -32,9 +32,9 @@ pub struct Ties {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
     pub of: Of,
-    /// Its middle, in units of the screen.
+    /// Its middle along the edge of the bar, in units of the screen.
     pub x: f32,
-    /// Its lower edge.
+    /// Where it ends towards that edge.
     pub bottom: f32,
 }
 
@@ -77,6 +77,7 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
         let hides = if m.settings.hide.on { (Icon::Pin, t("Dejar siempre a la vista", "Always keep in sight")) } else { (Icon::Eye, t("Ocultar automáticamente", "Hide automatically")) };
         out.push((hides.0, hides.1.into(), Act::Choose(Choice::HideOn)));
         out.extend([
+            (Icon::Bar, t("Mover la barra", "Move the bar").into(), Act::Settings(Tab::Bar)),
             (Icon::Apps, t("Organizar islas", "Arrange islands").into(), Act::Settings(Tab::Islands)),
             (Icon::Pulse, t("Administrador de tareas", "Task Manager").into(), Act::TaskManager),
             (Icon::Settings, t("Ajustes de Smoothly", "Smoothly settings").into(), Act::Settings(Tab::Look)),

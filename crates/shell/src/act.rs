@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tool, Which, Work};
+use smoothly_core::settings::{Alerts, Align, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tool, Which, Work};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -102,6 +102,8 @@ pub enum Choice {
     Glass(GlassKind),
     Feel(Feel),
     Pace(Pace),
+    /// Where along its edge the bar of that screen is.
+    Align(Align),
     /// Whether the app in front has its name on the bar.
     AppName,
     Marquee,
@@ -240,6 +242,8 @@ pub enum Act {
     Scatter(isize, Island),
     /// Whose islands the settings are about.
     SettingsFor(isize),
+    /// Stand the bar of a screen on that edge of it.
+    Dock(isize, Edge),
     EditSettings,
     /// Look for a new version, or change to the one that is ready.
     Update,

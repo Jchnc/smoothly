@@ -123,8 +123,8 @@ pub fn island(cx: Cx) -> Page {
     let m = &cx.m.controls;
     let mut page = single(cx, 46.0, Panel::Controls, t("Controles", "Controls"));
     let (net, vol) = (net_icon(&m.net), volume_icon(m.volume()));
-    page.part(rect(18.0, 15.0, 18.0, 18.0), net, move |ui| ui.icon(net, ui.area(), 18.0, ui.t.text));
-    page.part(rect(46.0, 15.0, 18.0, 18.0), vol, move |ui| ui.icon(vol, ui.area(), 18.0, ui.t.text));
+    page.part(if cx.upright() { rect(15.0, 18.0, 18.0, 18.0) } else { rect(18.0, 15.0, 18.0, 18.0) }, net, move |ui| ui.icon(net, ui.area(), 18.0, ui.t.text));
+    page.part(if cx.upright() { rect(15.0, 46.0, 18.0, 18.0) } else { rect(46.0, 15.0, 18.0, 18.0) }, vol, move |ui| ui.icon(vol, ui.area(), 18.0, ui.t.text));
     page
 }
 

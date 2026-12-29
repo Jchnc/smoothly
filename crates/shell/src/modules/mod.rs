@@ -30,7 +30,7 @@ use smoothly_compose::painter::Shared;
 use smoothly_compose::Bitmap;
 use smoothly_core::color::rgb;
 use smoothly_core::date::Date;
-use smoothly_core::settings::{Island, Settings};
+use smoothly_core::settings::{Edge, Island, Settings};
 use smoothly_core::theme::{self, Theme};
 use smoothly_core::{rect, Rect};
 use smoothly_platform::image::Pixels;
@@ -115,6 +115,8 @@ pub struct Model {
     pub tools: tools::Tools,
     /// Whose windows are shown, or `jobs::ALL`.
     pub peek: Option<String>,
+    /// The island that the pointer has stretched, and the screen that is on. Only in a column.
+    pub out: Option<(isize, Island)>,
     /// Whether it starts together with Windows.
     pub autostart: bool,
     /// Whether there is a newer version, and how far that is.
@@ -150,6 +152,7 @@ impl Model {
             rest: Default::default(),
             tools: Default::default(),
             peek: None,
+            out: None,
             autostart: false,
             update: Default::default(),
             settings,
@@ -173,6 +176,10 @@ pub struct Cx<'a> {
     pub room: f32,
     /// How high.
     pub tall: f32,
+    /// The one its bar stands on.
+    pub edge: Edge,
+    /// Something is open beside the bar, so nothing can come out of it there.
+    pub still: bool,
 }
 impl<'a> Cx<'a> {
     pub fn t(&self) -> &'a Theme {
@@ -181,6 +188,23 @@ impl<'a> Cx<'a> {
     /// Whether this panel is open here.
     pub fn open(&self, p: Panel) -> bool {
         self.m.panel == Some(p) && self.m.panel_on.is_none_or(|s| s == self.screen)
+    }
+    /// Whether the islands stand on each other, with no more room than the bar is thick.
+    pub fn upright(&self) -> bool {
+        self.edge.upright()
+    }
+    /// An arrow the way things open from the bar.
+    pub fn away(&self) -> Icon {
+        match self.edge {
+            Edge::Bottom => Icon::Up,
+            Edge::Top => Icon::Down,
+            Edge::Left => Icon::Right,
+            Edge::Right => Icon::Left,
+        }
+    }
+    /// Whether the pointer has stretched that island.
+    fn stretched(&self, i: Island) -> bool {
+        self.m.out == Some((self.screen, i))
     }
     /// Whether this is under the pointer.
     pub fn over(&self, a: &Act) -> bool {
@@ -209,15 +233,20 @@ impl<'a> Cx<'a> {
     }
 }
 
-/// How wide the content of an island with one button is made: its padding, the button's, and what is in it.
+/// How long the content of an island with one button is made: its padding, the button's, and what is in it.
 fn single<'a>(cx: Cx<'a>, inner: f32, panel: Panel, name: &'static str) -> Page<'a> {
     framed(cx, inner + 2.0 * (theme::ISLAND_PAD + 12.0), panel, name)
 }
-/// An island so wide that is one button. With the height of the bar it is a circle.
+/// An island so long that is one button. With the height of the bar it is a circle.
 fn framed<'a>(cx: Cx<'a>, w: f32, panel: Panel, name: &'static str) -> Page<'a> {
-    let mut page = Page::new(w, theme::BAR);
+    let (mut page, at) = if cx.upright() {
+        let b = button(w);
+        (Page::new(theme::BAR, w), rect(b.y, b.x, b.h, b.w))
+    } else {
+        (Page::new(w, theme::BAR), button(w))
+    };
     let open = cx.open(panel);
-    page.part(button(w), open, move |ui| {
+    page.part(at, open, move |ui| {
         let a = ui.area();
         if open {
             ui.p.fill(a, ui.t.r.button, ui.t.open);
@@ -227,11 +256,13 @@ fn framed<'a>(cx: Cx<'a>, w: f32, panel: Panel, name: &'static str) -> Page<'a> 
     page
 }
 /// A strip that clears the desktop, or brings the windows back.
-fn desktop<'a>() -> Page<'a> {
-    let mut page = Page::new(DESKTOP, theme::BAR);
-    page.part(rect(0.0, 0.0, DESKTOP, theme::BAR), "desktop", |ui| {
+fn desktop<'a>(cx: Cx) -> Page<'a> {
+    let (w, h) = cx.edge.turn((DESKTOP, theme::BAR));
+    let mut page = Page::new(w, h);
+    page.part(rect(0.0, 0.0, w, h), ("desktop", w as i32), |ui| {
         let a = ui.area();
-        ui.p.fill(rect(a.cx() - 1.5, a.cy() - 9.0, 3.0, 18.0), ui.t.r.upto(1.5), ui.t.dim);
+        let line = if a.h > a.w { (3.0, 18.0) } else { (18.0, 3.0) };
+        ui.p.fill(a.center(line.0, line.1), ui.t.r.upto(1.5), ui.t.dim);
         ui.zone(a.inset(3.0, 3.0), ui.t.r.button.min(DESKTOP / 2.0 - 3.0), Act::Desktop, t("Mostrar el escritorio", "Show the desktop"));
     });
     page
@@ -254,11 +285,46 @@ pub fn island<'a>(cx: Cx<'a>, i: Island) -> Page<'a> {
         Island::Language => language::island(cx),
         Island::Controls => controls::island(cx),
         Island::Clock => calendar::island(cx),
-        Island::Desktop => desktop(),
-        Island::Pill => Page::new(pill::WIDTH, theme::BAR),
+        Island::Desktop => desktop(cx),
+        Island::Pill => Page::new(if cx.upright() { theme::BAR } else { pill::WIDTH }, theme::BAR),
         Island::Tools => tools::island(cx),
         // These two come and go by themselves, see `place`.
         Island::Bubble | Island::Rest => Page::new(0.0, theme::BAR),
+    }
+}
+/// What an island has to say that there is no room for in it. It comes out of the bar there.
+pub struct Tongue<'a> {
+    pub page: Page<'a>,
+    /// It is a card with a neck, and not just more of the island.
+    pub neck: bool,
+}
+/// Those that can stretch.
+pub const STRETCH: [Island; 4] = [Island::Pill, Island::Performance, Island::Custom, Island::Rest];
+pub fn tongue(cx: Cx, i: Island) -> Option<Tongue> {
+    if i == Island::Pill {
+        if let Some(page) = notes::card(cx) {
+            return Some(Tongue { page, neck: true });
+        }
+    }
+    if !cx.upright() || cx.still {
+        return None;
+    }
+    let page = match i {
+        Island::Pill => pill::tongue(cx, cx.stretched(i)),
+        Island::Performance if cx.stretched(i) => Some(performance::tongue(cx)),
+        Island::Custom if cx.stretched(i) => custom::tongue(cx),
+        Island::Rest => rest::tongue(cx),
+        _ => None,
+    };
+    page.map(|page| Tongue { page, neck: false })
+}
+/// Where words begin on what comes out of a column, and how much they keep free at their end: close to the island, and
+/// with some room at the end that is round.
+fn beside(cx: Cx) -> (f32, f32) {
+    if cx.edge == Edge::Right {
+        (16.0, 6.0)
+    } else {
+        (6.0, 16.0)
     }
 }
 pub fn panel<'a>(cx: Cx<'a>, p: Panel) -> Page<'a> {
@@ -302,6 +368,6 @@ fn title<'a>(page: &mut Page<'a>, name: String, tab: Option<Tab>) -> f32 {
 }
 /// A heading within a panel.
 fn heading<'a>(page: &mut Page<'a>, y: f32, text: &'static str) -> f32 {
-    page.part(rect(16.0, y, 200.0, 22.0), text, move |ui| ui.text(text, ui.area(), smoothly_compose::TextStyle::new(13.0, 500, ui.t.dim)));
+    page.part(rect(16.0, y, 300.0, 22.0), text, move |ui| ui.text(text, ui.area(), smoothly_compose::TextStyle::new(13.0, 500, ui.t.dim)));
     y + 29.0
 }

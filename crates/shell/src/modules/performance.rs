@@ -113,7 +113,94 @@ fn column(page: &mut Page, x: f32, percent: u32) {
     page.live.push((rect(x + 3.0, 12.0, 14.0, 24.0), Live::Columns { values: vec![(percent as f32 / 100.0, hot(percent))], gap: 0.0, radius: 4.0, least: 3.0 }));
 }
 
+/// The same in no more than four letters.
+fn brief(bytes: f64) -> String {
+    match bytes / 1000.0 {
+        k if k < 999.5 => format!("{k:.0}K"),
+        k if k < 9_950.0 => format!("{:.1}M", k / 1000.0),
+        k => format!("{:.0}M", k / 1000.0),
+    }
+}
+/// How high each number of a column is, and how far it is to the next one.
+const EACH: f32 = 34.0;
+const NEXT: f32 = 9.0;
+/// Where the first one begins.
+const TOP: f32 = 11.0;
+/// How long the island is as a column.
+fn high(cx: Cx) -> f32 {
+    let n = cx.m.settings.bar.stats.len() as f32;
+    2.0 * TOP + n * EACH + (n - 1.0).max(0.0) * NEXT
+}
+/// Each with its name above it and a line below that is as full as it is.
+fn upright(cx: Cx) -> Page {
+    let m = &cx.m.performance;
+    let mut page = super::framed(cx, high(cx), Panel::Performance, t("Rendimiento", "Performance"));
+    for (i, s) in cx.m.settings.bar.stats.iter().copied().enumerate() {
+        let y = TOP + i as f32 * (EACH + NEXT);
+        if s == Stat::Network {
+            let all = [("↓", brief(m.stats.down)), ("↑", brief(m.stats.up))];
+            page.part(rect(6.0, y, 36.0, EACH), all.clone(), move |ui| {
+                for (i, (sign, v)) in all.iter().enumerate() {
+                    let y = 1.0 + i as f32 * 16.0;
+                    ui.text(sign, rect(0.0, y, 10.0, 16.0), TextStyle::new(11.0, 600, ui.t.accent));
+                    ui.text(v, rect(9.0, y, 28.0, 16.0), TextStyle::new(11.0, 500, ui.t.text).right());
+                }
+            });
+            continue;
+        }
+        let (value, share, warm) = match s {
+            Stat::Cpu => (Some(m.cpu()), m.stats.cpu, hot(m.cpu())),
+            Stat::Gpu => (Some(m.graphics()), m.gpu.load, hot(m.graphics())),
+            Stat::Ram => (Some(m.memory()), m.memory() as f32 / 100.0, hot(m.memory())),
+            Stat::Vram => {
+                let v = m.gpu.memory.map(|(used, all)| used as f32 / all.max(1) as f32);
+                (v.map(|v| (v * 100.0).round() as u32), v.unwrap_or(0.0), v.is_some_and(|v| hot((v * 100.0) as u32)))
+            }
+            Stat::Heat => (m.gpu.heat.map(|h| h.round() as u32), m.gpu.heat.unwrap_or(0.0) / 100.0, m.gpu.heat.is_some_and(|h| h >= 85.0)),
+            Stat::Disk | Stat::Network => {
+                let busy = m.stats.disks.iter().map(|d| d.busy).fold(0.0, f32::max);
+                (Some((busy * 100.0).round() as u32), busy, busy >= 0.85)
+            }
+        };
+        let words = value.map_or("—".into(), |v| if s == Stat::Heat { format!("{v}°") } else { v.to_string() });
+        page.part(rect(3.0, y, 42.0, 28.0), (words.clone(), s), move |ui| {
+            ui.text(short(s), rect(0.0, 0.0, 42.0, 13.0), TextStyle::new(11.0, 400, ui.t.dim).center());
+            ui.text(&words, rect(0.0, 12.0, 42.0, 16.0), TextStyle::new(13.0, 600, ui.t.text).center());
+        });
+        page.live.push((rect(11.0, y + 30.0, 26.0, 4.0), Live::Meter { share: share.clamp(0.0, 1.0), hot: warm }));
+    }
+    page
+}
+/// What each number of the column is about.
+pub fn tongue(cx: Cx) -> Page {
+    const WIDE: f32 = 172.0;
+    let m = &cx.m.performance;
+    let (left, right) = super::beside(cx);
+    let mut page = Page::new(WIDE, high(cx));
+    let of = |used: u64, all: u64| format!("{:.1} {} {:.1} GB", gigabytes(used), t("de", "of"), gigabytes(all)).replace('.', t(",", "."));
+    for (i, s) in cx.m.settings.bar.stats.iter().copied().enumerate() {
+        let (name, detail) = match s {
+            Stat::Cpu => (t("Procesador", "Processor"), format!("{} {}", m.stats.threads.len().max(1), t("hilos", "threads"))),
+            Stat::Gpu => (t("Gráfica", "Graphics"), m.gpu.heat.map_or(t("En uso", "In use").into(), |h| format!("{} °C", h.round()))),
+            Stat::Ram => (t("Memoria", "Memory"), of(m.stats.mem_used, m.stats.mem_total)),
+            Stat::Vram => (t("Memoria gráfica", "Video memory"), m.gpu.memory.map_or("—".into(), |(used, all)| of(used, all))),
+            Stat::Heat => (t("Temperatura", "Temperature"), t("De la gráfica", "Of the graphics card").into()),
+            Stat::Disk => (t("Disco", "Disk"), t("El que más trabaja", "The busiest one").into()),
+            Stat::Network => (t("Red", "Network"), format!("↓ {}  ↑ {}", rate(m.stats.down), rate(m.stats.up))),
+        };
+        page.part(rect(left, TOP + i as f32 * (EACH + NEXT), WIDE - left - right, EACH), (name, detail.clone()), move |ui| {
+            let w = ui.area().w;
+            ui.text(name, rect(0.0, 0.0, w, 17.0), TextStyle::new(13.0, 500, ui.t.text));
+            ui.text(&detail, rect(0.0, 17.0, w, 16.0), TextStyle::new(12.0, 400, ui.t.dim));
+        });
+    }
+    page
+}
+
 pub fn island(cx: Cx) -> Page {
+    if cx.upright() {
+        return upright(cx);
+    }
     // Each: a picture of 20, a gap of 7, a number of 32. In between 12. The network has two lines of words instead.
     const EACH: f32 = 59.0;
     const BETWEEN: f32 = 12.0;
@@ -346,6 +433,7 @@ mod tests {
     }
     #[test]
     fn rates_are_short() {
+        assert_eq!([0.0, 340_400.0, 999_600.0, 9_960_000.0, 118e6].map(brief), ["0K", "340K", "1.0M", "10M", "118M"]);
         assert_eq!([0.0, 340_400.0, 999_600.0, 12_340_000.0, 118e6].map(rate), ["0 KB/s", "340 KB/s", "1.0 MB/s", "12.3 MB/s", "118 MB/s"]);
     }
     #[test]

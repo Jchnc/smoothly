@@ -8,6 +8,7 @@ use crate::install;
 use crate::lang::t;
 use crate::modules::menu::{Menu, Of, Ties};
 use crate::modules::switcher::Switcher;
+use crate::modules::STRETCH;
 use crate::modules::{controls::Password, jobs, pill, start, start::Goal};
 use crate::place::{self, Aim, Load};
 use crate::screen::Id;
@@ -16,7 +17,7 @@ use smoothly_core::commands::{Command, Step};
 use smoothly_core::edit::{Move, TextBox};
 use smoothly_core::jobs::{From, Jobs};
 use smoothly_core::rect;
-use smoothly_core::settings::{flip, Island, Look, Row};
+use smoothly_core::settings::{flip, Dock, Island, Look, Row};
 use smoothly_core::tasks;
 use smoothly_platform::keys::{self, Key};
 use smoothly_platform::util::{self, session};
@@ -40,6 +41,9 @@ const JOINS: u64 = 110;
 const NOTCH: i32 = 4;
 const NEAR: u64 = 180;
 const NEAR_OVER: u64 = 260;
+/// The same for an island that comes out of a column.
+const OUT: u64 = 120;
+const OUT_OVER: u64 = 200;
 
 impl App {
     pub fn input(&mut self, e: Ev) {
@@ -260,7 +264,8 @@ impl App {
             }
         }
 
-        let on_pill = self.over.is_some_and(|o| matches!(o.1, Id::Card | Id::Island(Island::Pill)));
+        self.stretch();
+        let on_pill = self.over.is_some_and(|o| matches!(o.1, Id::Card(Island::Pill) | Id::Island(Island::Pill)));
         let something = !self.m.notes.toasts.is_empty() || pill::agent(&self.m).is_some();
         if on_pill && something {
             self.cancel(Tick::NearOver);
@@ -273,6 +278,22 @@ impl App {
                 self.after(Tick::NearOver, NEAR_OVER);
             }
         }
+    }
+    /// In a column the island under the pointer comes out a little, to say what there is no room for in it.
+    fn stretch(&mut self) {
+        let free = self.shown.panel.is_none() && self.shown.menu.is_none() && self.shown.previews.is_none() && self.grip.as_ref().is_none_or(|g| g.carried.is_none());
+        let on = self.over.filter(|_| free).and_then(|(screen, id)| match id {
+            Id::Island(i) | Id::Card(i) if STRETCH.contains(&i) && self.screen(screen).is_some_and(|s| s.room.upright()) => Some((screen, i)),
+            _ => None,
+        });
+        if on == self.m.out {
+            self.cancel(Tick::Out);
+        } else if on.is_some() {
+            self.after(Tick::Out, if self.m.out.is_some() { NEXT_PREVIEW } else { OUT });
+        } else {
+            self.after(Tick::Out, OUT_OVER);
+        }
+        self.reaches = on;
     }
     /// The right button: what can be done with an app, or with the bar.
     fn context(&mut self, x: i32, y: i32) {
@@ -319,8 +340,8 @@ impl App {
             let taken = self.screen(screen).and_then(|s| {
                 let (on, at) = s.plate(island)?;
                 let whole = win::held(VK_SHIFT) || on.iter().filter(|i| **i != Island::Bubble).count() < 2;
-                let own = if whole { at } else { s.plan().islands.iter().find(|i| i.0 == island)?.1 };
-                Some((whole, s.point(x, y).0 - own.x))
+                let own = if whole { s.room.flat(at) } else { s.plan().islands.iter().find(|i| i.0 == island)?.1 };
+                Some((whole, s.flat_point(x, y).0 - own.x))
             });
             self.grip = taken.map(|(whole, inside)| Grip { screen, island, whole, plan: Default::default(), aim: Aim::Home, joined: false, from: (x, y), inside, carried: None });
             win::capture(Some(h));
@@ -352,7 +373,7 @@ impl App {
     fn carry(&mut self, x: i32, y: i32) -> bool {
         let Some(g) = self.grip.clone() else { return false };
         let Some((s, name, primary)) = self.screen(g.screen).map(|s| (s, s.m.name.clone(), s.m.primary)) else { return false };
-        let ((at, high), from) = (s.point(x, y), s.point(g.from.0, g.from.1));
+        let ((at, high), from) = (s.flat_point(x, y), s.flat_point(g.from.0, g.from.1));
         let by = (at - from.0, high - from.1);
         if g.carried.is_none() && by.0.abs() < TAKEN && (g.whole || by.1 > -TAKEN) {
             return false;
@@ -368,12 +389,13 @@ impl App {
             _ => place::put_down(&self.m.settings.row(&name, primary), g.island, g.whole, aim),
         };
         let glass = plan.plates.iter().find(|p| p.0.contains(&g.island)).map_or(rect(at, 0.0, 0.0, 0.0), |p| p.1);
+        // Where its glass begins along the edge.
         let left = if !g.whole && row.block(g.island).len() > 1 {
             // It still holds on to the others.
             place::give(glass.x, by.0)
         } else {
             let own = if g.whole { glass.w } else { plan.islands.iter().find(|i| i.0 == g.island).map_or(0.0, |i| i.1.w) };
-            (at - g.inside).min(s.room.w - s.room.gap - own).max(s.room.gap)
+            (at - g.inside).min(s.room.turned().0 - s.room.gap - own).max(s.room.gap)
         };
         if g.carried.is_none() {
             let _ = s.lift(g.island);
@@ -385,6 +407,8 @@ impl App {
             self.shown.previews = None;
             self.wanted = None;
             self.cancel(Tick::Preview);
+            (self.m.out, self.reaches) = (None, None);
+            self.cancel(Tick::Out);
             win::cursor(Cursor::Carry);
         }
         if !aim.joins() || joined {
@@ -821,6 +845,10 @@ impl App {
             Act::Split(screen, i) => self.arrange(screen, |r| r.split(i)),
             Act::Scatter(screen, i) => self.arrange(screen, |r| r.scatter(i)),
             Act::SettingsFor(s) => self.m.options.screen = Some(s),
+            Act::Dock(s, edge) => {
+                self.m.options.screen = Some(s);
+                self.dock(s, |d| d.edge = edge);
+            }
             Act::EditSettings => {
                 self.close(false);
                 // There may be none yet.
@@ -870,7 +898,20 @@ impl App {
             }
         }
     }
+    /// Stand the bar of a screen somewhere else.
+    fn dock(&mut self, screen: isize, change: impl FnOnce(&mut Dock)) {
+        if let Some((name, primary)) = self.screen(screen).map(|s| (s.m.name.clone(), s.m.primary)) {
+            self.set(|s| {
+                let mut to = s.dock(&name, primary);
+                change(&mut to);
+                s.put(&name, primary, to);
+            });
+        }
+    }
     fn choice(&mut self, c: Choice, screen: isize) {
+        if let Choice::Align(a) = c {
+            return self.dock(self.m.options.screen.unwrap_or(screen), |d| d.align = a);
+        }
         if c == Choice::Autostart {
             // It would start in full, beside the taskbar the trial is meant to leave alone.
             if self.run.trial {
@@ -933,7 +974,7 @@ impl App {
             Choice::ToolKeys => s.tools.keys ^= true,
             Choice::ToolSave => s.tools.save ^= true,
             Choice::Updates => s.updates.auto ^= true,
-            Choice::Autostart => {}
+            Choice::Autostart | Choice::Align(_) => {}
         });
         if c == Choice::Updates && self.m.settings.updates.auto {
             self.later(Tick::Update, 0);

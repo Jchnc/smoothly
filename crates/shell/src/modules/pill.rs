@@ -7,7 +7,7 @@ use crate::ui::{Live, Page};
 use smoothly_compose::TextStyle;
 use smoothly_core::agents::Agent;
 use smoothly_core::rect;
-use smoothly_core::settings::Alerts;
+use smoothly_core::settings::{Alerts, Edge};
 use smoothly_core::theme::BAR;
 use std::rc::Rc;
 
@@ -90,8 +90,64 @@ const LEFT: f32 = 47.0;
 /// Around the cover, and around the sign of the timer.
 const RING: smoothly_core::Rect = rect(6.2, 6.2, 35.6, 35.6);
 
+/// Whether it says something of its own accord right now.
+fn talks(s: Shows) -> bool {
+    matches!(s, Shows::Volume | Shows::Message | Shows::Shot | Shows::Agent | Shows::Note)
+}
+/// What is on it. In a column that is only its sign; the words come out of it, see `tongue`.
 /// `w` is all the room there is: less than usual when there is something beside it.
 pub fn page<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
+    if !cx.upright() {
+        return whole(cx, w);
+    }
+    let mut page = whole(cx, WIDTH);
+    page.w = BAR;
+    page.live.retain(|l| l.0.x < SIGN);
+    page.passing.clear();
+    page.parts.retain(|p| p.at.x < SIGN);
+    for p in &mut page.parts {
+        // The face of a note stands in the middle here.
+        p.at.x = if p.at.x > 6.0 { 9.0 } else { p.at.x };
+        p.at.w = p.at.w.min(BAR - p.at.x - 1.0).min(if p.at.x > 6.0 { 38.0 } else { 36.0 });
+    }
+    page
+}
+/// What begins further to the left is its sign, and the rest are words.
+const SIGN: f32 = 50.0;
+/// The words of a column: when there is something to tell, or because it is `asked`.
+pub fn tongue<'a>(cx: Cx<'a>, asked: bool) -> Option<Page<'a>> {
+    let s = shows(cx.m);
+    if !talks(s) && !(asked && matches!(s, Shows::Timer | Shows::Music)) {
+        return None;
+    }
+    let mut page = whole(cx, WIDTH);
+    let act = act(cx.m, s);
+    // The words are as far from the round end, whichever that is.
+    let by = BAR - if cx.edge == Edge::Right { 11.0 } else { 0.0 };
+    page.w = WIDTH - BAR;
+    page.live.retain(|l| l.0.x >= SIGN);
+    page.live.iter_mut().for_each(|l| l.0.x -= by);
+    page.passing.iter_mut().for_each(|l| l.at.x -= by);
+    page.parts.retain(|p| p.at.x >= SIGN);
+    page.parts.iter_mut().for_each(|p| p.at.x -= by);
+    if let (Shows::Music, Some(track)) = (s, &cx.m.media.track) {
+        // Here there is room for who plays, too.
+        page.passing.clear();
+        page.parts.clear();
+        let (left, _) = super::beside(cx);
+        let w = page.live.first().map_or(page.w, |l| l.0.x) - 10.0 - left;
+        for (y, s, style) in [(7.0, &track.title, TextStyle::new(13.0, 500, cx.t().text)), (24.0, &track.artist, TextStyle::new(12.0, 400, cx.t().dim))] {
+            let at = rect(left, y, w, 17.0);
+            if !cx.pass(&mut page, at, s, style, true, None) {
+                page.part(at, (s, y as i32), move |ui| ui.text(s, ui.area(), style));
+            }
+        }
+    }
+    let all = rect(0.0, 0.0, page.w, BAR);
+    page.part(all, act.clone(), move |ui| ui.quiet(ui.area(), act.clone(), t("Abrir", "Open")));
+    Some(page)
+}
+fn whole<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
     let m = cx.m;
     let s = shows(m);
     let (outer, r) = (cx.t().r.pill(RING.w / 2.0), cx.t().r);

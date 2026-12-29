@@ -22,7 +22,13 @@ pub fn island(cx: Cx) -> Page {
         return Page::new(0.0, BAR);
     }
     let mut page = framed(cx, BAR, Panel::Tray, t("En segundo plano", "In the background"));
-    let icon = if cx.open(Panel::Tray) { Icon::Down } else { Icon::Up };
+    let icon = match (cx.away(), cx.open(Panel::Tray)) {
+        (Icon::Up, true) => Icon::Down,
+        (Icon::Down, true) => Icon::Up,
+        (Icon::Left, true) => Icon::Right,
+        (Icon::Right, true) => Icon::Left,
+        (away, _) => away,
+    };
     page.part(rect(14.0, 14.0, 20.0, 20.0), icon, move |ui| ui.icon(icon, ui.area(), 20.0, ui.t.text));
     page
 }

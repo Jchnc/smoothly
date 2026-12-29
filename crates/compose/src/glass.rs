@@ -333,6 +333,10 @@ impl Glass {
 
     /// Head for a shape. `None` jumps there.
     pub fn move_to(&self, s: Shape, spring: Option<Spring>) -> Result<()> {
+        self.move_after(s, spring, Duration::ZERO)
+    }
+    /// The same, setting out a little later.
+    pub fn move_after(&self, s: Shape, spring: Option<Spring>, after: Duration) -> Result<()> {
         let now = Instant::now();
         let target = self.numbers(s);
         let mut vals = self.values.borrow_mut();
@@ -340,7 +344,7 @@ impl Glass {
             if a.target() == target[i] && (spring.is_some() || a.settled(now)) {
                 continue;
             }
-            drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now)?;
+            drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now, after)?;
         }
         Ok(())
     }
@@ -351,7 +355,7 @@ impl Glass {
         for (a, name) in self.values.borrow_mut().iter_mut().zip(NAMES) {
             if a.settled(now) {
                 let to = a.target();
-                drive(&self.gfx.compositor, &self.props, name, a, to, None, now)?;
+                drive(&self.gfx.compositor, &self.props, name, a, to, None, now, Duration::ZERO)?;
             }
         }
         Ok(())
@@ -465,10 +469,21 @@ impl Glass {
     }
 }
 
+/// Set out later. What is on its way already does not wait: it would stop for that.
+fn delay(x: &SpringScalarNaturalMotionAnimation, after: Duration) -> Result<()> {
+    if after.is_zero() {
+        return Ok(());
+    }
+    x.SetDelayTime(span(after))?;
+    x.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)
+}
+
 /// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
-pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant, after: Duration) -> Result<()> {
     let from = a.value(now);
-    let v = a.go(now, target, spring);
+    let after = if a.settled(now) { after } else { Duration::ZERO };
+    let v = a.go(now + after, target, spring);
     match spring {
         Some(s) if !a.settled(now) => {
             let x = c.CreateSpringScalarAnimation()?;
@@ -477,6 +492,7 @@ pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: 
             x.SetInitialValue(&single(from)?)?;
             x.SetInitialVelocity(v)?;
             x.SetFinalValue(&single(target)?)?;
+            delay(&x, after)?;
             props.StartAnimation(name, &x)
         }
         _ => {
@@ -487,9 +503,10 @@ pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: 
 }
 
 /// The same for a number of a visual, such as where it is.
-pub fn steer(v: &impl Interface, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
+pub fn steer(v: &impl Interface, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant, after: Duration) -> Result<()> {
     let from = a.value(now);
-    let speed = a.go(now, target, spring);
+    let after = if a.settled(now) { after } else { Duration::ZERO };
+    let speed = a.go(now + after, target, spring);
     let v: Visual = v.cast()?;
     let Some(s) = spring.filter(|_| !a.settled(now)) else { return put(&v, name, target) };
     let x = v.Compositor()?.CreateSpringScalarAnimation()?;
@@ -498,6 +515,29 @@ pub fn steer(v: &impl Interface, name: &HSTRING, a: &mut Animated, target: f32, 
     x.SetInitialValue(&single(from)?)?;
     x.SetInitialVelocity(speed)?;
     x.SetFinalValue(&single(target)?)?;
+    delay(&x, after)?;
+    v.StartAnimation(name, &x)
+}
+
+/// The same along with a [`Blob`](crate::blob::Blob), whose outline goes through key frames: those begin a little earlier
+/// than what Windows works out by itself, and words must not lag behind the glass they are on.
+pub fn steer_with(v: &impl Interface, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant, after: Duration) -> Result<()> {
+    let from = a.value(now);
+    let speed = a.go(now + after, target, spring);
+    let v: Visual = v.cast()?;
+    let Some(s) = spring.filter(|_| !a.settled(now)) else { return put(&v, name, target) };
+    let c = v.Compositor()?;
+    let (x, linear) = (c.CreateScalarKeyFrameAnimation()?, c.CreateLinearEasingFunction()?);
+    let n = crate::blob::frames(&s);
+    for i in 0..=n {
+        let at = if i == n { target } else { s.sample(from, speed, target, i as f32 * crate::blob::FRAME).0 };
+        x.InsertKeyFrameWithEasingFunction(i as f32 / n as f32, at, &linear)?;
+    }
+    x.SetDuration(span(Duration::from_secs_f32(n as f32 * crate::blob::FRAME)))?;
+    if !after.is_zero() {
+        x.SetDelayTime(span(after))?;
+        x.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+    }
     v.StartAnimation(name, &x)
 }
 

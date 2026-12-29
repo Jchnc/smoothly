@@ -6,7 +6,7 @@ use crate::lang::t;
 use crate::ui::{Live, Page, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tool, Which, Work};
+use smoothly_core::settings::{Alerts, Align, Dock, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tool, Which, Work};
 use smoothly_core::update::{State, Version};
 use smoothly_core::{rect, Rect};
 
@@ -107,7 +107,7 @@ impl Knob {
 
 const WIDE: f32 = 480.0;
 /// Every page is as high as the longest one, so the tabs stay under the pointer.
-const TALL: f32 = 440.0;
+const TALL: f32 = 466.0;
 const ROW: f32 = 52.0;
 const STEP: f32 = ROW + 4.0;
 /// The same for those that are half as wide.
@@ -420,16 +420,90 @@ fn islands<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     page.part(rect(16.0, y + 5.0, WIDE - 32.0, 18.0), hint, move |ui| ui.text(hint, ui.area(), TextStyle::new(12.0, 400, ui.t.dim)));
 }
 
+/// Where the bar is on a screen that is drawn so large.
+fn strip(a: Rect, d: Dock) -> Rect {
+    const THICK: f32 = 5.0;
+    const IN: f32 = 4.0;
+    let size = (a.w, a.h);
+    let (long, deep) = d.edge.turn(size);
+    let w = ((long - 2.0 * IN) * if d.align == Align::Spread { 1.0 } else { 0.58 }).round();
+    let x = match d.align {
+        Align::Start => IN,
+        Align::Center | Align::Spread => (long - w) / 2.0,
+        Align::End => long - IN - w,
+    };
+    d.edge.stand(rect(x, deep - IN - THICK, w, THICK), size).offset(a.x, a.y)
+}
+/// All screens as they are arranged. Each has its bar where it stands, and is pressed where it should be.
+fn docks<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
+    const H: f32 = 92.0;
+    let m = cx.m;
+    let screens = &m.controls.screens;
+    let which = m.options.screen.unwrap_or(cx.screen);
+    y = heading(page, y, t("Pulsa un borde para poner ahí la barra", "Press an edge to put the bar there"));
+    let card = rect(10.0, y, WIDE - 20.0, H);
+    page.ground(card, "card", |ui| ui.card(ui.area()));
+    let (x0, y0) = screens.iter().fold((f32::MAX, f32::MAX), |a, s| (a.0.min(s.at.x), a.1.min(s.at.y)));
+    let (x1, y1) = screens.iter().fold((f32::MIN, f32::MIN), |a, s| (a.0.max(s.at.right()), a.1.max(s.at.bottom())));
+    let (w, h) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+    let q = ((card.w - 20.0) / w).min((H - 16.0) / h);
+    let (left, top) = (card.cx() - w * q / 2.0, card.cy() - h * q / 2.0);
+    for one in screens.iter() {
+        let r = rect(left + (one.at.x - x0) * q, top + (one.at.y - y0) * q, one.at.w * q, one.at.h * q).inset(2.0, 2.0);
+        let r = rect(r.x.round(), r.y.round(), r.w.round(), r.h.round());
+        let on = one.id == which;
+        let dock = m.settings.dock(&one.device, one.primary);
+        let radius = cx.t().r.within(cx.t().r.card, 8.0).min(8.0);
+        let wall = one.wall.clone();
+        page.ground(r, wall.as_ref().map(|w| std::rc::Rc::as_ptr(w) as usize), move |ui| {
+            let a = ui.area();
+            match &wall {
+                Some(w) => ui.p.image(w, a, radius, 1.0),
+                None => ui.p.fill(a, radius, ui.t.solid),
+            }
+            ui.p.fill(a, radius, Color::BLACK.alpha(0.34));
+        });
+        page.live.push((strip(r, dock), Live::Thumb { well: r, radius: cx.t().r.upto(2.5), soft: false }));
+        let (id, name) = (one.id, one.name.clone());
+        page.part(r, (on, name.clone(), dock), move |ui| {
+            let (a, th) = (ui.area(), ui.t);
+            ui.p.stroke(a, radius, if on { 2.0 } else { 1.0 }, if on { th.accent } else { Color::WHITE.alpha(0.24) });
+            ui.text(&name, a.inset(12.0, 0.0), TextStyle::new(12.0, 600, Color::WHITE).center());
+            ui.quiet(a, Act::SettingsFor(id), &name);
+            // The middle belongs to the screen itself.
+            let deep = (a.w.min(a.h) * 0.3).round();
+            for edge in Edge::ALL {
+                let size = (a.w, a.h);
+                let (w, h) = edge.turn(size);
+                let side = edge.stand(rect(deep, h - deep, w - 2.0 * deep, deep), size);
+                let whither = match edge {
+                    Edge::Bottom => t("abajo", "at the bottom"),
+                    Edge::Top => t("arriba", "at the top"),
+                    Edge::Left => t("a la izquierda", "on the left"),
+                    Edge::Right => t("a la derecha", "on the right"),
+                };
+                ui.zone(side.inset(2.0, 2.0), radius.min(deep / 2.0), Act::Dock(id, edge), &format!("{name}: {whither}"));
+            }
+        });
+    }
+    y += H + 6.0;
+    let Some(one) = screens.iter().find(|s| s.id == which) else { return y };
+    let now = m.settings.dock(&one.device, one.primary).align;
+    let all = [(Align::Start, t("Inicio", "Start")), (Align::Center, t("Centro", "Centre")), (Align::End, t("Final", "End")), (Align::Spread, t("Repartidas", "Spread out"))];
+    let names = all.into_iter().map(|(a, name)| (None, name.to_string(), a == now, Act::Choose(Choice::Align(a)))).collect();
+    let at = rect(10.0, y, WIDE - 20.0, 34.0);
+    Tabs::fair(cx, names, at.w).lay(page, cx.t(), at, false);
+    y + 42.0
+}
+
 fn bar<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let s = &cx.m.settings;
+    y = docks(cx, page, y);
     y = knob(page, y, Knob::Size, s);
     y = knob(page, y, Knob::Gap, s);
-    let name = (t("Nombre de la app activa", "Name of the active app"), t("Al lado de su icono", "Next to its icon"));
-    switch(cx, page, row(y), Icon::Label, name, s.bar.app_name, Act::Choose(Choice::AppName));
-    y += STEP;
-    let marquee = (t("Textos en movimiento", "Moving text"), t("Los que no caben pasan de largo", "What does not fit passes by"));
-    switch(cx, page, row(y), Icon::Motion, marquee, s.look.marquee, Act::Choose(Choice::Marquee));
-    y = heading(page, y + STEP + 8.0, t("Datos en la isla de rendimiento", "Numbers on the performance island"));
+    switch(cx, page, half(0, y), Icon::Label, (t("Nombre de la app", "Name of the app"), ""), s.bar.app_name, Act::Choose(Choice::AppName));
+    switch(cx, page, half(1, y), Icon::Motion, (t("Texto animado", "Moving text"), ""), s.look.marquee, Act::Choose(Choice::Marquee));
+    y = heading(page, y + TILE + 2.0, t("Datos en la isla de rendimiento", "Numbers on the performance island"));
     // All alike, so they are read as one row.
     let each = (WIDE - 20.0 - 6.0 * 4.0) / 7.0;
     for (i, stat) in Stat::ALL.into_iter().enumerate() {
@@ -686,6 +760,19 @@ pub fn panel(cx: Cx) -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_bar_in_the_drawing_stands_where_the_real_one_does() {
+        let a = rect(10.0, 20.0, 160.0, 90.0);
+        for edge in Edge::ALL {
+            for align in Align::ALL {
+                let r = strip(a, Dock { edge, align });
+                assert!(r.x >= a.x + 4.0 && r.y >= a.y + 4.0 && r.right() <= a.right() - 4.0 && r.bottom() <= a.bottom() - 4.0);
+                assert_eq!(edge.turn((r.w, r.h)).1, 5.0);
+            }
+        }
+        assert_eq!(strip(a, Dock { edge: Edge::Left, align: Align::Spread }), rect(14.0, 24.0, 5.0, 82.0));
+        assert_eq!(strip(a, Dock { edge: Edge::Top, align: Align::Start }), rect(14.0, 24.0, 88.0, 5.0));
+    }
     #[test]
     fn a_knob_goes_from_one_end_to_the_other_in_steps() {
         assert_eq!((Knob::Radius.at(0.0), Knob::Radius.at(0.51), Knob::Radius.at(2.0)), (0.0, 16.0, 32.0));

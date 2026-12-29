@@ -179,6 +179,10 @@ impl Motion {
     pub fn retreat(&self) -> Option<Spring> {
         self.spring(19.0, 1.0)
     }
+    /// The bar going to another edge. It stops right beside it, and must not leave the screen on the way.
+    pub fn journey(&self) -> Option<Spring> {
+        self.spring(16.0, 1.0)
+    }
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
         self.spring(22.0, 0.82)
@@ -321,6 +325,10 @@ mod tests {
         assert!(m.emerge(1.0).unwrap().overshoot() > m.emerge(0.0).unwrap().overshoot());
     }
 
+    #[test]
+    fn the_bar_never_leaves_the_screen() {
+        assert_eq!(Motion::default().journey().unwrap().overshoot(), 0.0);
+    }
     #[test]
     fn calm_never_overshoots() {
         let m = Motion { style: Style::Calm, ..Default::default() };

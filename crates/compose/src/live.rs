@@ -45,15 +45,19 @@ impl Line {
     pub fn new(gfx: &Gfx, r: Rect) -> Result<Line> {
         let visual = gfx.compositor.CreateContainerVisual()?;
         let clear = Color::WHITE.alpha(0.0);
-        let (track, full) = (Frame::new(gfx, (r.w, r.h), 0.0, clear)?, Frame::new(gfx, (r.w, r.h), 0.0, clear)?);
+        let size = (r.w.max(r.h), r.w.min(r.h));
+        let (track, full) = (Frame::new(gfx, size, 0.0, clear)?, Frame::new(gfx, size, 0.0, clear)?);
         visual.Children()?.InsertAtTop(&track.visual)?;
         visual.Children()?.InsertAtTop(&full.visual)?;
-        let line = Line { visual, track, full, size: (r.w, r.h) };
+        let line = Line { visual, track, full, size };
         line.place(r)?;
         Ok(line)
     }
+    /// Where it goes. A place that is higher than wide has it stand on its end, beginning at the top.
     pub fn place(&self, r: Rect) -> Result<()> {
-        self.visual.SetOffset(v3(r.x, r.y))
+        let upright = r.h > r.w;
+        self.visual.SetRotationAngleInDegrees(if upright { 90.0 } else { 0.0 })?;
+        self.visual.SetOffset(if upright { v3(r.right(), r.y) } else { v3(r.x, r.y) })
     }
     pub fn set(&self, gfx: &Gfx, l: LineLook, on: Option<Spring>, time: Duration) -> Result<()> {
         let (w, h) = self.size;

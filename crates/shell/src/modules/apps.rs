@@ -3,6 +3,7 @@ use super::Cx;
 use crate::act::Act;
 use crate::ui::{Art, Line, Live, Page, Tone};
 use smoothly_compose::TextStyle;
+use smoothly_core::settings::Edge;
 use smoothly_core::tasks::{self, Shortcut, Task};
 use smoothly_core::theme::{BAR, BUTTON, ISLAND_PAD};
 use smoothly_core::{rect, Rect};
@@ -88,21 +89,34 @@ impl Apps {
     }
 }
 
-/// Where each app has its button, from the left edge of the island.
+/// Where each app has its button on the island.
 pub fn places(cx: Cx) -> Vec<(Task, Rect)> {
     let apps = &cx.m.apps;
-    let named = cx.m.settings.bar.app_name;
+    let named = names(cx);
     let wide = |t: &Task| if named && apps.is_active(t) { 50.0 + cx.fonts.measure(&apps.short(&t.id), 13.0, 500, None).0.ceil().min(NAME) } else { BUTTON };
     let mut all: Vec<(&Task, f32)> = apps.tasks.iter().map(|t| (t, wide(t))).collect();
-    fit(&mut all, cx.room - SIDES, |t| (apps.is_active(t), !t.windows.is_empty()));
+    fit(&mut all, if cx.upright() { cx.tall } else { cx.room } - SIDES, |t| (apps.is_active(t), !t.windows.is_empty()));
     let mut x = ISLAND_PAD;
     all.into_iter()
         .map(|(t, w)| {
-            let r = rect(x, ISLAND_PAD, w, BUTTON);
+            let r = if cx.upright() { rect(ISLAND_PAD, x, BUTTON, BUTTON) } else { rect(x, ISLAND_PAD, w, BUTTON) };
             x += w + GAP;
             (t.clone(), r)
         })
         .collect()
+}
+/// Whether the app in front has its name beside it. In a column there is no room for that.
+fn names(cx: Cx) -> bool {
+    cx.m.settings.bar.app_name && !cx.upright()
+}
+/// The place of the line that says something about an app: on the side of the edge that the bar stands on.
+fn mark(edge: Edge, at: Rect) -> Rect {
+    match edge {
+        Edge::Bottom => rect(at.x + 7.0, at.bottom() - 3.0, 22.0, 3.0),
+        Edge::Top => rect(at.x + 7.0, at.y, 22.0, 3.0),
+        Edge::Left => rect(at.x, at.y + 7.0, 3.0, 22.0),
+        Edge::Right => rect(at.right() - 3.0, at.y + 7.0, 3.0, 22.0),
+    }
 }
 /// What Start, the clock and the space around them need beside the apps.
 const SIDES: f32 = 270.0;
@@ -118,21 +132,23 @@ fn fit<T>(all: &mut Vec<(T, f32)>, room: f32, state: impl Fn(&T) -> (bool, bool)
 
 pub fn island(cx: Cx) -> Page {
     let places = places(cx);
-    let w = places.last().map_or(0.0, |p| p.1.right() + ISLAND_PAD);
-    let mut page = Page::new(w, BAR);
+    let mut page = match places.last() {
+        Some(p) => Page::new(p.1.right() + ISLAND_PAD, p.1.bottom() + ISLAND_PAD),
+        None => Page::new(0.0, BAR),
+    };
     for (task, at) in places {
         let art = cx.m.pictures.art(&task.id);
         let name = cx.m.apps.short(&task.id);
         let (active, running) = (cx.m.apps.is_active(&task), !task.windows.is_empty());
         let several = task.windows.len() > 1;
-        let named = active && cx.m.settings.bar.app_name;
+        let named = active && names(cx);
         let words = rect(at.x + 38.0, at.y, at.w - 48.0, at.h);
         // Twice is enough to read it. Something that never rests at the edge of one's sight is tiring.
         let passes = cx.pass(&mut page, words, &name, TextStyle::new(13.0, 500, cx.t().text), named, Some(2));
         // The line under it says that it runs, and how far it is with what it does.
         let rests = running.then(|| Line { w: if active { 14.0 } else { [4.0, 9.0][several as usize] }, share: None, busy: false, tone: if active { Tone::Accent } else { Tone::Dim } });
         if let Some(l) = super::jobs::of_app(cx.m, &task.id).or(rests) {
-            page.live.push((rect(at.x + 7.0, at.bottom() - 3.0, 22.0, 3.0), Live::Line(l)));
+            page.live.push((mark(cx.edge, at), Live::Line(l)));
         }
         page.part(at, (task.id.clone(), art.key(), name.clone(), active, (named, passes)), move |ui| {
             let (a, t) = (ui.area(), ui.t);
@@ -188,14 +204,18 @@ pub fn window_card<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, hwnd: isize, c
         }
     });
 }
-/// The windows of an app side by side, for pointing at its button.
+/// The windows of an app side by side along the bar, for pointing at its button.
 pub fn previews<'a>(cx: Cx<'a>, id: &str, most: f32) -> Page<'a> {
     let all: Vec<isize> = cx.m.apps.windows_of(id).iter().map(|w| w.hwnd).collect();
-    let fit = (((most - 20.0 + 8.0) / (PREVIEW.0 + 8.0)) as usize).max(1);
+    let (w, h) = PREVIEW;
+    // How far it is from one to the next.
+    let (dx, dy) = if cx.upright() { (0.0, h + 8.0) } else { (w + 8.0, 0.0) };
+    let fit = (((most - 20.0 + 8.0) / (dx + dy)) as usize).max(1);
     let n = all.len().min(fit);
-    let mut page = Page::new(20.0 + n as f32 * PREVIEW.0 + (n.max(1) - 1) as f32 * 8.0, 20.0 + PREVIEW.1);
-    for (i, h) in all.into_iter().take(n).enumerate() {
-        window_card(cx, &mut page, rect(10.0 + i as f32 * (PREVIEW.0 + 8.0), 10.0, PREVIEW.0, PREVIEW.1), h, true, false);
+    let more = n.max(1) as f32 - 1.0;
+    let mut page = Page::new(20.0 + w + more * dx, 20.0 + h + more * dy);
+    for (i, window) in all.into_iter().take(n).enumerate() {
+        window_card(cx, &mut page, rect(10.0 + i as f32 * dx, 10.0 + i as f32 * dy, w, h), window, true, false);
     }
     page
 }

@@ -7,6 +7,7 @@ use crate::ui::{Page, Ui};
 use smoothly_compose::{Path, TextStyle};
 use smoothly_core::color::rgb;
 use smoothly_core::date::{self, Date};
+use smoothly_core::theme::BAR;
 use smoothly_core::{rect, sun};
 use std::f32::consts::PI;
 
@@ -22,10 +23,33 @@ fn dot(cx: Cx) -> bool {
     !cx.m.notes.seen && !cx.m.settings.notices.do_not_disturb && !cx.m.notes.all.is_empty()
 }
 
+/// The hour above the minutes, and the day below both.
+fn column<'a>(cx: Cx<'a>, day: String, time: &str) -> Page<'a> {
+    let (hour, rest) = time.split_once(':').unwrap_or((time, ""));
+    let (hour, minutes) = (hour.to_string(), rest.chars().take(2).collect::<String>());
+    let mut page = super::framed(cx, 78.0, Panel::Calendar, t("Notificaciones y calendario", "Notifications and calendar"));
+    let line = |y: f32, h: f32| rect(3.0, y, BAR - 6.0, h);
+    page.part(line(11.0, 20.0), hour.clone(), move |ui| ui.text(&hour, ui.area(), TextStyle::new(16.0, 600, ui.t.text).center()));
+    page.part(line(30.0, 20.0), minutes.clone(), move |ui| ui.text(&minutes, ui.area(), TextStyle::new(16.0, 600, ui.t.accent).center()));
+    // It is two or three letters and a number, which is all there is room for.
+    let day = day.to_lowercase();
+    page.part(line(50.0, 16.0), day.clone(), move |ui| ui.text(&day, ui.area(), TextStyle::new(11.0, 400, ui.t.dim).center()));
+    let on = dot(cx);
+    page.part(rect(33.0, 9.0, 8.0, 8.0), on, move |ui| {
+        if on {
+            ui.p.circle(4.0, 4.0, 3.0, ui.t.accent);
+        }
+    });
+    page
+}
+
 pub fn island(cx: Cx) -> Page {
     let today = cx.m.today();
     let day = format!("{} {}", lang::day_short(today.weekday(), 3), today.d);
     let time = lang::time(date::minutes(cx.m.now), cx.m.settings.clock.h24);
+    if cx.upright() {
+        return column(cx, day, &time);
+    }
     let (a, b) = (cx.wide(&day, 13.0, 400) + 1.0, cx.wide(&time, 13.0, 500) + 1.0);
     // A little more on the left, where the dot is.
     let mut page = single(cx, 6.0 + a + 9.0 + b, Panel::Calendar, t("Notificaciones y calendario", "Notifications and calendar"));

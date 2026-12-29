@@ -92,7 +92,8 @@ pub fn island(cx: Cx) -> Page {
         page.part(rect(10.0, 10.0, 28.0, 28.0), "none", |ui| ui.icon(Icon::Burst, ui.area(), 18.0, ui.t.dim));
     }
     for (i, s) in all.into_iter().enumerate() {
-        let at = rect(10.0 + i as f32 * 38.0, 10.0, 28.0, 28.0);
+        let far = 10.0 + i as f32 * 38.0;
+        let at = if cx.upright() { rect(10.0, far, 28.0, 28.0) } else { rect(far, 10.0, 28.0, 28.0) };
         page.live.push((at, Live::Ring { share: s.left as f32 / 100.0, hot: s.low(), width: 2.5, radius: cx.t().r.pill(14.0) }));
         page.part(at, s.name.clone(), move |ui| ui.icon(sign(&s.name), ui.area(), 14.0, ui.t.text));
     }

@@ -7,7 +7,7 @@ use smoothly_compose::parts::{Caret, Frame, Marquee};
 use smoothly_compose::play;
 use smoothly_compose::{Gfx, Layer};
 use smoothly_core::theme::Theme;
-use smoothly_core::{rect, Rect};
+use smoothly_core::{rect, Edge, Rect};
 use smoothly_motion::{Motion, Spring};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -102,6 +102,8 @@ pub struct Sheet {
     /// What is made anew stands where it belongs at once: it was there before, only in another size.
     pub settled: bool,
     pub motion: Motion,
+    /// The edge of the screen that its glass opens from.
+    pub edge: Edge,
     /// How many parts were painted in all, for measuring.
     pub painted: u64,
 }
@@ -145,6 +147,7 @@ impl Sheet {
             beat: Cell::new(0.0),
             settled: false,
             motion: Motion::default(),
+            edge: Edge::Bottom,
             painted: 0,
         })
     }
@@ -212,6 +215,7 @@ impl Sheet {
             if s.at != part.at || anew || moved {
                 s.layer.visual.SetOffset(v3(to.x - EDGE, to.y - EDGE))?;
                 if std::mem::take(&mut s.flown) {
+                    put(&s.layer.visual, h!("Offset.X"), to.x - EDGE)?;
                     put(&s.layer.visual, h!("Offset.Y"), to.y - EDGE)?;
                 }
             }
@@ -334,7 +338,7 @@ impl Sheet {
             match (&m.thing, l) {
                 (Moving::Line(v), Live::Line(l)) => {
                     v.place(px(*at, k))?;
-                    let look = LineLook { wide: l.w * k, radius: t.r.upto(at.h / 2.0) * k, share: l.share, busy: l.busy, color: t.tone(l.tone), track: t.text.alpha(TRACK) };
+                    let look = LineLook { wide: l.w * k, radius: t.r.upto(at.w.min(at.h) / 2.0) * k, share: l.share, busy: l.busy, color: t.tone(l.tone), track: t.text.alpha(TRACK) };
                     v.set(&self.gfx, look, self.motion.follow().filter(|_| lively), time(fresh, 160))?;
                 }
                 (Moving::Dance(d), Live::Dance { on }) => d.set(&self.gfx, *on, lively, if *on { t.accent } else { t.dim })?,
@@ -404,23 +408,28 @@ impl Sheet {
         }
         let k = self.k;
         let (far, time) = ((14.0 * k).round(), m.content_in());
-        let after = |bottom: f32| m.content_in().mul_f32(1.1 * (1.0 - (bottom / self.size.1.max(1.0)).clamp(0.0, 1.0)));
+        let (edge, size) = (self.edge, self.size);
+        // From how close to the bar it is, where 1 is right beside it.
+        let after = |near: f32| m.content_in().mul_f32(1.1 * (1.0 - near.clamp(0.0, 1.0)));
+        let near = |r: Rect| edge.flat(r, size).bottom() / edge.turn(size).1.max(1.0);
+        let (dx, dy) = edge.out();
+        let (name, by) = if edge.upright() { (h!("Offset.X"), dx * far) } else { (h!("Offset.Y"), dy * far) };
         let (window, scrolled) = (self.window, self.scrolled);
         let places: Vec<Rect> = self.slots.iter().map(|s| self.place(s.at, s.scrolls)).collect();
         for (s, to) in self.slots.iter_mut().zip(places) {
-            let bottom = match window.filter(|_| s.scrolls) {
+            let at = match window.filter(|_| s.scrolls) {
                 // What cannot be seen need not come in.
                 Some((w, _)) if s.at.y - scrolled > w.bottom() => continue,
-                Some(_) => s.at.bottom() - scrolled,
-                None => s.at.bottom(),
+                Some(_) => s.at.offset(0.0, -scrolled),
+                None => s.at,
             };
-            let (y, wait) = (to.y - EDGE, after(bottom));
+            let (there, wait) = (if edge.upright() { to.x } else { to.y } - EDGE, after(near(at)));
             fade(&s.layer.visual, Some(0.0), 1.0, time, wait)?;
-            go(&s.layer.visual, h!("Offset.Y"), Some(y + far), y, m.panel(), wait)?;
+            go(&s.layer.visual, name, Some(there + by), there, m.panel(), wait)?;
             s.flown = true;
         }
         for v in [&self.under, &self.moving] {
-            fade(v, Some(0.0), 1.0, time.mul_f32(1.6), after(self.size.1 * 0.5))?;
+            fade(v, Some(0.0), 1.0, time.mul_f32(1.6), after(0.5))?;
         }
         Ok(())
     }

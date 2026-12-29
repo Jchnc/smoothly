@@ -235,7 +235,7 @@ fn note<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: (f32, f32), w: f32, n: &'a Item
 pub fn card(cx: Cx) -> Option<Page> {
     let m = cx.m;
     let full = m.settings.notices.alerts == Alerts::Full || m.notes.near;
-    if m.pill.covered || !full {
+    if m.pill.covered || !full || cx.upright() && cx.still {
         return None;
     }
     let w = CARD - 2.0 * PAD;

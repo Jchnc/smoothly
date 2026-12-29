@@ -68,13 +68,14 @@ pub fn bubble<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
     let all = seen(cx.m);
     let Some(j) = Jobs::first(&all) else { return page };
     let (state, words) = (j.state, brief(j));
+    let upright = cx.upright();
     let sign = match state {
         State::Done => Icon::Check,
         State::Failed => Icon::Offline,
         _ => icon(j.work),
     };
     let open = cx.m.peek.as_deref() == Some(ALL);
-    let at = rect((w - BUBBLE) / 2.0 + 6.0, 6.0, BUBBLE - 12.0, 36.0);
+    let at = if upright { rect(6.0, 6.0, 36.0, 36.0) } else { rect((w - BUBBLE) / 2.0 + 6.0, 6.0, BUBBLE - 12.0, 36.0) };
     page.part(at, open, move |ui| {
         let a = ui.area();
         if open {
@@ -82,6 +83,19 @@ pub fn bubble<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
         }
         ui.zone(a, ui.t.r.button, Act::Jobs, t("En curso", "In progress"));
     });
+    if upright {
+        // The sign above the words.
+        page.part(rect(16.0, 9.0, 16.0, 16.0), (sign, state), move |ui| ui.icon(sign, ui.area(), 16.0, ui.tone(tone(state))));
+        let below = rect(3.0, 25.0, 42.0, 14.0);
+        match words {
+            Some(s) => page.part(below, (s.clone(), state), move |ui| {
+                let col = if state == State::Failed { ui.t.warn } else { ui.t.text };
+                ui.text(&s, ui.area(), TextStyle::new(11.0, 500, col).center());
+            }),
+            None => page.live.push((rect(12.0, 30.0, 24.0, 3.0), Live::Line(line(24.0, None, state)))),
+        }
+        return page;
+    }
     let wide = words.as_ref().map_or(28.0, |s| cx.wide(s, 13.0, 500) + 1.0);
     let x = (at.cx() - (16.0 + 7.0 + wide) / 2.0).round();
     page.part(rect(x, 16.0, 16.0, 16.0), (sign, state), move |ui| {

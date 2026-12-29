@@ -29,7 +29,7 @@ pub mod update;
 pub mod usage;
 pub mod valve;
 
-pub use smoothly_shapes::{color, geom, rect, Rect};
+pub use smoothly_shapes::{color, geom, rect, Edge, Rect};
 
 /// The one place the product name lives.
 pub const APP: &str = "Smoothly";

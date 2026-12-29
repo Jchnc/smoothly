@@ -100,7 +100,15 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let nothing = |_: &Studio, _: &mut Painter, _: Cx, _: &place::Bar| {};
     let mut m = make(2);
-    for (p, name) in [(Panel::Start, "start"), (Panel::Music, "music"), (Panel::Performance, "performance"), (Panel::Ai, "ai"), (Panel::Controls, "controls"), (Panel::Calendar, "calendar")] {
+    for (p, name) in [
+        (Panel::Start, "start"),
+        (Panel::Music, "music"),
+        (Panel::Performance, "performance"),
+        (Panel::Ai, "ai"),
+        (Panel::Controls, "controls"),
+        (Panel::Calendar, "calendar"),
+        (Panel::Settings, "settings"),
+    ] {
         m.panel = Some(p);
         s.shot(dir, name, &m, None, nothing)?;
     }

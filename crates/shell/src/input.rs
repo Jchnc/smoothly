@@ -1,8 +1,10 @@
 //! What the mouse and the keyboard do.
-use crate::act::{Act, Panel, PowerAct, Switch};
+use crate::act::{Act, Choice, Knob, Panel, PowerAct, Switch};
 use crate::app::{App, Held, Tick};
 use crate::icon::Icon;
+use crate::install;
 use crate::lang::t;
+use crate::modules::menu::{Menu, Of};
 use crate::modules::{pill, start::Goal};
 use crate::screen::Id;
 use crate::win::{self, Button, Ev, Ime};
@@ -47,8 +49,10 @@ impl App {
             }
             Ev::Release(h, b, x, y) => {
                 self.pointer = Some((h, x, y));
-                if b == Button::Left {
-                    self.release(x, y);
+                match b {
+                    Button::Left => self.release(x, y),
+                    Button::Right => self.context(x, y),
+                    _ => {}
                 }
             }
             Ev::Lost => {
@@ -112,8 +116,14 @@ impl App {
         if self.held.is_none() && (self.pointer.is_some() || self.hover.is_some()) {
             self.point();
         }
-        if let Some(i) = self.focus {
-            self.show_focus(i);
+        match self.focus {
+            Some(i) => self.show_focus(i),
+            None if std::mem::take(&mut self.lit) => {
+                for s in &self.screens {
+                    let _ = s.light(self.hover.as_ref().filter(|h| h.0 == s.m.id).map(|h| &h.1), self.motion);
+                }
+            }
+            None => {}
         }
     }
     /// What comes of the pointer staying where it is.
@@ -123,7 +133,7 @@ impl App {
             _ => None,
         });
         let on_previews = self.over.is_some_and(|o| o.1 == Id::Previews);
-        if let Some(app) = app.filter(|_| self.shown.panel.is_none()) {
+        if let Some(app) = app.filter(|_| self.shown.panel.is_none() && self.shown.menu.is_none()) {
             self.cancel(Tick::PreviewOver);
             if self.shown.previews.as_ref() == Some(&app) {
                 self.cancel(Tick::Preview);
@@ -165,7 +175,28 @@ impl App {
             }
         }
     }
+    /// The right button: what can be done with an app, or with the bar.
+    fn context(&mut self, x: i32, y: i32) {
+        let Some((screen, id)) = self.over.filter(|o| o.1 != Id::Menu) else { return };
+        let zone = self.hover.as_ref().filter(|h| h.1.id == id).map(|h| h.1.zone.clone());
+        let of = match zone.as_ref().map(|z| &z.act) {
+            Some(Act::App(id) | Act::Launch(id)) => Of::App(id.clone()),
+            Some(Act::Result(i)) => match self.m.start.hits.get(*i).map(|h| &h.goal) {
+                Some(Goal::App(id)) => Of::App(id.clone()),
+                _ => return,
+            },
+            Some(Act::Tray(_)) => return,
+            _ if matches!(id, Id::Island(_)) => Of::Bar,
+            _ => return,
+        };
+        let Some((x, bottom)) = self.screen(screen).map(|s| s.menu_at(id, zone.as_ref().filter(|_| matches!(of, Of::App(_))), x, y)) else { return };
+        self.open_menu(screen, Menu { of, x, bottom });
+    }
     fn press(&mut self, h: isize, b: Button, x: i32, y: i32) {
+        // A click beside a menu only closes it.
+        if self.shown.menu.is_some() && self.over.is_none_or(|o| o.1 != Id::Menu) {
+            return self.close_menu(true);
+        }
         let Some((screen, hit)) = self.hover.clone() else {
             return;
         };
@@ -254,6 +285,14 @@ impl App {
                 }
             }
             Act::TimerMinutes => self.m.timer.slide(v),
+            Act::Turn(k) => {
+                // Everything is made anew for another size, the slider too, so that waits until it is let go.
+                if *k != Knob::Size || done {
+                    let k = *k;
+                    self.turn(|s| *k.slot(s) = k.at(v), done);
+                }
+                return;
+            }
             _ => return,
         }
         self.dirty = true;
@@ -340,8 +379,10 @@ impl App {
     }
     pub fn act(&mut self, a: Act, screen: isize) {
         self.dirty = true;
+        // What opens a panel keeps the keyboard.
+        self.close_menu(!matches!(a, Act::Toggle(_)));
         match a {
-            Act::Nothing | Act::Field | Act::Tray(_) => {}
+            Act::Field | Act::Tray(_) => {}
             Act::Toggle(p) => self.toggle(p, screen),
             Act::App(id) => {
                 self.close(false);
@@ -376,6 +417,23 @@ impl App {
                 }
                 self.set(|s| s.bar.pins = Some(pins));
             }
+            Act::Another(id) => {
+                self.close(false);
+                self.launch(id);
+            }
+            Act::Admin(id) => {
+                self.close(false);
+                wins::let_forward();
+                util::thread("launch", move || {
+                    apps::launch(&id, true);
+                });
+            }
+            Act::CloseApp(id) => {
+                self.m.apps.windows_of(&id).iter().for_each(|w| wins::close(w.hwnd));
+                self.after(Tick::Windows, 300);
+            }
+            Act::TaskManager => self.open_file(util::system("Taskmgr.exe")),
+            Act::Quit => self.quit = true,
             Act::Result(i) => {
                 self.m.start.at = i;
                 self.choose();
@@ -401,7 +459,7 @@ impl App {
                 self.later(Tick::Second, 0);
             }
             // Dragged, not clicked. The keyboard gets here.
-            Act::Seek | Act::TimerMinutes | Act::Volume | Act::AppVolume(_) | Act::Brightness(_) => {}
+            Act::Seek | Act::TimerMinutes | Act::Volume | Act::AppVolume(_) | Act::Brightness(_) | Act::Turn(_) => {}
 
             Act::Mute => self.mute(),
             Act::Output => {
@@ -430,7 +488,7 @@ impl App {
                 self.m.notes.toasts.clear();
                 let _ = self.to.notes.send(notify::Cmd::Clear);
             }
-            Act::Alerts(a) => self.set(|s| s.notices.alerts = a),
+            Act::Choose(c) => self.choice(c),
 
             Act::Month(by) => self.m.calendar.month += by,
             Act::Today => self.m.calendar.month = 0,
@@ -442,6 +500,28 @@ impl App {
                 }
             }
         }
+    }
+    fn choice(&mut self, c: Choice) {
+        if c == Choice::Autostart {
+            let on = !self.m.autostart;
+            match install::set_autostart(on) {
+                Ok(()) => self.m.autostart = on,
+                Err(e) => eprintln!("{e}"),
+            }
+            return;
+        }
+        self.set(|s| match c {
+            Choice::Accent(v) => s.look.accent = format!("#{v:06x}"),
+            Choice::Glass(g) => s.look.glass = g,
+            Choice::Feel(f) => s.look.motion = f,
+            Choice::Alerts(a) => s.notices.alerts = a,
+            Choice::H24(on) => s.clock.h24 = on,
+            Choice::Language(l) => s.look.language = l,
+            Choice::WinKey => s.keys.win ^= true,
+            Choice::AltTab => s.keys.alt_tab ^= true,
+            Choice::VolumeKeys => s.keys.volume ^= true,
+            Choice::Autostart => {}
+        });
     }
     fn switch(&mut self, s: Switch) {
         let c = &mut self.m.controls;
@@ -519,7 +599,7 @@ impl App {
     // The keyboard.
 
     fn typing(&self) -> bool {
-        self.shown.panel.is_some_and(|p| p.1 == Panel::Start)
+        self.shown.menu.is_none() && self.shown.panel.is_some_and(|p| p.1 == Panel::Start)
     }
     fn typed(&mut self) {
         self.m.start.look(&self.m.apps);
@@ -559,8 +639,9 @@ impl App {
     }
     fn key(&mut self, k: VIRTUAL_KEY) {
         let (shift, ctrl) = (win::held(VK_SHIFT), win::held(VK_CONTROL));
-        let Some((screen, _)) = self.shown.panel else { return };
+        let Some((screen, id)) = self.keyed() else { return };
         match k {
+            VK_ESCAPE if id == Id::Menu => return self.close_menu(true),
             VK_ESCAPE => {
                 // First what was typed goes, then the panel.
                 if self.typing() && !self.m.start.field.is_empty() {
@@ -571,7 +652,7 @@ impl App {
             }
             VK_TAB => return self.move_focus(if shift { -1 } else { 1 }),
             VK_RETURN | VK_SPACE if self.focus.is_some() => {
-                let zone = self.screen(screen).and_then(|s| s.zones(Id::Panel).into_iter().nth(self.focus.unwrap_or(0)));
+                let zone = self.screen(screen).and_then(|s| s.zones(id).into_iter().nth(self.focus.unwrap_or(0)));
                 if let Some(z) = zone {
                     self.act(z.act, screen);
                 }
@@ -580,7 +661,7 @@ impl App {
             VK_LEFT | VK_RIGHT if self.focus.is_some() => return self.nudge(screen, if k == VK_LEFT { -0.05 } else { 0.05 }),
             _ => {}
         }
-        if !self.typing() {
+        if !self.typing() || id == Id::Menu {
             return match k {
                 VK_DOWN | VK_RIGHT => self.move_focus(1),
                 VK_UP | VK_LEFT => self.move_focus(-1),
@@ -626,10 +707,15 @@ impl App {
             self.typed();
         }
     }
+    /// What the keyboard is for: the menu, or else the panel.
+    fn keyed(&self) -> Option<(isize, Id)> {
+        let menu = self.shown.menu.as_ref().map(|m| (m.0, Id::Menu));
+        menu.or(self.shown.panel.map(|p| (p.0, Id::Panel)))
+    }
     fn move_focus(&mut self, by: isize) {
-        let Some(s) = self.shown.panel.and_then(|p| self.screen(p.0)) else { return };
-        let zones = s.zones(Id::Panel);
-        let stops: Vec<usize> = zones.iter().enumerate().filter(|(_, z)| !matches!(z.act, Act::Nothing | Act::Field | Act::Mute)).map(|z| z.0).collect();
+        let Some((s, id)) = self.keyed().and_then(|(s, id)| Some((self.screen(s)?, id))) else { return };
+        let zones = s.zones(id);
+        let stops: Vec<usize> = zones.iter().enumerate().filter(|(_, z)| !matches!(z.act, Act::Field | Act::Mute)).map(|z| z.0).collect();
         if stops.is_empty() {
             return;
         }
@@ -638,14 +724,15 @@ impl App {
         self.focus = Some(stops[at as usize]);
         self.show_focus(stops[at as usize]);
     }
-    fn show_focus(&self, i: usize) {
-        let Some(s) = self.shown.panel.and_then(|p| self.screen(p.0)) else { return };
-        if let Some(mut zone) = s.zones(Id::Panel).into_iter().nth(i) {
+    fn show_focus(&mut self, i: usize) {
+        self.lit = true;
+        let Some((s, id)) = self.keyed().and_then(|(s, id)| Some((self.screen(s)?, id))) else { return };
+        if let Some(mut zone) = s.zones(id).into_iter().nth(i) {
             // A value lights up too when it is the keyboard that is on it.
             if !zone.glow {
                 (zone.glow, zone.radius) = (true, self.m.theme.r.card.min(zone.at.h / 2.0));
             }
-            let _ = s.light(Some(&crate::screen::Hit { id: Id::Panel, zone }), self.motion);
+            let _ = s.light(Some(&crate::screen::Hit { id, zone }), self.motion);
         }
     }
     /// Change the value the keyboard is on.
@@ -658,6 +745,7 @@ impl App {
             Act::AppVolume(e) => c.sound.sessions.iter().find(|s| s.exe == *e).map_or(0.0, |s| s.volume),
             Act::Brightness(id) => c.screens.iter().find(|s| s.id == *id).and_then(|s| s.light).unwrap_or(0.0),
             Act::Seek => self.m.media.share(),
+            Act::Turn(k) => k.share(&self.m.settings),
             Act::TimerMinutes => self.m.timer.minutes as f32 / crate::modules::timer::MOST as f32,
             _ => return,
         };

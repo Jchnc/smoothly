@@ -5,7 +5,9 @@ pub mod apps;
 pub mod calendar;
 pub mod controls;
 pub mod media;
+pub mod menu;
 pub mod notes;
+pub mod options;
 pub mod performance;
 pub mod pill;
 pub mod start;
@@ -85,6 +87,8 @@ pub struct Model {
     pub start: start::Start,
     pub pill: pill::Pill,
     pub switcher: switcher::Switcher,
+    /// Whether it starts together with Windows.
+    pub autostart: bool,
 }
 
 impl Model {
@@ -109,6 +113,7 @@ impl Model {
             start: Default::default(),
             pill: Default::default(),
             switcher: Default::default(),
+            autostart: false,
             settings,
         }
     }
@@ -179,6 +184,7 @@ pub fn panel<'a>(cx: Cx<'a>, p: Panel) -> Page<'a> {
         Panel::Ai => ai::panel(cx),
         Panel::Controls => controls::panel(cx),
         Panel::Calendar => calendar::panel(cx),
+        Panel::Settings => options::panel(cx),
     }
 }
 /// The island a panel springs out of.
@@ -188,7 +194,7 @@ pub fn home(p: Panel) -> Island {
         Panel::Music => Island::Pill,
         Panel::Performance => Island::Performance,
         Panel::Ai => Island::Ai,
-        Panel::Controls => Island::Controls,
+        Panel::Controls | Panel::Settings => Island::Controls,
         Panel::Calendar => Island::Clock,
     }
 }

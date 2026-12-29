@@ -56,6 +56,12 @@ pub fn panel(bar: &Bar, room: Room, p: Panel, size: (f32, f32)) -> Rect {
     above(bar, room, x, size)
 }
 
+pub fn menu(bar: &Bar, room: Room, m: &modules::menu::Menu, size: (f32, f32)) -> Rect {
+    let x = (m.x - size.0 / 2.0).min(room.w - room.gap - size.0).max(room.gap);
+    let bottom = m.bottom.min(bar.y - room.gap).max(size.1 + room.gap);
+    rect(x.round(), (bottom - size.1).round(), size.0, size.1)
+}
+
 /// The shape of the pill, as wide as its card is when it grows.
 pub fn form(pill: Rect, gap: f32, t: &smoothly_core::theme::Theme) -> Form {
     Form { pill, wide: (modules::notes::CARD - pill::WIDTH) / 2.0, gap, pill_radius: t.r.island, card_radius: t.r.panel }

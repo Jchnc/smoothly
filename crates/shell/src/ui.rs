@@ -206,7 +206,7 @@ impl<'u, 'a> Ui<'u, 'a> {
                 Some(art) => paint_art(p, art, mark.center(18.0, 18.0), t.r.upto(5.0)),
                 None => icon::draw(p, s.icon, mark, 18.0, col),
             }
-            let value = format!("{}", (s.value * 100.0).round() as i32);
+            let value = s.text.map_or_else(|| format!("{}", (s.value * 100.0).round() as i32), str::to_string);
             let end = p.measure(&value, size, 500).ceil();
             p.text(&value, rect(a.right() - pad - end, a.y, end + 1.0, a.h), TextStyle::new(size, 500, col).right());
             let x = mark.right() + gap;
@@ -239,6 +239,8 @@ pub struct Slider<'s> {
     pub art: Option<&'s Art>,
     pub label: &'s str,
     pub value: f32,
+    /// What to write for the value. Not there: hundredths.
+    pub text: Option<&'s str>,
 }
 
 pub fn paint_art(p: &Painter, art: &Art, a: Rect, radius: f32) {

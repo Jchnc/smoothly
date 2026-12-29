@@ -1,6 +1,7 @@
 //! What is on one monitor: the islands, the pill with its card, and what springs out of them. It
 //! turns the pages of the modules into glass and moves it; it decides nothing.
 use crate::act::{Act, Panel};
+use crate::modules::menu::Menu;
 use crate::modules::{self, apps, notes, switcher, Cx, Model};
 use crate::place::{self, Bar, Room};
 use crate::sheet::{px, Sheet};
@@ -8,6 +9,7 @@ use crate::ui::{Page, Zone};
 use crate::win;
 use smoothly_compose::glass::{fade, go};
 use smoothly_compose::{Backdrop, Blob, Form, Gfx, Glass, GlassStyle, Shape, Skin, Thumbs};
+use smoothly_core::color::Color;
 use smoothly_core::settings::{GlassKind, Island};
 use smoothly_core::{layout, rect, Rect};
 use smoothly_motion::{Animated, Motion, Spring, Style};
@@ -30,6 +32,7 @@ pub enum Id {
     Panel,
     Previews,
     Switcher,
+    Menu,
 }
 
 /// What is to be seen besides the islands.
@@ -42,6 +45,7 @@ pub struct View<'v> {
     /// The app whose windows are shown.
     pub previews: Option<&'v str>,
     pub switcher: bool,
+    pub menu: Option<&'v Menu>,
 }
 
 /// Something under the pointer, and where within its page that is.
@@ -128,6 +132,9 @@ pub struct Screen {
     panel: Option<Panel>,
     previews: Option<Surface>,
     switcher: Option<Surface>,
+    menu: Option<Surface>,
+    /// What the glass was made with.
+    dress: (Color, GlassKind),
     thumbs: Thumbs,
     thumbs_for: Vec<(isize, Rect)>,
     thumbs_radius: f32,
@@ -164,8 +171,7 @@ impl Screen {
         desk.SetOffset(Vector3 { X: 0.0, Y: -(m.h as f32), Z: 0.0 })?;
         desk.Children()?.InsertAtTop(&bars)?;
         desk.Children()?.InsertAtTop(&panels)?;
-        let backdrop = if look.glass == GlassKind::Live { Backdrop::Live } else { Backdrop::Solid };
-        let style = GlassStyle::new(gfx, backdrop, k, 0.55, false)?;
+        let style = Self::style(gfx, look.glass, k)?;
         Ok(Screen {
             m: m.clone(),
             room: Room { w: m.w as f32 / k, h: (m.h - lift) as f32 / k, gap: model.settings.bar.gap },
@@ -183,6 +189,8 @@ impl Screen {
             panel: None,
             previews: None,
             switcher: None,
+            menu: None,
+            dress: (model.theme.glass, look.glass),
             thumbs: Thumbs::new(show),
             thumbs_for: vec![],
             thumbs_radius: 0.0,
@@ -193,6 +201,37 @@ impl Screen {
             gone: true,
             fresh: true,
         })
+    }
+
+    fn style(gfx: &Rc<Gfx>, kind: GlassKind, k: f32) -> Result<GlassStyle> {
+        let backdrop = if kind == GlassKind::Live { Backdrop::Live } else { Backdrop::Solid };
+        GlassStyle::new(gfx, backdrop, k, 0.55, false)
+    }
+    /// Take on another look without starting over. Radius, accent and texts follow with the next update by themselves.
+    pub fn restyle(&mut self, m: &Model) -> Result<()> {
+        let dress = (m.theme.glass, m.settings.look.glass);
+        if self.dress != dress {
+            if self.dress.1 != dress.1 {
+                self.stage.style = Self::style(&self.stage.gfx, dress.1, self.k)?;
+            }
+            self.dress = dress;
+            self.stage.skin = crate::look::skin(&m.theme);
+            let (style, skin) = (&self.stage.style, &self.stage.skin);
+            let all = self.islands.iter().map(|s| &s.1).chain(self.kept.iter().map(|s| &s.1)).chain(&self.previews).chain(&self.switcher).chain(&self.menu);
+            for s in all {
+                s.glass.style(style, skin)?;
+            }
+            if let Some(p) = &self.pill {
+                p.blob.style(style, skin)?;
+            }
+        }
+        if self.room.gap != m.settings.bar.gap {
+            self.room.gap = m.settings.bar.gap;
+            if self.strip.is_some() {
+                self.reserve(true);
+            }
+        }
+        Ok(())
     }
 
     /// Keep maximised windows off the bar.
@@ -245,7 +284,7 @@ impl Screen {
         let cx = Cx { m: v.m, fonts: &gfx.shared, hot: v.hot, screen: self.m.id };
         let bar = place::bar(cx, self.room, &v.m.settings.islands(&self.m.name, self.m.primary));
         let motion = if self.fresh { Motion { reduced: true, ..v.motion } } else { v.motion };
-        if v.panel.is_some() || v.previews.is_some() || v.switcher || notes::card(cx).is_some() {
+        if v.panel.is_some() || v.previews.is_some() || v.switcher || v.menu.is_some() || notes::card(cx).is_some() {
             self.grow_window();
         }
         self.bar(cx, &bar, motion)?;
@@ -253,6 +292,7 @@ impl Screen {
         self.panel(cx, &bar, v.panel, v.motion)?;
         self.previews(cx, &bar, v.previews, v.motion)?;
         self.switcher(cx, v.switcher, v.motion)?;
+        self.menu(cx, &bar, v.menu, v.motion)?;
         self.input_boxes(cx);
         self.fresh = false;
         Ok(())
@@ -392,6 +432,7 @@ impl Screen {
         s.sheet.lively = !motion.reduced;
         if opens {
             s.sheet.rewind();
+            s.sheet.light(None, motion)?;
         }
         s.sheet.update(&page, t, k)?;
         if opens {
@@ -407,7 +448,7 @@ impl Screen {
     }
 
     /// Glass that appears where it is and not out of something.
-    fn floating(stage: &Stage, parent: &ContainerVisual, slot: &mut Option<Surface>, cx: Cx, made: Option<(Page, Rect)>, motion: Motion) -> Result<Vec<(isize, Rect)>> {
+    fn floating(stage: &Stage, parent: &ContainerVisual, slot: &mut Option<Surface>, cx: Cx, made: Option<(Page, Rect)>, radius: f32, motion: Motion) -> Result<Vec<(isize, Rect)>> {
         let Some((page, at)) = made else {
             if let Some(s) = slot.as_ref().filter(|s| s.glass.visible()) {
                 s.glass.pop_out(motion.content_out())?;
@@ -420,7 +461,10 @@ impl Screen {
         let Some(s) = slot else { return Ok(vec![]) };
         s.sheet.update(&page, cx.t(), stage.k)?;
         let there = s.glass.visible();
-        s.go(stage.k, at, cx.t().r.panel, if there { motion.follow() } else { None })?;
+        if !there {
+            s.sheet.light(None, motion)?;
+        }
+        s.go(stage.k, at, radius, if there { motion.follow() } else { None })?;
         if !there {
             let r = px(at, stage.k);
             s.glass.pop_in((r.cx(), r.bottom()), motion.popover())?;
@@ -434,7 +478,7 @@ impl Screen {
             let at = place::above(bar, self.room, island.x + button.cx(), (page.w, page.h));
             (page, at)
         });
-        let list = Self::floating(&self.stage, &self.panels, &mut self.previews, cx, made, motion)?;
+        let list = Self::floating(&self.stage, &self.panels, &mut self.previews, cx, made, cx.t().r.panel, motion)?;
         self.pictures(list, cx);
         Ok(())
     }
@@ -444,10 +488,31 @@ impl Screen {
             let at = rect(((self.room.w - page.w) / 2.0).round(), ((self.room.h - page.h) / 2.0).round(), page.w, page.h);
             (page, at)
         });
-        let list = Self::floating(&self.stage, &self.panels, &mut self.switcher, cx, made, motion)?;
+        let list = Self::floating(&self.stage, &self.panels, &mut self.switcher, cx, made, cx.t().r.panel, motion)?;
         if open {
             self.pictures(list, cx);
         }
+        Ok(())
+    }
+    fn menu(&mut self, cx: Cx, bar: &Bar, menu: Option<&Menu>, motion: Motion) -> Result<()> {
+        if menu.is_some() && self.menu.is_none() {
+            // It can lie on a panel, whose words must not shine through.
+            let s = Surface::new(&self.stage, &self.panels, cx.m, 0.5)?;
+            s.glass.over()?;
+            s.glass.style(&self.stage.style, &self.stage.skin)?;
+            self.menu = Some(s);
+        }
+        if let Some(s) = self.menu.as_ref().filter(|s| menu.is_some() && !s.glass.visible()) {
+            let kids = self.panels.Children()?;
+            kids.Remove(&s.glass.root)?;
+            kids.InsertAtTop(&s.glass.root)?;
+        }
+        let made = menu.map(|m| {
+            let page = modules::menu::page(cx, &m.of);
+            let at = place::menu(bar, self.room, m, (page.w, page.h));
+            (page, at)
+        });
+        Self::floating(&self.stage, &self.panels, &mut self.menu, cx, made, cx.t().r.island, motion)?;
         Ok(())
     }
     fn pictures(&mut self, list: Vec<(isize, Rect)>, cx: Cx) {
@@ -483,6 +548,9 @@ impl Screen {
         for s in [&self.previews, &self.switcher].into_iter().flatten().filter(|s| s.glass.visible()) {
             v.push(one(s.at, t.r.panel));
         }
+        if let Some(s) = self.menu.as_ref().filter(|s| s.glass.visible()) {
+            v.push(one(s.at, t.r.island));
+        }
         if v == self.boxes {
             return;
         }
@@ -496,7 +564,9 @@ impl Screen {
     }
 
     fn sheets(&self) -> impl Iterator<Item = (Id, Rect, &Sheet)> {
-        let top = [(Id::Switcher, &self.switcher), (Id::Previews, &self.previews)].into_iter().filter_map(|(i, s)| s.as_ref().filter(|s| s.glass.visible()).map(|s| (i, s.at, &s.sheet)));
+        let top = [(Id::Menu, &self.menu), (Id::Switcher, &self.switcher), (Id::Previews, &self.previews)]
+            .into_iter()
+            .filter_map(|(i, s)| s.as_ref().filter(|s| s.glass.visible()).map(|s| (i, s.at, &s.sheet)));
         let panel = self.panel.and_then(|p| self.kept.iter().find(|s| s.0 == p)).map(|s| (Id::Panel, s.1.at, &s.1.sheet));
         let card = self.pill.as_ref().filter(|p| p.blob.open()).map(|p| (Id::Card, p.card_at, &p.card));
         let pill = self.pill.as_ref().map(|p| (Id::Island(Island::Pill), p.at, &p.pill));
@@ -504,6 +574,7 @@ impl Screen {
     }
     fn sheet_mut(&mut self, id: Id) -> Option<&mut Sheet> {
         match id {
+            Id::Menu => self.menu.as_mut().map(|s| &mut s.sheet),
             Id::Switcher => self.switcher.as_mut().map(|s| &mut s.sheet),
             Id::Previews => self.previews.as_mut().map(|s| &mut s.sheet),
             Id::Panel => self.panel.and_then(|p| self.kept.iter_mut().find(|s| s.0 == p)).map(|s| &mut s.1.sheet),
@@ -536,6 +607,16 @@ impl Screen {
     /// All places of what is open, for the keyboard.
     pub fn zones(&self, id: Id) -> Vec<Zone> {
         self.sheets().find(|s| s.0 == id).map(|s| s.2.zones()).unwrap_or_default()
+    }
+    /// Where a menu for that place goes: its middle and its lower edge.
+    pub fn menu_at(&self, id: Id, z: Option<&Zone>, x: i32, y: i32) -> (f32, f32) {
+        let (x, y) = self.point(x, y);
+        let above = self.bar_top() - self.room.gap;
+        match (id, z) {
+            (Id::Island(_), Some(z)) => (self.at(id).map_or(x, |a| a.x + z.at.cx()), above),
+            (Id::Island(_), None) => (x, above),
+            _ => (x, y.min(above)),
+        }
     }
     /// Where something is on the desktop, in pixels.
     pub fn place(&self, id: Id, z: &Zone) -> Option<Rect> {
@@ -571,7 +652,7 @@ impl Screen {
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut soon = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
-        let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher);
+        let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu);
         for s in all {
             if let Ok(Some(t)) = s.glass.tick(now) {
                 soon(t);
@@ -589,8 +670,8 @@ impl Screen {
         }
         // At rest the window is only as high as the bar and its shadow. A large one costs the compositor something
         // whenever anything behind it changes.
-        let open = self.panel.is_some() || [&self.previews, &self.switcher].into_iter().flatten().any(|s| s.glass.visible());
-        let moving = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).any(|s| s.glass.leaving());
+        let open = self.panel.is_some() || [&self.previews, &self.switcher, &self.menu].into_iter().flatten().any(|s| s.glass.visible());
+        let moving = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu).any(|s| s.glass.leaving());
         let blob = self.pill.as_ref().is_some_and(|p| p.blob.open());
         let sinking = self.pill.as_ref().is_some_and(|p| !p.blob.settled());
         if !open && !blob && self.show_h == self.m.h {

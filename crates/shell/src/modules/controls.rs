@@ -124,7 +124,7 @@ fn screens<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
         1 => {
             let one = s[0].clone();
             page.part(rect(10.0, y, 328.0, 36.0), one.light.map(percent), move |ui| match one.light {
-                Some(v) => ui.slider(ui.area(), Slider { icon: Icon::Sun, art: None, label: t("Brillo", "Brightness"), value: v }, Act::Brightness(one.id)),
+                Some(v) => ui.slider(ui.area(), Slider { icon: Icon::Sun, art: None, label: t("Brillo", "Brightness"), value: v, text: None }, Act::Brightness(one.id)),
                 None => ui.text(t("Esta pantalla no deja ajustar el brillo", "This screen has no brightness control"), rect(6.0, 0.0, 316.0, 36.0), TextStyle::new(13.0, 400, ui.t.dim)),
             });
             y + 36.0
@@ -193,7 +193,7 @@ fn screens<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
             if let Some(one) = s.iter().find(|s| Some(s.id) == m.chosen()).cloned() {
                 page.part(rect(10.0, y, 328.0, 36.0), (sun(one.light), all, one.name.clone()), move |ui| {
                     let label = if all { t("Todas", "All") } else { one.name.as_str() };
-                    ui.slider(ui.area(), Slider { icon: Icon::Sun, art: None, label, value: one.light.unwrap_or(0.0) }, Act::Brightness(one.id));
+                    ui.slider(ui.area(), Slider { icon: Icon::Sun, art: None, label, value: one.light.unwrap_or(0.0), text: None }, Act::Brightness(one.id));
                 });
             }
             y + 36.0
@@ -209,7 +209,7 @@ pub fn panel(cx: Cx) -> Page {
     let mut page = Page::new(348.0, 0.0);
     let v = m.volume();
     page.part(rect(10.0, 10.0, 328.0, 52.0), percent(v), move |ui| {
-        ui.slider(ui.area(), Slider { icon: volume_icon(v), art: None, label: t("Volumen", "Volume"), value: v }, Act::Volume);
+        ui.slider(ui.area(), Slider { icon: volume_icon(v), art: None, label: t("Volumen", "Volume"), value: v, text: None }, Act::Volume);
         ui.quiet(rect(0.0, 0.0, 46.0, 52.0), Act::Mute, t("Silenciar", "Mute"));
     });
     let mut y = 62.0;
@@ -223,7 +223,7 @@ pub fn panel(cx: Cx) -> Page {
             let (art, name, exe) = (cx.m.pictures.art(&id), apps.short(&id), s.exe.clone());
             let v = if s.muted { 0.0 } else { s.volume };
             page.part(rect(10.0 + i as f32 * (w + 8.0), 70.0, w, 36.0), (art.key(), name.clone(), percent(v)), move |ui| {
-                ui.slider(ui.area(), Slider { icon: Icon::Music, art: Some(&art), label: &name, value: v }, Act::AppVolume(exe.clone()));
+                ui.slider(ui.area(), Slider { icon: Icon::Music, art: Some(&art), label: &name, value: v, text: None }, Act::AppVolume(exe.clone()));
             });
         }
         y = 106.0;
@@ -309,15 +309,16 @@ pub fn panel(cx: Cx) -> Page {
         page.part(rect(302.0, y, 36.0, 36.0), "x", |ui| ui.round(Icon::Close, ui.area(), 18.0, Act::Power(PowerAct::Cancel), t("Cancelar", "Cancel")));
     } else {
         let (icon, online, wireless, name) = (net_icon(&m.net), m.net.online, m.net.wireless, m.net.name.clone());
-        page.part(rect(10.0, y, 240.0, 36.0), (icon, name.clone()), move |ui| {
+        page.part(rect(10.0, y, 204.0, 36.0), (icon, name.clone()), move |ui| {
             let text = match (online, wireless) {
                 (false, _) => t("Sin conexión", "Not connected").to_string(),
                 (_, true) => name.clone(),
                 _ => t("Ethernet conectada", "Ethernet connected").to_string(),
             };
             ui.icon(icon, rect(6.0, 9.0, 18.0, 18.0), 18.0, ui.t.text);
-            ui.text(&text, rect(34.0, 0.0, 200.0, 36.0), TextStyle::new(13.0, 400, ui.t.text));
+            ui.text(&text, rect(34.0, 0.0, 168.0, 36.0), TextStyle::new(13.0, 400, ui.t.text));
         });
+        page.part(rect(222.0, y, 36.0, 36.0), "settings", |ui| ui.round(Icon::Settings, ui.area(), 18.0, Act::Toggle(Panel::Settings), t("Ajustes", "Settings")));
         page.part(rect(262.0, y, 36.0, 36.0), "lock", |ui| ui.round(Icon::Lock, ui.area(), 18.0, Act::Power(PowerAct::Lock), t("Bloquear", "Lock")));
         page.part(rect(302.0, y, 36.0, 36.0), "power", |ui| ui.round(Icon::Power, ui.area(), 18.0, Act::Power(PowerAct::Ask), t("Apagar", "Power")));
     }

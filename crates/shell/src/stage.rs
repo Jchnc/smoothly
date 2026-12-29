@@ -1,6 +1,7 @@
 //! `--stage <folder>`: the real glass and its movements, in a small window with an invented desktop
 //! behind it, and pictures of what that looks like. Touches nothing of the system.
 use crate::act::Panel;
+use crate::modules::menu::{Menu, Of};
 use crate::modules::{notes::Toast, pill::Flash, Model};
 use crate::screen::{Screen, View};
 use crate::{place::Room, sample, win};
@@ -25,11 +26,12 @@ struct Shown {
     panel: Option<Panel>,
     previews: Option<String>,
     switcher: bool,
+    menu: Option<Menu>,
 }
 type Step = (&'static str, fn(&mut Model, &mut Shown), &'static [u64]);
 
 /// What happens, and after how many milliseconds pictures are taken.
-const STEPS: [Step; 15] = [
+const STEPS: [Step; 18] = [
     ("rest", |_, _| {}, &[500]),
     ("start", |_, s| s.panel = Some(Panel::Start), &[30, 90, 180, 600]),
     ("start-to-music", |_, s| s.panel = Some(Panel::Music), &[60, 600]),
@@ -38,10 +40,13 @@ const STEPS: [Step; 15] = [
     ("performance", |_, s| s.panel = Some(Panel::Performance), &[700]),
     ("ai", |_, s| s.panel = Some(Panel::Ai), &[700]),
     ("calendar", |_, s| s.panel = Some(Panel::Calendar), &[700]),
+    ("settings", |_, s| s.panel = Some(Panel::Settings), &[90, 700]),
+    ("menu-on-panel", |_, s| (s.panel, s.menu) = (Some(Panel::Start), Some(Menu { of: Of::App("Chrome".into()), x: 420.0, bottom: 500.0 })), &[700]),
+    ("menu", |_, s| (s.panel, s.menu) = (None, Some(Menu { of: Of::Bar, x: 700.0, bottom: 640.0 })), &[90, 600]),
     (
         "note",
         |m, s| {
-            s.panel = None;
+            (s.panel, s.menu) = (None, None);
             m.notes.all = (1..=4).map(|i| sample::note(i, m.utc - 60)).collect();
             m.notes.toasts = vec![Toast { id: 3, left: 5000 }];
         },
@@ -72,7 +77,7 @@ const STEPS: [Step; 15] = [
 ];
 
 fn view<'v>(m: &'v Model, s: &'v Shown) -> View<'v> {
-    View { m, motion: Motion { style: Style::Springy, speed: Speed::Snappy, reduced: false }, hot: None, panel: s.panel, previews: s.previews.as_deref(), switcher: s.switcher }
+    View { m, motion: Motion { style: Style::Springy, speed: Speed::Snappy, reduced: false }, hot: None, panel: s.panel, previews: s.previews.as_deref(), switcher: s.switcher, menu: s.menu.as_ref() }
 }
 
 /// What can be seen in a part of the desktop.

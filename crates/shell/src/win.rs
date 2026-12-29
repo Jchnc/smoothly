@@ -487,16 +487,6 @@ pub fn caret(h: isize, x: i32, y: i32, height: i32) {
         }
     }
 }
-/// Cancel any active input-method composition on this window.
-pub fn cancel_ime(h: isize) {
-    unsafe {
-        let c = ImmGetContext(hwnd(h));
-        if !c.is_invalid() {
-            let _ = ImmNotifyIME(c, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-            let _ = ImmReleaseContext(hwnd(h), c);
-        }
-    }
-}
 
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {

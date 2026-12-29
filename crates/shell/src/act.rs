@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::Alerts;
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Language};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -10,6 +10,7 @@ pub enum Panel {
     Ai,
     Controls,
     Calendar,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,10 +31,31 @@ pub enum PowerAct {
     ShutDown,
 }
 
+/// A setting that is a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Knob {
+    Radius,
+    Gap,
+    Tint,
+    Size,
+}
+/// A setting that is one of a few, or that is on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Choice {
+    Accent(u32),
+    Glass(GlassKind),
+    Feel(Feel),
+    Alerts(Alerts),
+    H24(bool),
+    Language(Language),
+    WinKey,
+    AltTab,
+    VolumeKeys,
+    Autostart,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Act {
-    /// Takes the click and does nothing.
-    Nothing,
     Toggle(Panel),
     // Apps and windows.
     App(String),
@@ -43,6 +65,12 @@ pub enum Act {
     /// A file, a folder or an address.
     Open(String),
     Pin(String),
+    /// Start it again beside what is open.
+    Another(String),
+    Admin(String),
+    CloseApp(String),
+    TaskManager,
+    Quit,
     // Search.
     Field,
     Result(usize),
@@ -71,7 +99,9 @@ pub enum Act {
     Dismiss(u32),
     Copy(u32),
     ClearNotes,
-    Alerts(Alerts),
+    // Settings.
+    Turn(Knob),
+    Choose(Choice),
     // Calendar.
     Month(i32),
     Today,

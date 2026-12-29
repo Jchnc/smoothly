@@ -4,6 +4,7 @@ mod app;
 mod guard;
 mod icon;
 mod input;
+mod install;
 mod lang;
 mod link;
 mod look;
@@ -30,6 +31,8 @@ const HELP: &str = "smoothly [option]
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
+  --install     copy it to the user's programs, with a shortcut in Start
+  --uninstall   undo that
   --render <folder> [scale] [radius]   pictures of the interface
   --stage <folder> [scale] [radius]    pictures of the real glass as it moves
   --version";
@@ -77,6 +80,8 @@ fn main() {
             }
             Ok(())
         }
+        "--install" => install::install(),
+        "--uninstall" => install::uninstall(arg(1) == "quiet"),
         "--version" => {
             println!("{} {}", smoothly_core::APP, env!("CARGO_PKG_VERSION"));
             Ok(())

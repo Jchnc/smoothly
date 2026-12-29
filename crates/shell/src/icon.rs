@@ -60,6 +60,12 @@ pub enum Icon {
     MicrophoneOff,
     Pin,
     More,
+    Plus,
+    Shield,
+    Pulse,
+    Corner,
+    Spacing,
+    Size,
 }
 
 impl Icon {
@@ -109,6 +115,12 @@ impl Icon {
             Icon::Offline => &[Line("M4 12a8 8 0 1 1 16 0a8 8 0 1 1 -16 0z"), Line("M6.500 6.500l11 11")],
             Icon::MicrophoneOff => &[Line("M9 8.500V11.500a3 3 0 005 2.200M15 10.500V6.500a3 3 0 00-5.600-1.500M5.500 11.500a6.500 6.500 0 0010.500 5.100M18.500 11.500a6.500 6.500 0 01-.6 2.700M12 18v3M5 4l14 16")],
             Icon::Pin => &[Line("M9 4h6l-.7 5.500 3 3.500H6.700l3-3.500zM12 13v7")],
+            Icon::Plus => &[Line("M12 5.500v13M5.500 12h13")],
+            Icon::Shield => &[Line("M12 3.500l7 2.500v5.500c0 4.500-3 7.500-7 9c-4-1.500-7-4.500-7-9V6z")],
+            Icon::Pulse => &[Line("M3.500 12h4l2.500-6.500 4 13 2.500-6.500h4")],
+            Icon::Corner => &[Line("M4.500 19.500V13a8.500 8.500 0 018.500-8.500h6.500")],
+            Icon::Spacing => &[Line("M5 5v14M19 5v14M9 12h6")],
+            Icon::Size => &[Line("M14 4.500h5.500V10M10 19.500H4.500V14M19.500 4.500l-6 6M4.500 19.500l6-6")],
             Icon::More => &[Solid("M5 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z"), Solid("M11 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z"), Solid("M17 12a1 1 0 1 1 2 0a1 1 0 1 1 -2 0z")],
         }
     }

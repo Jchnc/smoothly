@@ -9,9 +9,6 @@ pub struct Switcher {
     pub at: usize,
 }
 impl Switcher {
-    pub fn open(&self) -> bool {
-        !self.windows.is_empty()
-    }
     pub fn step(&mut self, back: bool) {
         let n = self.windows.len().max(1);
         self.at = (self.at + if back { n - 1 } else { 1 }) % n;

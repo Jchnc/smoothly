@@ -1,0 +1,95 @@
+//! What the right button offers.
+use super::{Cx, Model};
+use crate::act::{Act, Panel};
+use crate::icon::Icon;
+use crate::lang::t;
+use crate::ui::Page;
+use smoothly_compose::TextStyle;
+use smoothly_core::rect;
+use smoothly_core::theme::ISLAND_PAD;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Of {
+    App(String),
+    /// The bar itself.
+    Bar,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    pub of: Of,
+    /// Its middle, in units of the screen.
+    pub x: f32,
+    /// Its lower edge.
+    pub bottom: f32,
+}
+
+const WIDTH: f32 = 236.0;
+const ROW: f32 = 36.0;
+
+fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
+    let Of::App(id) = of else {
+        return vec![
+            (Icon::Pulse, t("Administrador de tareas", "Task Manager").into(), Act::TaskManager),
+            (Icon::Settings, t("Ajustes", "Settings").into(), Act::Toggle(Panel::Settings)),
+            (Icon::Power, t("Salir de Smoothly", "Quit Smoothly").into(), Act::Quit),
+        ];
+    };
+    let open = m.apps.windows_of(id).len();
+    let pinned = m.apps.pins(m.settings.bar.pins.as_ref()).contains(id);
+    let mut out = vec![(Icon::Plus, if open > 0 { t("Abrir otra vez", "Open again") } else { t("Abrir", "Open") }.to_string(), Act::Another(id.clone()))];
+    // Apps from the store never run with the rights of an administrator.
+    if !id.contains('!') && !id.starts_with("steam:") {
+        out.push((Icon::Shield, t("Abrir como administrador", "Run as administrator").into(), Act::Admin(id.clone())));
+    }
+    out.push((Icon::Pin, if pinned { t("Quitar de la barra", "Unpin from the bar") } else { t("Fijar en la barra", "Pin to the bar") }.into(), Act::Pin(id.clone())));
+    match open {
+        0 => {}
+        1 => out.push((Icon::Close, t("Cerrar la ventana", "Close the window").into(), Act::CloseApp(id.clone()))),
+        n => out.push((Icon::Close, t(format!("Cerrar las {n} ventanas"), format!("Close {n} windows")), Act::CloseApp(id.clone()))),
+    }
+    out
+}
+
+pub fn page<'a>(cx: Cx<'a>, of: &Of) -> Page<'a> {
+    let mut page = Page::new(WIDTH, 0.0);
+    let mut y = ISLAND_PAD;
+    if let Of::App(id) = of {
+        let (art, name) = (cx.m.pictures.art(id), cx.m.apps.name(id));
+        page.part(rect(ISLAND_PAD, y, WIDTH - 2.0 * ISLAND_PAD, ROW), (art.key(), name.clone()), move |ui| {
+            let a = ui.area();
+            ui.art(&art, rect(12.0, 8.0, 20.0, 20.0), ui.t.r.upto(6.0));
+            ui.text(&name, rect(42.0, 0.0, a.w - 54.0, a.h), TextStyle::new(13.0, 600, ui.t.text));
+        });
+        y += ROW + ISLAND_PAD;
+        page.part(rect(0.0, y - 1.0, WIDTH, 1.0), "line", |ui| ui.p.fill(ui.area(), 0.0, ui.t.rule));
+        y += ISLAND_PAD;
+    }
+    for (icon, label, act) in rows(cx.m, of) {
+        page.part(rect(ISLAND_PAD, y, WIDTH - 2.0 * ISLAND_PAD, ROW), (icon, label.clone()), move |ui| {
+            let a = ui.area();
+            ui.icon(icon, rect(13.0, 0.0, 18.0, a.h), 18.0, ui.t.dim);
+            ui.text(&label, rect(42.0, 0.0, a.w - 54.0, a.h), TextStyle::new(13.0, 400, ui.t.text));
+            ui.zone(a, ui.t.r.button, act.clone(), &label);
+        });
+        y += ROW;
+    }
+    page.h = y + ISLAND_PAD;
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smoothly_core::settings::Settings;
+    #[test]
+    fn it_offers_only_what_is_possible() {
+        let mut m = Model::new(Settings::default());
+        let acts = |m: &Model, id: &str| rows(m, &Of::App(id.into())).into_iter().map(|r| r.2).collect::<Vec<_>>();
+        assert_eq!(acts(&m, "Store!App"), [Act::Another("Store!App".into()), Act::Pin("Store!App".into())]);
+        let win = |h| smoothly_platform::wins::Win { hwnd: h, ..Default::default() };
+        m.apps.windows = vec![win(1), win(2)];
+        m.apps.owner = [(1, r"C:\a.exe".to_string()), (2, r"C:\a.exe".to_string())].into();
+        assert_eq!(acts(&m, r"C:\a.exe").last(), Some(&Act::CloseApp(r"C:\a.exe".into())));
+        assert_eq!(acts(&m, r"C:\a.exe").len(), 4);
+    }
+}

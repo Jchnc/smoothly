@@ -2,8 +2,10 @@
 //! One thread does all of this and never waits for anything slow; that is done by the threads in `link`.
 use crate::act::{Act, Panel};
 use crate::icon::Icon;
+use crate::install;
 use crate::lang::{self, t};
 use crate::link::{self, Link, Loader, Msg};
+use crate::modules::menu::Menu;
 use crate::modules::{controls, pill::Flash, start::Recent, Model};
 use crate::screen::{Hit, Id, Screen, View};
 use crate::win::{self, Call, Ev};
@@ -63,6 +65,7 @@ pub struct Shown {
     pub panel: Option<(isize, Panel)>,
     pub previews: Option<(isize, String)>,
     pub switcher: Option<isize>,
+    pub menu: Option<(isize, Menu)>,
 }
 
 /// The ways to the threads that do the work.
@@ -117,6 +120,8 @@ pub struct App {
     pub held: Option<Held>,
     /// The place the keyboard has chosen in a panel.
     pub focus: Option<usize>,
+    /// That place is lit.
+    pub lit: bool,
     /// The app whose windows are to be shown soon.
     pub wanted: Option<(isize, String)>,
     pub tray_click: Option<(usize, Instant)>,
@@ -185,6 +190,7 @@ impl App {
             pointer: None,
             held: None,
             focus: None,
+            lit: false,
             wanted: None,
             tray_click: None,
             agents_at: None,
@@ -225,9 +231,6 @@ impl App {
     }
     pub fn cancel(&mut self, t: Tick) {
         self.timers.retain(|x| x.0 != t);
-    }
-    pub fn waiting(&self, t: Tick) -> bool {
-        self.timers.iter().any(|x| x.0 == t)
     }
     /// Milliseconds on the clock of the timer.
     pub fn clock(&self) -> i64 {
@@ -303,6 +306,7 @@ impl App {
                 panel: self.shown.panel.filter(|p| p.0 == id).map(|p| p.1),
                 previews: self.shown.previews.as_ref().filter(|p| p.0 == id).map(|p| p.1.as_str()),
                 switcher: self.shown.switcher == Some(id),
+                menu: self.shown.menu.as_ref().filter(|p| p.0 == id).map(|p| &p.1),
             };
             failed |= s.update(v).is_err();
         }
@@ -450,16 +454,39 @@ impl App {
             self.apply(&before);
         }
     }
+    /// Change them as something is being dragged; they are kept once it is let go.
+    pub fn turn(&mut self, change: impl FnOnce(&mut Settings), done: bool) {
+        let before = self.m.settings.clone();
+        change(&mut self.m.settings);
+        if self.m.settings != before {
+            self.apply(&before);
+        }
+        let text = self.m.settings.text();
+        if done && text != self.written {
+            self.written = text;
+            let _ = self.writer.write(file(SETTINGS), self.written.clone().into_bytes());
+        }
+    }
     fn apply(&mut self, before: &Settings) {
         let now = &self.m.settings;
+        let (a, b) = (&now.look, &before.look);
+        // These are part of everything that was ever painted or measured.
+        let anew = a.size != b.size || a.font != b.font || a.language != b.language;
         let (look, keys) = (now.look != before.look || now.bar.gap != before.bar.gap, now.keys != before.keys);
         let named = now.monitors != before.monitors;
         self.dirty = true;
         if look || named || now.clock.place != before.clock.place {
             self.look_changed();
         }
-        if look || named {
+        if anew || named {
             self.rebuild();
+        } else if look {
+            let m = &self.m;
+            for s in &mut self.screens {
+                if let Err(e) = s.restyle(m) {
+                    eprintln!("{e}");
+                }
+            }
         }
         if keys {
             self.take_keys();
@@ -467,8 +494,16 @@ impl App {
         self.windows();
     }
     fn rebuild(&mut self) {
+        let open = self.shown.panel;
         if self.build().is_ok() && !self.run.trial {
             self.screens.iter_mut().for_each(|s| s.reserve(true));
+        }
+        // What was open comes back, as long as its screen does.
+        if let Some(p) = open.filter(|p| self.screen(p.0).is_some()) {
+            self.shown.panel = Some(p);
+            if let Some(s) = self.screen(p.0) {
+                win::focus(s.input);
+            }
         }
     }
     fn data_changed(&mut self) {
@@ -566,8 +601,15 @@ impl App {
         match e {
             Ev::Active(h, on) => {
                 // Clicking anywhere else closes what is open. On another screen the keyboard has only gone there.
-                let here = self.shown.panel.is_some_and(|p| self.screen(p.0).is_none_or(|s| s.input == h));
-                if !on && here {
+                let is = |s: isize| self.screen(s).is_none_or(|s| s.input == h);
+                let (panel, menu) = (self.shown.panel.is_some_and(|p| is(p.0)), self.shown.menu.as_ref().is_some_and(|m| is(m.0)));
+                // It may have come back since.
+                let on = on || self.ours(wins::foreground());
+                if !on && menu {
+                    self.shown.menu = None;
+                    self.dirty = true;
+                }
+                if !on && panel {
                     self.close(false);
                 }
             }
@@ -626,8 +668,13 @@ impl App {
             self.activated();
             let front = wins::foreground();
             // A panel that never got the keyboard does not hear that it has gone elsewhere.
-            if self.shown.panel.is_some() && front != self.before && !self.ours(front) {
-                self.close(false);
+            if front != self.before && !self.ours(front) {
+                if self.shown.menu.take().is_some() {
+                    self.dirty = true;
+                }
+                if self.shown.panel.is_some() {
+                    self.close(false);
+                }
             }
             // Nothing of ours goes above what has just taken the whole screen: a game may lose it again over that.
             let full = wins::fullscreen(front);
@@ -898,7 +945,7 @@ impl App {
         self.end_switch();
         match self.shown.panel {
             Some((_, old)) => self.closed(old),
-            None => self.before = Some(wins::foreground()).filter(|h| !self.ours(*h)).unwrap_or(0),
+            None => self.remember(),
         }
         self.shown.previews = None;
         self.wanted = None;
@@ -936,6 +983,7 @@ impl App {
             Panel::Performance => self.later(Tick::Stats, 0),
             Panel::Ai => self.later(Tick::Limits, 0),
             Panel::Music => self.later(Tick::Second, 0),
+            Panel::Settings => self.m.autostart = install::autostart(),
         }
     }
     fn closed(&mut self, p: Panel) {
@@ -948,14 +996,50 @@ impl App {
             _ => {}
         }
     }
+    /// Whose keyboard it is, to give it back later.
+    fn remember(&mut self) {
+        let front = wins::foreground();
+        if !self.ours(front) {
+            self.before = front;
+        }
+    }
+    pub fn open_menu(&mut self, screen: isize, menu: Menu) {
+        self.end_switch();
+        self.shown.previews = None;
+        self.wanted = None;
+        self.focus = None;
+        if self.shown.panel.is_none() && self.shown.menu.is_none() {
+            self.remember();
+        }
+        self.shown.menu = Some((screen, menu));
+        self.dirty = true;
+        self.settle();
+        if let Some(s) = self.screen(screen) {
+            win::focus(s.input);
+        }
+    }
+    pub fn close_menu(&mut self, back: bool) {
+        if self.shown.menu.take().is_some() {
+            self.focus = None;
+            self.dirty = true;
+            if self.shown.panel.is_none() {
+                self.give_back(back);
+                self.later(Tick::Trim, 5000);
+            }
+        }
+    }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.close_menu(back);
         let Some((_, p)) = self.shown.panel.take() else { return };
         self.closed(p);
         self.focus = None;
         self.dirty = true;
         self.later(Tick::Trim, 5000);
         self.after(Tick::Look, 0);
+        self.give_back(back);
+    }
+    fn give_back(&mut self, back: bool) {
         let mine = self.ours(wins::foreground());
         let before = std::mem::take(&mut self.before);
         if back && mine {

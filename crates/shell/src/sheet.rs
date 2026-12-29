@@ -92,9 +92,6 @@ impl Sheet {
         kids.InsertAtTop(&glow.visual)?;
         Ok(Sheet { gfx: gfx.clone(), root, still, moving, view, scroller, slots: vec![], movers: vec![], glow, k, size: (0.0, 0.0), window: None, scrolled: 0.0, look: None, lively: true, painted: 0 })
     }
-    pub fn size(&self) -> (f32, f32) {
-        self.size
-    }
     fn home(&self, scrolls: bool) -> &ContainerVisual {
         if scrolls {
             &self.scroller

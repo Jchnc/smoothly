@@ -112,7 +112,7 @@ const STEPS: &[Step] = &[
     ("asleep", |m, _| m.rest.screens = vec![1], &[40, 100, 200, 700]),
     ("told", |m, _| m.rest.notice = Some(3), &[60, 600]),
     ("awake", |m, _| m.rest = Default::default(), &[30, 80, 160, 700]),
-    ("light", |m, _| m.settings.light.on = true, &[300]),
+    ("beat", |_, _| {}, &[40, 90, 400]),
 ];
 
 /// The tools that lie over the screen, and where the pointer goes.
@@ -277,7 +277,7 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
         m.pill.covered = matches!(shown.panel, Some(Panel::Start | Panel::Music | Panel::Performance)) || shown.previews.is_some() || shown.switcher;
         let since = Instant::now();
         screen.update(view(&m, &shown))?;
-        screen.beat(&[0.9, 0.7, 0.8, 0.5, 0.6], Duration::from_millis(120));
+        screen.beat(if *name == "beat" { 1.0 } else { 0.0 });
         log += &format!("{name}: {:.2} ms, {} parts so far\n", since.elapsed().as_secs_f32() * 1000.0, screen.painted());
         for ms in *times {
             wait(&mut screen, since + Duration::from_millis(*ms));

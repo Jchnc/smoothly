@@ -4,7 +4,6 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
-use crate::halo::{Glow, Halo, Pulse};
 use smoothly_motion::{Animated, Spring};
 use smoothly_shapes::color::Color;
 use smoothly_shapes::{rect, Rect};
@@ -404,13 +403,6 @@ impl Glass {
         }
         let parts: [Visual; 4] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
         parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
-    }
-    /// Light of its own, which goes wherever its shape goes.
-    pub fn halo(&self) -> Result<Halo> {
-        Halo::new(&self.gfx, &self.shadow, &self.content)
-    }
-    pub fn shine(&self, h: &Halo, s: &GlassStyle, glow: &Glow, pulse: &Pulse, band: usize, strength: f32) -> Result<()> {
-        h.follow(&self.shadow, s, glow, pulse, band, strength)
     }
     /// It ends where windows begin, so it throws no shadow on them.
     pub fn flat(&self) -> Result<()> {

@@ -6,7 +6,7 @@ use crate::lang::t;
 use crate::ui::{Live, Page, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tone, Tool, Which, Work};
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tool, Which, Work};
 use smoothly_core::update::{State, Version};
 use smoothly_core::{rect, Rect};
 
@@ -34,7 +34,7 @@ impl Knob {
             Knob::TaskAfter => (0.0, 30.0, 1.0),
             Knob::RestAfter => (1.0, 30.0, 1.0),
             Knob::RestDim => (0.0, 0.6, 0.01),
-            Knob::LightStrength => (0.1, 1.0, 0.01),
+            Knob::CoverReach => (0.02, 0.1, 0.01),
         }
     }
     /// The value so far along.
@@ -52,7 +52,7 @@ impl Knob {
             Knob::TaskAfter => &mut s.tasks.after,
             Knob::RestAfter => &mut s.rest.minutes,
             Knob::RestDim => &mut s.rest.dim,
-            Knob::LightStrength => &mut s.light.strength,
+            Knob::CoverReach => &mut s.cover.reach,
         }
     }
     fn value(self, s: &Settings) -> f32 {
@@ -64,7 +64,7 @@ impl Knob {
             Knob::TaskAfter => s.tasks.after,
             Knob::RestAfter => s.rest.minutes,
             Knob::RestDim => s.rest.dim,
-            Knob::LightStrength => s.light.strength,
+            Knob::CoverReach => s.cover.reach,
         }
     }
     pub fn share(self, s: &Settings) -> f32 {
@@ -81,7 +81,7 @@ impl Knob {
             Knob::TaskAfter => (Icon::Timer, t("Mínimo", "At least"), t("Lo que tarda menos no sale", "Shorter ones stay hidden")),
             Knob::RestAfter => (Icon::Timer, t("Tiempo", "Time"), t("Sin tocar el PC", "Without anybody there")),
             Knob::RestDim => (Icon::Sun, t("Atenuar", "Dim"), t("Lo que se oscurece", "How much darker")),
-            Knob::LightStrength => (Icon::Sun, t("Intensidad", "Strength"), t("De la luz", "Of the light")),
+            Knob::CoverReach => (Icon::Size, t("Cuánto crece", "How much it grows"), t("Como mucho", "At most")),
         }
     }
     fn text(self, s: &Settings) -> String {
@@ -90,7 +90,7 @@ impl Knob {
             Knob::Radius | Knob::Gap => format!("{v:.0}"),
             Knob::TaskAfter => format!("{v:.0} s"),
             Knob::RestAfter => format!("{v:.0} min"),
-            Knob::Tint | Knob::Size | Knob::RestDim | Knob::LightStrength => format!("{:.0} %", v * 100.0),
+            Knob::Tint | Knob::Size | Knob::RestDim | Knob::CoverReach => format!("{:.0} %", v * 100.0),
         }
     }
 }
@@ -451,7 +451,7 @@ pub fn tool(t_: Tool) -> (Icon, &'static str) {
 /// Everything on this page is off or on as a whole first, and then in its details.
 fn effects<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let m = &cx.m;
-    let all = [(Effect::Tasks, t("Tareas", "Tasks")), (Effect::Rest, t("Reposo", "Rest")), (Effect::Light, t("Luz", "Light")), (Effect::Tools, t("Herramientas", "Tools"))];
+    let all = [(Effect::Tasks, t("Tareas", "Tasks")), (Effect::Rest, t("Reposo", "Rest")), (Effect::Cover, t("Portada", "Cover")), (Effect::Tools, t("Herramientas", "Tools"))];
     let names = all.into_iter().map(|(e, name)| (None, name.to_string(), e == m.options.effect, Act::Effect(e))).collect();
     let at = rect(10.0, y, WIDE - 20.0, 34.0);
     Tabs::even(names, at.w).lay(page, cx.t(), at, false);
@@ -459,7 +459,7 @@ fn effects<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     match m.options.effect {
         Effect::Tasks => in_progress(cx, page, y),
         Effect::Rest => at_rest(cx, page, y),
-        Effect::Light => light(cx, page, y),
+        Effect::Cover => cover(cx, page, y),
         Effect::Tools => tools(cx, page, y),
     }
 }
@@ -509,18 +509,14 @@ fn at_rest<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     switch(cx, page, half(0, y), Icon::Film, (t("Respetar vídeos", "Not during films"), ""), r.waits_for_video, Act::Choose(Choice::RestVideo));
     switch(cx, page, half(1, y), Icon::Desktop, (t("Cuidar OLED", "Spare OLED"), ""), r.oled, Act::Choose(Choice::RestOled));
 }
-fn light<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+fn cover<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let s = &cx.m.settings;
-    let l = &s.light;
-    let on = (t("Luz con la música", "Light with the music"), t("La barra respira con lo que suena", "The bar breathes with what plays"));
-    switch(cx, page, row(y), Icon::Music, on, l.on, Act::Choose(Choice::LightOn));
-    y = knob(page, y + STEP, Knob::LightStrength, s);
-    let tone = |n, c| (n, l.tone == c, Choice::LightTone(c));
-    y = choice(cx, page, y, Icon::Drop, (t("Color", "Colour"), t("De dónde sale", "Where it comes from")), vec![tone(t("Portada", "Cover"), Tone::Cover), tone(t("Acento", "Accent"), Tone::Accent)]);
-    let all = |n, a| (n, l.all == a, Choice::LightAll(a));
-    y = choice(cx, page, y, Icon::Bar, (t("Dónde", "Where"), ""), vec![all(t("Toda la barra", "The whole bar"), true), all(t("Solo la música", "Only the music"), false)]);
-    switch(cx, page, half(0, y), Icon::Game, (t("Parar en juegos", "Not in games"), ""), l.rests_in_games, Act::Choose(Choice::LightGames));
-    switch(cx, page, half(1, y), Icon::Power, (t("Parar con batería", "Not on battery"), ""), l.rests_on_battery, Act::Choose(Choice::LightBattery));
+    let c = &s.cover;
+    let on = (t("Portada viva", "Living cover"), t("Respira con lo que suena", "It breathes with what plays"));
+    switch(cx, page, row(y), Icon::Music, on, c.on, Act::Choose(Choice::CoverOn));
+    y = knob(page, y + STEP, Knob::CoverReach, s);
+    switch(cx, page, half(0, y), Icon::Game, (t("Parar en juegos", "Not in games"), ""), c.rests_in_games, Act::Choose(Choice::CoverGames));
+    switch(cx, page, half(1, y), Icon::Power, (t("Parar con batería", "Not on battery"), ""), c.rests_on_battery, Act::Choose(Choice::CoverBattery));
 }
 fn tools<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let m = &cx.m;

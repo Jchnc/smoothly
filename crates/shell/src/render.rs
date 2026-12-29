@@ -126,7 +126,7 @@ pub fn run(args: &[String]) -> Result<()> {
         s.shot(dir, name, &m, None, nothing)?;
     }
     m.options.tab = Tab::Effects;
-    for (effect, name) in [(Effect::Tasks, "effects-tasks"), (Effect::Rest, "effects-rest"), (Effect::Light, "effects-light"), (Effect::Tools, "effects-tools")] {
+    for (effect, name) in [(Effect::Tasks, "effects-tasks"), (Effect::Rest, "effects-rest"), (Effect::Cover, "effects-cover"), (Effect::Tools, "effects-tools")] {
         m.options.effect = effect;
         s.shot(dir, name, &m, None, nothing)?;
     }

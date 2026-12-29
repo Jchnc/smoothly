@@ -400,33 +400,21 @@ impl Default for Tasks {
     }
 }
 
-/// Where the light of the music has its colour from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Tone {
-    #[default]
-    Cover,
-    Accent,
-}
-/// The bar breathes with the music.
+/// The cover on the bar breathes with the music.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Light {
+pub struct Cover {
     pub on: bool,
-    #[serde(deserialize_with = "lenient")]
-    pub tone: Tone,
-    /// Every island, and not only the one with the music.
-    pub all: bool,
-    /// 0.1 to 1.
-    pub strength: f32,
+    /// How much larger it gets at most, 0.02 to 0.1.
+    pub reach: f32,
     /// Not while playing.
     pub rests_in_games: bool,
     /// Not without the cable.
     pub rests_on_battery: bool,
 }
-impl Default for Light {
+impl Default for Cover {
     fn default() -> Self {
-        Light { on: false, tone: Tone::Cover, all: true, strength: 0.6, rests_in_games: true, rests_on_battery: true }
+        Cover { on: true, reach: 0.06, rests_in_games: true, rests_on_battery: true }
     }
 }
 
@@ -560,7 +548,7 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub tasks: Tasks,
     #[serde(deserialize_with = "lenient")]
-    pub light: Light,
+    pub cover: Cover,
     #[serde(deserialize_with = "lenient")]
     pub rest: Rest,
     #[serde(deserialize_with = "lenient")]
@@ -596,7 +584,7 @@ impl Settings {
         within(&mut self.bar.gap, 0.0, 24.0, 8.0);
         within(&mut self.notices.seconds, 2.0, 30.0, 5.0);
         within(&mut self.tasks.after, 0.0, 30.0, 5.0);
-        within(&mut self.light.strength, 0.1, 1.0, 0.6);
+        within(&mut self.cover.reach, 0.02, 0.1, 0.06);
         within(&mut self.rest.minutes, 1.0, 30.0, 3.0);
         within(&mut self.rest.dim, 0.0, 0.6, 0.0);
         self.tasks.shows.sort();
@@ -794,13 +782,13 @@ mod tests {
     }
     #[test]
     fn what_is_new_stays_within_reason_and_survives_the_file() {
-        let s = Settings::parse("[tasks]\nplace = \"moon\"\nshows = [\"builds\", \"copies\", \"copies\"]\nafter = 99\n[rest]\ndim = 3\nminutes = 0\n[light]\nstrength = nan");
-        assert_eq!((s.tasks.place, s.tasks.after, s.rest.dim, s.rest.minutes, s.light.strength), (Spot::App, 30.0, 0.6, 1.0, 0.6));
+        let s = Settings::parse("[tasks]\nplace = \"moon\"\nshows = [\"builds\", \"copies\", \"copies\"]\nafter = 99\n[rest]\ndim = 3\nminutes = 0\n[cover]\nreach = nan");
+        assert_eq!((s.tasks.place, s.tasks.after, s.rest.dim, s.rest.minutes, s.cover.reach), (Spot::App, 30.0, 0.6, 1.0, 0.06));
         assert_eq!(s.tasks.shows, [Work::Copies, Work::Builds]);
         assert_eq!(Settings::parse(&s.text()), s);
-        // Nothing but the tasks shows up without having been asked for.
+        // What changes the whole bar has to be asked for.
         let s = Settings::default();
-        assert!(s.tasks.on && !s.light.on && !s.rest.on);
+        assert!(s.tasks.on && s.cover.on && !s.rest.on);
     }
     #[test]
     fn no_more_than_three_tools_are_pinned() {

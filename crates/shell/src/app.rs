@@ -845,9 +845,10 @@ impl App {
     }
     /// Follow what can be heard, as long as there is somebody to see it.
     fn listen(&mut self) {
-        let s = &self.m.settings.light;
+        let s = &self.m.settings.cover;
         let held = s.rests_in_games && self.game || s.rests_on_battery && power::battery().is_some_and(|b| !b.plugged);
-        let seen = self.visible && self.screens.iter().any(|x| !x.gone());
+        let has = |x: &Screen| self.m.settings.islands(&x.m.name, x.m.primary).contains(&Island::Pill) && !self.m.rest.screens.contains(&x.m.id);
+        let seen = self.visible && !self.motion.reduced && self.screens.iter().any(|x| !x.gone() && has(x));
         let on = s.on && !held && seen && self.m.media.playing();
         if on == self.hears {
             return;
@@ -858,7 +859,7 @@ impl App {
             audio::listen(app, self.link.post(Msg::Beat));
         } else {
             audio::stop_listening();
-            self.screens.iter().for_each(|s| s.beat(&[0.0; 5], Duration::from_millis(700)));
+            self.screens.iter().for_each(|s| s.beat(0.0));
         }
     }
     /// Become one quiet piece once nobody has touched anything for a while, and come back as soon as somebody does.
@@ -874,6 +875,7 @@ impl App {
             if rests {
                 (self.m.rest.screens, self.m.rest.notice) = (vec![], None);
                 self.dirty = true;
+                self.listen();
             }
             if r.on {
                 let left = ((r.minutes * 60.0 - idle).max(1.0) * 1000.0) as u64;
@@ -892,6 +894,7 @@ impl App {
             self.m.rest.shift = 0.0;
             (self.m.notes.near, self.hover, self.over) = (false, None, None);
             self.dirty = true;
+            self.listen();
         }
         self.after(Tick::Idle, BACK);
     }
@@ -1094,7 +1097,13 @@ impl App {
             Msg::Code(s) => self.code(s),
             Msg::Filmed(f) => self.filmed(f),
             Msg::Key(k) => return self.key_of_windows(k),
-            Msg::Beat(l) => return self.screens.iter().for_each(|s| s.beat(&l, Duration::from_millis(80))),
+            Msg::Beat(l) => {
+                return self.screens.iter().for_each(|s| {
+                    // The loud beats, more than what lies between them.
+                    let deep = l[0] * 0.7 + l[1] * 0.3;
+                    s.beat(deep * deep)
+                });
+            }
             Msg::Track(t) => {
                 self.m.media.hear(t);
                 self.listen();

@@ -8,9 +8,9 @@ use crate::sheet::{px, Sheet};
 use crate::ui::{Page, Zone};
 use crate::win;
 use smoothly_compose::glass::{fade, put, steer};
-use smoothly_compose::{Backdrop, Blob, Form, Gfx, Glass, GlassStyle, Glow, Halo, Pulse, Shape, Skin, Thumbs};
+use smoothly_compose::{Backdrop, Blob, Form, Gfx, Glass, GlassStyle, Pulse, Shape, Skin, Thumbs};
 use smoothly_core::color::Color;
-use smoothly_core::settings::{GlassKind, Island, Row, Tone};
+use smoothly_core::settings::{GlassKind, Island, Row};
 use smoothly_core::{layout, rect, Rect};
 use smoothly_motion::{Animated, Motion, Spring, Style};
 use smoothly_platform::taskbar::{self, Strip};
@@ -129,8 +129,6 @@ struct Plate {
     on: Vec<Island>,
     at: Rect,
     body: Body,
-    /// Its light, and what that was made for: a part of the sound, and how strong.
-    halo: Option<(Halo, (usize, f32))>,
 }
 enum Body {
     Plain(Box<Glass>),
@@ -233,9 +231,7 @@ pub struct Screen {
     haunt: ContainerVisual,
     /// What the bar told last while it rested.
     told: Option<u32>,
-    pulse: Pulse,
-    /// The light for a radius and a scale.
-    glow: Option<(Glow, (f32, f32))>,
+    pulse: Rc<Pulse>,
     /// Kept when they close, so the next time only what has changed is painted.
     kept: Vec<(Panel, Surface)>,
     panel: Option<Panel>,
@@ -308,8 +304,7 @@ impl Screen {
             ghosts: vec![],
             haunt,
             told: None,
-            pulse: Pulse::new(gfx)?,
-            glow: None,
+            pulse: Rc::new(Pulse::new(gfx)?),
             kept: vec![],
             panel: None,
             previews: None,
@@ -372,7 +367,6 @@ impl Screen {
             self.room = Room { w: self.m.w as f32 / k, h: (self.m.h - self.lift) as f32 / k, gap: self.room.gap };
             self.stage.style = Self::style(&self.stage.gfx, m.settings.look.glass, k)?;
             self.clothe()?;
-            self.glow = None;
             // All of it is somewhere else at once.
             self.fresh = true;
         }
@@ -471,7 +465,6 @@ impl Screen {
             self.grow_window();
         }
         self.bar(cx, &bar, motion, v.motion)?;
-        self.shine(cx)?;
         self.card(cx, motion)?;
         self.panel(cx, &bar, v.panel, v.motion)?;
         self.previews(cx, &bar, v.previews, v.motion)?;
@@ -531,7 +524,7 @@ impl Screen {
                 Some(n) => old.remove(n),
                 None => {
                     let body = if pill { Body::Pill(Box::new(self.blob(on, *at, bar, cx)?)) } else { Body::Plain(Box::new(self.plain()?)) };
-                    let p = Plate { on: vec![], at: *at, body, halo: None };
+                    let p = Plate { on: vec![], at: *at, body };
                     p.style(&self.stage.style, &self.stage.skin)?;
                     kids.InsertAtTop(p.root())?;
                     p
@@ -600,6 +593,7 @@ impl Screen {
                 };
                 let isle = &mut self.isles[n];
                 isle.sheet.motion = lively;
+                isle.sheet.pulse = Some((self.pulse.clone(), if cx.m.settings.cover.on { cx.m.settings.cover.reach } else { 0.0 }));
                 isle.sheet.settled = self.fresh;
                 if *island == Island::Pill {
                     isle.sheet.update(&pill::page(cx, at.w), t, k)?;
@@ -647,49 +641,10 @@ impl Screen {
         }
         Ok(())
     }
-    /// Give the glass its light, or take it away.
-    fn shine(&mut self, cx: Cx) -> Result<()> {
-        let s = &cx.m.settings.light;
-        let made = (cx.t().r.island * self.k, self.k);
-        if s.on && self.glow.as_ref().is_none_or(|g| g.1 != made) {
-            self.glow = Some((Glow::new(&self.stage.gfx, made.0, self.k)?, made));
-            self.plates.iter_mut().filter_map(|p| p.halo.as_mut()).for_each(|h| h.1 .1 = -1.0);
-        }
-        let col = cx.m.media.tone.filter(|_| s.tone == Tone::Cover).unwrap_or(cx.t().accent);
-        let (l, r) = around(self.plates.iter().map(|p| p.at)).map_or((0.0, 1.0), |a| (a.x, a.right()));
-        for p in &mut self.plates {
-            let lit = s.on && (s.all || p.on.contains(&Island::Pill));
-            let Some((glow, _)) = self.glow.as_ref().filter(|_| lit) else {
-                if let Some((h, _)) = p.halo.take() {
-                    h.remove()?;
-                }
-                continue;
-            };
-            // The deep on the left, the high on the right.
-            let want = ((((p.at.cx() - l) / (r - l).max(1.0)) * 5.0).clamp(0.0, 4.0) as usize, s.strength / 0.6);
-            if p.halo.is_none() {
-                let h = match &p.body {
-                    Body::Plain(g) => g.halo()?,
-                    Body::Pill(p) => p.blob.halo()?,
-                };
-                p.halo = Some((h, (0, -1.0)));
-            }
-            let Some((h, now)) = &mut p.halo else { continue };
-            h.color(col)?;
-            if *now != want {
-                *now = want;
-                match &p.body {
-                    Body::Plain(g) => g.shine(h, &self.stage.style, glow, &self.pulse, want.0, want.1)?,
-                    Body::Pill(p) => p.blob.shine(h, &self.stage.style, glow, &self.pulse, want.0, want.1)?,
-                }
-            }
-        }
-        Ok(())
-    }
     /// What can be heard now, from the deep to the high.
-    pub fn beat(&self, levels: &[f32; 5], time: Duration) {
-        if self.glow.is_some() && !self.gone {
-            let _ = self.pulse.set(levels, time);
+    pub fn beat(&self, deep: f32) {
+        if !self.gone {
+            let _ = self.pulse.set(deep);
         }
     }
     fn plain(&self) -> Result<Glass> {

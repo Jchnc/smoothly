@@ -248,6 +248,7 @@ pub fn page<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
                     ui.icon(Icon::Music, ui.area(), 18.0, ui.t.dim);
                 }
             });
+            page.parts.iter_mut().last().into_iter().for_each(|p| p.beats = there);
             match &m.media.track {
                 Some(track) => {
                     words(&mut page, track.title.clone(), END + 40.0);

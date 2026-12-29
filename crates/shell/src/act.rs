@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tone, Tool, Which, Work};
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tool, Which, Work};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,7 +68,7 @@ pub enum Effect {
     #[default]
     Tasks,
     Rest,
-    Light,
+    Cover,
     Tools,
 }
 
@@ -84,7 +84,7 @@ pub enum Knob {
     /// How long nobody has to be there, and how much darker the bar is then.
     RestAfter,
     RestDim,
-    LightStrength,
+    CoverReach,
 }
 /// A setting that is one of a few, or that is on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -120,12 +120,9 @@ pub enum Choice {
     RestScreens(Which),
     RestVideo,
     RestOled,
-    LightOn,
-    LightTone(Tone),
-    /// Every island, or the one with the music.
-    LightAll(bool),
-    LightGames,
-    LightBattery,
+    CoverOn,
+    CoverGames,
+    CoverBattery,
     /// Whether those that are pinned are on the bar.
     ToolsWide(bool),
     ToolPin(Tool),

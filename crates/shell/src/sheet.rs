@@ -5,7 +5,7 @@ use smoothly_compose::glass::{fade, go, put, scale};
 use smoothly_compose::live::{Columns, Dance, Flow, Line, LineLook, Meter, Ring};
 use smoothly_compose::parts::{Caret, Frame, Marquee};
 use smoothly_compose::play;
-use smoothly_compose::{Gfx, Layer};
+use smoothly_compose::{Gfx, Layer, Pulse};
 use smoothly_core::theme::Theme;
 use smoothly_core::{rect, Rect};
 use smoothly_motion::Motion;
@@ -37,6 +37,8 @@ struct Slot {
     ground: bool,
     /// It has come in on a spring, and a spring only gives way to another animation.
     flown: bool,
+    /// How much it grows with the music.
+    beats: f32,
     zones: Vec<Zone>,
 }
 enum Moving {
@@ -90,6 +92,8 @@ pub struct Sheet {
     window: Option<(Rect, f32)>,
     scrolled: f32,
     look: Option<Theme>,
+    /// What parts of it follow, and by how much.
+    pub pulse: Option<(Rc<Pulse>, f32)>,
     /// What is made anew stands where it belongs at once: it was there before, only in another size.
     pub settled: bool,
     pub motion: Motion,
@@ -132,6 +136,7 @@ impl Sheet {
             window: None,
             scrolled: 0.0,
             look: None,
+            pulse: None,
             settled: false,
             motion: Motion::default(),
             painted: 0,
@@ -188,7 +193,7 @@ impl Sheet {
                 }
                 let layer = self.gfx.layer()?;
                 self.home(part.scrolls, part.ground).Children()?.InsertAtTop(&layer.visual)?;
-                let slot = Slot { layer, at: Rect::default(), key: 0, scrolls: part.scrolls, ground: part.ground, flown: false, zones: vec![] };
+                let slot = Slot { layer, at: Rect::default(), key: 0, scrolls: part.scrolls, ground: part.ground, flown: false, beats: 0.0, zones: vec![] };
                 if i < self.slots.len() {
                     self.slots[i] = slot;
                 } else {
@@ -214,6 +219,12 @@ impl Sheet {
             } else if s.at != part.at {
                 let (dx, dy) = (part.at.x - s.at.x, part.at.y - s.at.y);
                 s.zones.iter_mut().for_each(|z| z.at = z.at.offset(dx, dy));
+            }
+            let beats = self.pulse.as_ref().filter(|_| part.beats && !self.motion.reduced);
+            let reach = beats.map_or(0.0, |p| p.1);
+            if let Some((p, _)) = self.pulse.as_ref().filter(|_| s.beats != reach || resized && reach > 0.0) {
+                p.lead(&s.layer.visual.cast()?, (to.w / 2.0 + EDGE, to.h / 2.0 + EDGE), reach)?;
+                s.beats = reach;
             }
             (s.at, s.key) = (part.at, part.key);
         }

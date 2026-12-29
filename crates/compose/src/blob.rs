@@ -3,7 +3,6 @@
 //! key frames, so it goes on moving when the program is busy.
 use crate::gfx::Gfx;
 use crate::glass::{put, scale, span, Backdrop, GlassStyle, Skin};
-use crate::halo::{Glow, Halo, Pulse};
 use crate::path::Path;
 use smoothly_motion::Spring;
 use smoothly_shapes::{rect, Rect};
@@ -314,13 +313,6 @@ impl Blob {
         self.backdrop.SetSize(size)?;
         self.tint.SetOffset(Vector3 { X: all.x, Y: all.y, Z: 0.0 })?;
         self.tint.SetSize(Vector2 { X: all.w, Y: all.h })
-    }
-    /// Light of its own, which goes wherever the lower part goes.
-    pub fn halo(&self) -> Result<Halo> {
-        Halo::new(&self.gfx, &self.shadows[0], &self.content)
-    }
-    pub fn shine(&self, h: &Halo, s: &GlassStyle, glow: &Glow, pulse: &Pulse, band: usize, strength: f32) -> Result<()> {
-        h.follow(&self.shadows[0], s, glow, pulse, band, strength)
     }
     /// Swell and settle again, because something has become part of it.
     pub fn throb(&self, on: Option<Spring>) -> Result<()> {

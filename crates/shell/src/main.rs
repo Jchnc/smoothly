@@ -7,8 +7,11 @@ mod modules;
 mod place;
 mod render;
 mod sample;
+mod screen;
 mod sheet;
+mod stage;
 mod ui;
+mod win;
 
 use windows::System::DispatcherQueueController;
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
@@ -25,10 +28,13 @@ fn prepare() -> windows::core::Result<DispatcherQueueController> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
-    if args.first().is_some_and(|a| a == "--render") {
-        if let Err(e) = prepare().and_then(|_queue| render::run(&args[1..])) {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
+    let done = match args.first().map(|a| a.as_str()) {
+        Some("--render") => prepare().and_then(|_queue| render::run(&args[1..])),
+        Some("--stage") => prepare().and_then(|_queue| stage::run(&args[1..])),
+        _ => Ok(()),
+    };
+    if let Err(e) = done {
+        eprintln!("{e}");
+        std::process::exit(1);
     }
 }

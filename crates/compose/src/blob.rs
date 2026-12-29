@@ -276,17 +276,29 @@ impl Blob {
     fn jump(&self, m: Moment) -> Result<()> {
         *self.way.borrow_mut() = (vec![m], Instant::now(), 1.0);
         let f = self.form.get();
+        let c = &self.gfx.compositor;
+        // A value set after an animation can get lost, see `put`. One that stands still does not.
+        let moment = span(Duration::from_millis(1));
         for (g, inset) in [(&self.outline, 0.0), (&self.edge, 0.5)] {
-            g.StopAnimation(h!("Path"))?;
-            g.SetPath(&composed(&self.gfx, &f.outline(m.pose(), inset))?)?;
+            let to = composed(&self.gfx, &f.outline(m.pose(), inset))?;
+            g.SetPath(&to)?;
+            let a = c.CreatePathKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, &to)?;
+            a.InsertKeyFrame(1.0, &to)?;
+            a.SetDuration(moment)?;
+            g.StartAnimation(h!("Path"), &a)?;
         }
         let (reach, drop) = self.shadow.get();
         for (v, (r, a)) in self.shadows.iter().zip(self.shadow_boxes(m.pose())) {
-            for n in [h!("Offset"), h!("Size")] {
-                v.StopAnimation(n)?;
+            let (at, size) = (c.CreateVector3KeyFrameAnimation()?, c.CreateVector2KeyFrameAnimation()?);
+            for t in [0.0, 1.0] {
+                at.InsertKeyFrame(t, Vector3 { X: r.x - reach, Y: r.y - reach + drop, Z: 0.0 })?;
+                size.InsertKeyFrame(t, Vector2 { X: r.w + reach * 2.0, Y: r.h + reach * 2.0 })?;
             }
-            v.SetOffset(Vector3 { X: r.x - reach, Y: r.y - reach + drop, Z: 0.0 })?;
-            v.SetSize(Vector2 { X: r.w + reach * 2.0, Y: r.h + reach * 2.0 })?;
+            at.SetDuration(moment)?;
+            size.SetDuration(moment)?;
+            v.StartAnimation(h!("Offset"), &at)?;
+            v.StartAnimation(h!("Size"), &size)?;
             put(v, h!("Opacity"), a)?;
         }
         Ok(())

@@ -1,0 +1,165 @@
+//! `--stage <folder>`: the real glass and its movements, in a small window with an invented desktop
+//! behind it, and pictures of what that looks like. Touches nothing of the system.
+use crate::act::Panel;
+use crate::modules::{notes::Toast, pill::Flash, Model};
+use crate::screen::{Screen, View};
+use crate::{place::Room, sample, win};
+use smoothly_compose::Gfx;
+use smoothly_core::rect;
+use smoothly_core::settings::Alerts;
+use smoothly_motion::{Motion, Speed, Style};
+use smoothly_platform::image::{save_png, Pixels};
+use smoothly_platform::util::{self, hwnd, Monitor};
+use std::path::Path;
+use std::time::{Duration, Instant};
+use windows::core::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_numerics::Vector2;
+
+const SIZE: Room = Room { w: 1300.0, h: 720.0, gap: 8.0 };
+
+#[derive(Clone, Default)]
+struct Shown {
+    panel: Option<Panel>,
+    previews: Option<String>,
+    switcher: bool,
+}
+type Step = (&'static str, fn(&mut Model, &mut Shown), &'static [u64]);
+
+/// What happens, and after how many milliseconds pictures are taken.
+const STEPS: [Step; 15] = [
+    ("rest", |_, _| {}, &[500]),
+    ("start", |_, s| s.panel = Some(Panel::Start), &[30, 90, 180, 600]),
+    ("start-to-music", |_, s| s.panel = Some(Panel::Music), &[60, 600]),
+    ("music-closes", |_, s| s.panel = None, &[60, 400]),
+    ("controls", |_, s| s.panel = Some(Panel::Controls), &[90, 600]),
+    ("performance", |_, s| s.panel = Some(Panel::Performance), &[700]),
+    ("ai", |_, s| s.panel = Some(Panel::Ai), &[700]),
+    ("calendar", |_, s| s.panel = Some(Panel::Calendar), &[700]),
+    (
+        "note",
+        |m, s| {
+            s.panel = None;
+            m.notes.all = (1..=4).map(|i| sample::note(i, m.utc - 60)).collect();
+            m.notes.toasts = vec![Toast { id: 3, left: 5000 }];
+        },
+        &[600],
+    ),
+    ("card", |m, _| m.notes.near = true, &[50, 110, 180, 700]),
+    ("card-grows", |m, _| m.notes.toasts.push(Toast { id: 4, left: 5000 }), &[90, 600]),
+    ("card-closes", |m, _| m.notes.near = false, &[60, 140, 600]),
+    ("volume", |m, _| m.pill.flash = Some(Flash::Volume), &[300]),
+    (
+        "app-in-front",
+        |m, _| {
+            m.pill.flash = None;
+            m.notes.toasts.clear();
+            m.apps.active = 0;
+        },
+        &[60, 500],
+    ),
+    (
+        "previews",
+        |m, s| {
+            m.apps.active = 1;
+            m.settings.notices.alerts = Alerts::Discreet;
+            s.previews = Some("Chrome".into());
+        },
+        &[60, 600],
+    ),
+];
+
+fn view<'v>(m: &'v Model, s: &'v Shown) -> View<'v> {
+    View { m, motion: Motion { style: Style::Springy, speed: Speed::Snappy, reduced: false }, hot: None, panel: s.panel, previews: s.previews.as_deref(), switcher: s.switcher }
+}
+
+/// What can be seen in a part of the desktop.
+fn capture(x: i32, y: i32, w: i32, h: i32) -> Option<Pixels> {
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bits = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(dc, bits.into());
+        let ok = BitBlt(dc, 0, 0, w, h, Some(screen), x, y, SRCCOPY).is_ok();
+        SelectObject(dc, old);
+        let p = smoothly_platform::image::from_hbitmap(bits);
+        let _ = DeleteObject(bits.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        p.filter(|_| ok).map(|mut p| {
+            p.bgra.chunks_exact_mut(4).for_each(|c| c[3] = 255);
+            p
+        })
+    }
+}
+
+/// Let messages through until then, and finish what has arrived meanwhile.
+fn wait(screen: &mut Screen, until: Instant) {
+    unsafe {
+        let mut m = MSG::default();
+        while Instant::now() < until {
+            screen.tick(Instant::now());
+            let left = until.saturating_duration_since(Instant::now()).as_millis() as u32;
+            let t = SetTimer(None, 0, left.clamp(1, 10), None);
+            if GetMessageW(&mut m, None, 0, 0).as_bool() {
+                DispatchMessageW(&m);
+            }
+            let _ = KillTimer(None, t);
+        }
+    }
+    while win::next().is_some() {}
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    let dir = Path::new(args.first().map_or("stage", |a| a));
+    let scale: f32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let radius: Option<f32> = args.get(2).and_then(|s| s.parse().ok());
+    let _ = std::fs::create_dir_all(dir);
+    let main = util::monitors().into_iter().find(|m| m.primary).ok_or_else(Error::from_thread)?;
+    let (w, h) = ((SIZE.w * scale) as i32, (SIZE.h * scale) as i32);
+    let at = Monitor { id: 1, name: "stage".into(), x: main.x + (main.w - w) / 2, y: main.y + (main.h - h) / 3, w, h, scale, primary: true };
+    win::register()?;
+    let gfx = Gfx::new()?;
+
+    // The desktop behind it.
+    let (ground, unused) = win::pair(at.x, at.y, w, h)?;
+    let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd(ground), false)? };
+    let picture = gfx.layer()?;
+    picture.paint(SIZE.w, SIZE.h, scale, |p| sample::wallpaper(p, rect(0.0, 0.0, SIZE.w, SIZE.h)))?;
+    picture.visual.SetSize(Vector2 { X: w as f32, Y: h as f32 })?;
+    target.SetRoot(&picture.visual)?;
+    win::visible(ground, true);
+
+    let mut m = sample::model(&gfx, 2);
+    if let Some(r) = radius {
+        m.theme = smoothly_core::theme::Theme::new(r, m.settings.look.accent(), m.settings.look.tint);
+    }
+    let mut shown = Shown::default();
+    let mut screen = Screen::new(&gfx, &m, &at, 0)?;
+    screen.update(view(&m, &shown))?;
+    screen.vanish(false);
+    win::raise(ground);
+    screen.raise();
+    let mut log = String::new();
+    for (name, step, times) in STEPS {
+        step(&mut m, &mut shown);
+        m.panel = shown.panel;
+        m.pill.covered = matches!(shown.panel, Some(Panel::Start | Panel::Music | Panel::Performance)) || shown.previews.is_some() || shown.switcher;
+        let since = Instant::now();
+        screen.update(view(&m, &shown))?;
+        log += &format!("{name}: {:.2} ms, {} parts so far\n", since.elapsed().as_secs_f32() * 1000.0, screen.painted());
+        for ms in times {
+            wait(&mut screen, since + Duration::from_millis(*ms));
+            if let Some(p) = capture(at.x, at.y, w, h) {
+                save_png(&dir.join(format!("{name}-{ms:03}.png")), &p)?;
+            }
+        }
+    }
+    let _ = std::fs::write(dir.join("times.txt"), log);
+    drop(screen);
+    win::destroy(ground);
+    win::destroy(unused);
+    Ok(())
+}

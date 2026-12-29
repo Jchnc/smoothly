@@ -1,5 +1,5 @@
 //! How much is left of each AI plan, in plain words, and what the agents are doing.
-use super::{single, Cx};
+use super::{framed, Cx};
 use crate::act::{Act, Panel};
 use crate::icon::Icon;
 use crate::lang::{self, t};
@@ -82,12 +82,13 @@ const RINGS: usize = 3;
 pub fn island(cx: Cx) -> Page {
     let all: Vec<_> = cx.m.ai.told(cx.m.utc).into_iter().take(RINGS).collect();
     let n = all.len().max(1);
-    let mut page = single(cx, n as f32 * 28.0 + (n - 1) as f32 * 10.0, Panel::Ai, t("IA", "AI"));
+    // As far from the ends as from the edges: one alone is a circle within a circle.
+    let mut page = framed(cx, n as f32 * 28.0 + (n - 1) as f32 * 10.0 + 20.0, Panel::Ai, t("IA", "AI"));
     if all.is_empty() {
-        page.part(rect(18.0, 10.0, 28.0, 28.0), "none", |ui| ui.icon(Icon::Burst, ui.area(), 18.0, ui.t.dim));
+        page.part(rect(10.0, 10.0, 28.0, 28.0), "none", |ui| ui.icon(Icon::Burst, ui.area(), 18.0, ui.t.dim));
     }
     for (i, s) in all.into_iter().enumerate() {
-        page.part(rect(18.0 + i as f32 * 38.0, 10.0, 28.0, 28.0), (s.left, s.low(), s.name.clone()), move |ui| {
+        page.part(rect(10.0 + i as f32 * 38.0, 10.0, 28.0, 28.0), (s.left, s.low(), s.name.clone()), move |ui| {
             let col = if s.low() { ui.t.accent } else { ui.t.light };
             ui.p.ring(14.0, 14.0, 12.6, 2.5, s.left as f32 / 100.0, col, ui.t.light.alpha(0.18));
             ui.icon(sign(&s.name), ui.area(), 14.0, ui.t.text);

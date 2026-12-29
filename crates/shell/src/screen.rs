@@ -46,6 +46,8 @@ pub struct View<'v> {
     pub previews: Option<&'v str>,
     pub switcher: bool,
     pub menu: Option<&'v Menu>,
+    /// The order the islands have meanwhile, the one that is being carried, and where its left end is.
+    pub carried: Option<(&'v [Island], Island, f32)>,
 }
 
 /// Something under the pointer, and where within its page that is.
@@ -133,6 +135,8 @@ pub struct Screen {
     previews: Option<Surface>,
     switcher: Option<Surface>,
     menu: Option<Surface>,
+    /// The island that lies above the others because it is being carried.
+    carried: Option<Island>,
     /// What the glass was made with.
     dress: (Color, GlassKind),
     thumbs: Thumbs,
@@ -191,6 +195,7 @@ impl Screen {
             previews: None,
             switcher: None,
             menu: None,
+            carried: None,
             dress: (model.theme.glass, look.glass),
             thumbs: Thumbs::new(show),
             thumbs_for: vec![],
@@ -282,8 +287,13 @@ impl Screen {
     /// Show what there is to see now.
     pub fn update(&mut self, v: View) -> Result<()> {
         let gfx = self.stage.gfx.clone();
-        let cx = Cx { m: v.m, fonts: &gfx.shared, hot: v.hot, screen: self.m.id, room: self.room.w };
-        let bar = place::bar(cx, self.room, &v.m.settings.islands(&self.m.name, self.m.primary));
+        let cx = Cx { m: v.m, fonts: &gfx.shared, hot: v.hot, screen: self.m.id, room: self.room.w, tall: self.room.h };
+        let own = v.m.settings.islands(&self.m.name, self.m.primary);
+        let mut bar = place::bar(cx, self.room, v.carried.map_or(&own, |c| c.0));
+        if let Some((_, i, x)) = v.carried {
+            bar.carry(i, x);
+        }
+        self.carried = v.carried.map(|c| c.1);
         let motion = if self.fresh { Motion { reduced: true, ..v.motion } } else { v.motion };
         if v.panel.is_some() || v.previews.is_some() || v.switcher || v.menu.is_some() || notes::card(cx).is_some() {
             self.grow_window();
@@ -304,7 +314,7 @@ impl Screen {
             return Ok(());
         }
         let gfx = self.stage.gfx.clone();
-        let page = modules::panel(Cx { m, fonts: &gfx.shared, hot: None, screen: self.m.id, room: self.room.w }, p);
+        let page = modules::panel(Cx { m, fonts: &gfx.shared, hot: None, screen: self.m.id, room: self.room.w, tall: self.room.h }, p);
         let mut s = Surface::new(&self.stage, &self.panels, m, 0.5)?;
         s.sheet.update(&page, &m.theme, self.k)?;
         self.kept.push((p, s));
@@ -329,7 +339,8 @@ impl Screen {
             let s = &mut self.islands[n].1;
             s.sheet.lively = !motion.reduced;
             s.sheet.update(page, t, k)?;
-            s.go(k, *at, t.r.island, if known.is_some() { motion.follow() } else { None })?;
+            let pace = if self.carried == Some(*i) { motion.feedback() } else { motion.follow() };
+            s.go(k, *at, t.r.island, pace.filter(|_| known.is_some()))?;
             if known.is_none() {
                 s.glass.fade_in(motion.popover())?;
             }
@@ -364,13 +375,14 @@ impl Screen {
         let Some(p) = &mut self.pill else { return Ok(()) };
         // The outline jumps to its new place, and all of it glides there like the islands around it.
         let was = p.blob.form().pill.x;
+        let pace_x = if self.carried == Some(Island::Pill) { motion.feedback() } else { motion.follow() };
         p.blob.reform(form)?;
         if was != form.pill.x {
             let now = Instant::now();
             let from = p.slide.value(now) + was - form.pill.x;
             p.slide.set(from);
-            p.slide.go(now, 0.0, motion.follow());
-            go(&p.blob.root, h!("Offset.X"), Some(from), 0.0, motion.follow(), Duration::ZERO)?;
+            p.slide.go(now, 0.0, pace_x);
+            go(&p.blob.root, h!("Offset.X"), Some(from), 0.0, pace_x, Duration::ZERO)?;
         }
         p.at = at;
         p.pill.lively = !motion.reduced;
@@ -584,8 +596,21 @@ impl Screen {
             Id::Island(i) => self.islands.iter_mut().find(|s| s.0 == i).map(|s| &mut s.1.sheet),
         }
     }
+    /// Lay an island above the others.
+    pub fn lift(&self, i: Island) -> Result<()> {
+        let glass = match i {
+            Island::Pill => self.pill.as_ref().map(|p| &p.blob.root),
+            _ => self.islands.iter().find(|s| s.0 == i).map(|s| &s.1.glass.root),
+        };
+        if let Some(g) = glass {
+            let kids = self.bars.Children()?;
+            kids.Remove(g)?;
+            kids.InsertAtTop(g)?;
+        }
+        Ok(())
+    }
     /// A point of the desktop in units of this screen.
-    fn point(&self, x: i32, y: i32) -> (f32, f32) {
+    pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
         ((x - self.m.x) as f32 / self.k, (y - self.m.y) as f32 / self.k)
     }
     /// The glass at a point of the desktop.

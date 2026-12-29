@@ -1,13 +1,14 @@
 //! Sound, screens, switches and what runs in the background.
 use super::{single, Cx};
-use crate::act::{Act, Panel, PowerAct, Switch};
+use crate::act::{Act, Fold, Panel, PowerAct, Switch};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::{Art, Page, Slider};
 use smoothly_compose::{Bitmap, TextStyle};
 use smoothly_core::color::Color;
+use smoothly_core::theme::PANEL;
 use smoothly_core::{rect, Rect};
-use smoothly_platform::audio::Sound;
+use smoothly_platform::audio::{Session, Sound};
 use smoothly_platform::net::Net;
 use smoothly_platform::tray;
 use std::rc::Rc;
@@ -37,16 +38,31 @@ pub struct Controls {
     pub night: Option<bool>,
     pub tray: Vec<tray::Icon>,
     pub tray_art: Vec<Option<Rc<Bitmap>>>,
+    /// The program of each.
+    pub tray_of: Vec<String>,
+    /// What is unfolded under the volume.
+    pub fold: Option<Fold>,
     /// Asking what kind of off.
     pub power: bool,
 }
 
-/// Programs with a sound of their own, those that play first; at most two have a place.
-pub fn sessions(s: &Sound) -> Vec<&smoothly_platform::audio::Session> {
-    let mut v: Vec<_> = s.sessions.iter().filter(|s| !s.exe.is_empty()).collect();
-    v.sort_by_key(|s| !s.playing);
-    v.truncate(2);
+/// Programs with a sound of their own by name, so that none moves away under the pointer, and the sounds of Windows last.
+pub fn sessions(s: &Sound) -> Vec<&Session> {
+    let mut v: Vec<_> = s.sessions.iter().collect();
+    v.sort_by_key(|s| (s.exe.is_empty(), smoothly_platform::util::file_stem(&s.exe).to_lowercase()));
     v
+}
+/// Windows names an output `Speakers (2- Name of the card)`, and a monitor `4 - Name (…)`. What it is, and what it
+/// belongs to; the numbers only tell cards of the same kind apart.
+pub fn output_name(name: &str) -> (String, String) {
+    let plain = |s: &str| match s.split_once('-') {
+        Some((n, rest)) if n.trim().parse::<u32>().is_ok() && !rest.trim().is_empty() => rest.trim().to_string(),
+        _ => s.trim().to_string(),
+    };
+    match name.split_once(" (") {
+        Some((what, of)) if !what.trim().is_empty() => (plain(what), plain(of.strip_suffix(')').unwrap_or(of))),
+        _ => (plain(name), String::new()),
+    }
 }
 
 impl Controls {
@@ -59,12 +75,6 @@ impl Controls {
     }
     pub fn output(&self) -> Option<&smoothly_platform::audio::Device> {
         self.sound.devices.iter().find(|d| d.id == self.sound.device)
-    }
-    /// The output after the one in use.
-    pub fn next_output(&self) -> Option<String> {
-        let v = &self.sound.devices;
-        let at = v.iter().position(|d| d.id == self.sound.device)?;
-        (v.len() > 1).then(|| v[(at + 1) % v.len()].id.clone())
     }
     pub fn chosen(&self) -> Option<isize> {
         self.picked.filter(|p| self.screens.iter().any(|s| s.id == *p)).or(self.screens.first().map(|s| s.id))
@@ -204,8 +214,119 @@ fn screens<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
     }
 }
 
-/// Icons of programs that work in the background, in one row.
-const TRAY: usize = 8;
+/// The picture and the name of a program that plays something.
+fn player(cx: Cx, s: &Session) -> (Art, String) {
+    if s.exe.is_empty() {
+        return (Art::Tile(Icon::Bell, smoothly_core::color::rgb(0x43474a)), t("Sonidos de Windows", "Windows sounds").into());
+    }
+    let apps = &cx.m.apps;
+    let id = apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(&s.exe)).map_or(s.exe.clone(), |a| a.id.clone());
+    (cx.m.pictures.art(&id), apps.short(&id))
+}
+const HEAD: f32 = 52.0;
+/// A card with a head that unfolds it, and its rows, which scroll when there are too many. Returns where it ends.
+fn unfolds<'a>(page: &mut Page<'a>, y: f32, open: bool, rows: f32, inner: f32) -> f32 {
+    let h = if open { HEAD + rows + 6.0 } else { HEAD };
+    page.part(rect(10.0, y, PANEL - 20.0, h), "card", |ui| ui.card(ui.area()));
+    if open {
+        page.scroll = Some((rect(10.0, y + HEAD, PANEL - 20.0, rows), inner));
+    }
+    y + h
+}
+/// The head of such a card.
+fn head<'a>(page: &mut Page<'a>, y: f32, fold: Fold, open: bool, icon: Icon, words: (String, String), side: Vec<Art>) {
+    let key = (open, icon, words.clone(), side.iter().map(Art::key).collect::<Vec<_>>());
+    page.part(rect(10.0, y, PANEL - 20.0, HEAD), key, move |ui| {
+        let (a, th) = (ui.area(), ui.t);
+        ui.icon(icon, rect(14.0, 0.0, 20.0, a.h), 20.0, th.text);
+        let mut right = a.w - 38.0;
+        for art in side.iter().rev() {
+            right -= 20.0;
+            ui.art(art, rect(right, 16.0, 20.0, 20.0), th.r.upto(5.0));
+            right -= 6.0;
+        }
+        ui.text(&words.0, rect(47.0, 9.0, right - 53.0, 16.0), TextStyle::new(12.0, 400, th.dim));
+        ui.text(&words.1, rect(47.0, 25.0, right - 53.0, 18.0), TextStyle::new(13.0, 500, th.text));
+        ui.icon(if open { Icon::Up } else { Icon::Down }, rect(a.w - 32.0, 0.0, 18.0, a.h), 18.0, th.dim);
+        ui.zone(a, th.r.card, Act::Fold(fold), &words.0);
+    });
+}
+/// Where the sound comes out, and who makes how much of it.
+fn sound<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
+    const OUTPUT: f32 = 46.0;
+    const PLAYER: f32 = 52.0;
+    let m = &cx.m.controls;
+    // As many rows as the screen has room for beside everything else. Half a row says that there are more.
+    let seen = |inner: f32, row: f32| inner.min((((cx.tall - 600.0) / row).floor().clamp(2.0, 7.0) + 0.5) * row);
+    if let Some(d) = m.output() {
+        let open = m.fold == Some(Fold::Outputs);
+        let sign = |phones| if phones { Icon::Headphones } else { Icon::Speaker };
+        let inner = m.sound.devices.len() as f32 * OUTPUT;
+        let end = unfolds(page, y, open, seen(inner, OUTPUT), inner);
+        head(page, y, Fold::Outputs, open, sign(d.headphones), (t("Suena en", "Plays on").into(), output_name(&d.name).0), vec![]);
+        for (i, o) in m.sound.devices.iter().enumerate().filter(|_| open) {
+            let on = o.id == m.sound.device;
+            let (name, of) = output_name(&o.name);
+            let (phones, id) = (o.headphones, o.id.clone());
+            page.scrolled(rect(16.0, y + HEAD + i as f32 * OUTPUT, PANEL - 32.0, OUTPUT - 2.0), (on, &o.name, phones), move |ui| {
+                let (a, th) = (ui.area(), ui.t);
+                let (ink, second) = if on { (th.on_light, th.on_light.alpha(0.72)) } else { (th.text, th.dim) };
+                if on {
+                    ui.p.fill(a, th.r.inner, th.light);
+                }
+                ui.icon(sign(phones), rect(8.0, 0.0, 20.0, a.h), 18.0, ink);
+                let w = a.w - 41.0 - 36.0;
+                if of.is_empty() {
+                    ui.text(&name, rect(41.0, 0.0, w, a.h), TextStyle::new(13.0, 500, ink));
+                } else {
+                    ui.text(&name, rect(41.0, 6.0, w, 17.0), TextStyle::new(13.0, 500, ink));
+                    ui.text(&of, rect(41.0, 23.0, w, 15.0), TextStyle::new(12.0, 400, second));
+                }
+                if on {
+                    ui.icon(Icon::Check, rect(a.w - 30.0, 0.0, 18.0, a.h), 18.0, ink);
+                    ui.quiet(a, Act::Output(id.clone()), &name);
+                } else {
+                    ui.zone(a, th.r.inner, Act::Output(id.clone()), &name);
+                }
+            });
+        }
+        y = end + 8.0;
+    }
+    let all = sessions(&m.sound);
+    if !all.is_empty() {
+        let open = m.fold == Some(Fold::Mixer);
+        let inner = all.len() as f32 * PLAYER;
+        let end = unfolds(page, y, open, seen(inner, PLAYER), inner);
+        let playing: Vec<&&Session> = all.iter().filter(|s| s.playing && !s.exe.is_empty()).collect();
+        let says = match playing.len() {
+            0 => t("Nada suena ahora", "Nothing is playing").to_string(),
+            1 => player(cx, playing[0]).1,
+            n => t(format!("{n} apps suenan"), format!("{n} apps are playing")),
+        };
+        let side = playing.iter().take(4).map(|s| player(cx, s).0).collect();
+        head(page, y, Fold::Mixer, open, Icon::Mixer, (t("Mezclador", "Mixer").into(), says), side);
+        for (i, s) in all.into_iter().enumerate().filter(|_| open) {
+            let ((art, name), exe) = (player(cx, s), s.exe.clone());
+            let (v, muted) = (s.volume, s.muted);
+            page.scrolled(rect(16.0, y + HEAD + i as f32 * PLAYER, PANEL - 32.0, PLAYER), (art.key(), name.clone(), percent(v), muted), move |ui| {
+                let (a, th) = (ui.area(), ui.t);
+                let mark = rect(0.0, 8.0, 36.0, 36.0);
+                ui.art(&art, mark.center(22.0, 22.0), th.r.upto(6.0));
+                ui.zone(mark, th.r.inner, Act::AppMute(exe.clone()), if muted { t("Dejar sonar", "Unmute") } else { t("Silenciar", "Mute") });
+                let ink = if muted { th.dim } else { th.text };
+                ui.text(&name, rect(45.0, 6.0, a.w - 45.0 - 50.0, 18.0), TextStyle::new(13.0, 500, ink));
+                if muted {
+                    ui.icon(Icon::Muted, rect(a.w - 28.0, 6.0, 18.0, 18.0), 18.0, th.dim);
+                } else {
+                    ui.text(&percent(v).to_string(), rect(a.w - 50.0, 6.0, 40.0, 18.0), TextStyle::new(13.0, 500, th.text).right());
+                }
+                ui.track(rect(45.0, 24.0, a.w - 45.0 - 10.0, 22.0), v, !muted, Act::AppVolume(exe.clone()), &name);
+            });
+        }
+        y = end + 8.0;
+    }
+    y - 8.0
+}
 
 pub fn panel(cx: Cx) -> Page {
     let m = &cx.m.controls;
@@ -215,35 +336,7 @@ pub fn panel(cx: Cx) -> Page {
         ui.slider(ui.area(), Slider { icon: volume_icon(v), art: None, label: t("Volumen", "Volume"), value: v, text: None }, Act::Volume);
         ui.quiet(rect(0.0, 0.0, 46.0, 52.0), Act::Mute, t("Silenciar", "Mute"));
     });
-    let mut y = 62.0;
-    let list = sessions(&m.sound);
-    if !list.is_empty() {
-        let n = list.len() as f32;
-        let w = (328.0 - 8.0 * (n - 1.0)) / n;
-        for (i, s) in list.into_iter().enumerate() {
-            let apps = &cx.m.apps;
-            let id = apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(&s.exe)).map_or(s.exe.clone(), |a| a.id.clone());
-            let (art, name, exe) = (cx.m.pictures.art(&id), apps.short(&id), s.exe.clone());
-            let v = if s.muted { 0.0 } else { s.volume };
-            page.part(rect(10.0 + i as f32 * (w + 8.0), 70.0, w, 36.0), (art.key(), name.clone(), percent(v)), move |ui| {
-                ui.slider(ui.area(), Slider { icon: Icon::Music, art: Some(&art), label: &name, value: v, text: None }, Act::AppVolume(exe.clone()));
-            });
-        }
-        y = 106.0;
-    }
-    if let Some(d) = m.output() {
-        let (name, phones, more) = (d.name.clone(), d.headphones, m.sound.devices.len() > 1);
-        page.part(rect(10.0, y + 4.0, 328.0, 32.0), (name.clone(), phones, more), move |ui| {
-            let a = ui.area();
-            ui.icon(if phones { Icon::Headphones } else { Icon::Speaker }, rect(10.0, 7.0, 18.0, 18.0), 18.0, ui.t.text);
-            ui.text(&format!("{} {name}", t("Suena en", "Plays on")), rect(37.0, 0.0, a.w - 37.0 - 34.0, a.h), TextStyle::new(13.0, 400, ui.t.text));
-            if more {
-                ui.icon(Icon::Right, rect(a.w - 28.0, 7.0, 18.0, 18.0), 16.0, ui.t.dim);
-                ui.zone(a, ui.t.r.card, Act::Output, t("Cambiar la salida", "Change the output"));
-            }
-        });
-        y += 30.0;
-    }
+    let mut y = sound(cx, &mut page, 70.0);
     if !m.screens.is_empty() {
         y = page.rule(y);
         y = screens(cx, &mut page, y);
@@ -282,28 +375,6 @@ pub fn panel(cx: Cx) -> Page {
         });
     }
     y = page.rule(y + 70.0);
-    let shown: Vec<_> = m.tray.iter().enumerate().filter(|(_, i)| i.available() && !i.of_windows()).take(TRAY).collect();
-    if !shown.is_empty() {
-        let label = t("En segundo plano", "In the background");
-        let n = shown.len() as f32;
-        // A few leave room for the label; many get a line of their own.
-        let (x, line) = if n <= 5.0 { (338.0 - n * 38.0, y) } else { (338.0 - n * 40.0, y + 24.0) };
-        page.part(rect(16.0, if n <= 5.0 { y + 9.0 } else { y }, 130.0, 18.0), label, move |ui| ui.text(label, ui.area(), TextStyle::new(13.0, 400, ui.t.dim)));
-        let step = if n <= 5.0 { 38.0 } else { 40.0 };
-        for (i, (at, icon)) in shown.into_iter().enumerate() {
-            let art = m.tray_art.get(at).cloned().flatten();
-            let tip = icon.tip.lines().next().unwrap_or_default().to_string();
-            page.part(rect(x + i as f32 * step, line, 36.0, 36.0), (art.as_ref().map(|b| Rc::as_ptr(b) as usize), tip.clone()), move |ui| {
-                let a = ui.area();
-                match &art {
-                    Some(b) => ui.art(&Art::Image(b.clone()), a.center(18.0, 18.0), 0.0),
-                    None => ui.icon(Icon::More, a, 18.0, ui.t.dim),
-                }
-                ui.zone(a, ui.t.r.card, Act::Tray(at), &tip);
-            });
-        }
-        y = line + 40.0;
-    }
     if m.power {
         let w = (328.0 - 36.0 - 3.0 * 6.0) / 3.0;
         for (i, (act, name)) in [(PowerAct::Sleep, t("Suspender", "Sleep")), (PowerAct::Restart, t("Reiniciar", "Restart")), (PowerAct::ShutDown, t("Apagar", "Shut down"))].into_iter().enumerate() {
@@ -332,22 +403,18 @@ pub fn panel(cx: Cx) -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smoothly_platform::audio::{Device, Session};
     #[test]
-    fn those_that_play_come_first() {
+    fn players_keep_their_places() {
         let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing };
-        let sound = Sound { sessions: vec![s("a", false), s("", true), s("b", true), s("c", true)], ..Default::default() };
-        assert_eq!(sessions(&sound).iter().map(|s| s.exe.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        let sound = Sound { sessions: vec![s("", true), s(r"C:\z\b.exe", true), s(r"D:\A.exe", false)], ..Default::default() };
+        assert_eq!(sessions(&sound).iter().map(|s| s.exe.as_str()).collect::<Vec<_>>(), [r"D:\A.exe", r"C:\z\b.exe", ""]);
     }
     #[test]
-    fn outputs_go_round_and_one_alone_stays() {
-        let d = |id: &str| Device { id: id.into(), name: id.into(), headphones: false };
-        let mut c = Controls::default();
-        c.sound.devices = vec![d("a"), d("b")];
-        c.sound.device = "b".into();
-        assert_eq!(c.next_output().as_deref(), Some("a"));
-        c.sound.devices.pop();
-        c.sound.device = "a".into();
-        assert_eq!(c.next_output(), None);
+    fn outputs_have_names_one_can_read() {
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(output_name("4 - CR270ZA (2- AMD High Definition Audio Device)"), two("CR270ZA", "AMD High Definition Audio Device"));
+        assert_eq!(output_name("Altavoces (Realtek(R) Audio)"), two("Altavoces", "Realtek(R) Audio"));
+        assert_eq!(output_name("WH-1000XM5"), two("WH-1000XM5", ""));
+        assert_eq!(output_name("7 - "), two("7 -", ""));
     }
 }

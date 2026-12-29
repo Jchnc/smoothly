@@ -157,14 +157,25 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
 
     let c = &mut m.controls;
     let session = |n: &str, volume| Session { exe: format!("C:\\{n}.exe"), volume, muted: false, playing: true };
-    let device = |id: &str, headphones| Device { id: id.into(), name: id.into(), headphones };
+    let device = |id: &str, name: &str, headphones| Device { id: id.into(), name: name.into(), headphones };
+    let quiet = |s: Session| Session { playing: false, ..s };
     c.sound = Sound {
         volume: 0.46,
         muted: false,
         quiet: Some(false),
         device: "Auriculares".into(),
-        devices: vec![device("Auriculares", true), device("Altavoces", false)],
-        sessions: vec![session("Música", 0.8), session("Discord", 0.64)],
+        devices: vec![
+            device("Auriculares", "Auriculares (WH-1000XM5)", true),
+            device("Altavoces", "Altavoces (Realtek(R) Audio)", false),
+            device("Monitor", "4 - CR270ZA (2- AMD High Definition Audio Device)", false),
+        ],
+        sessions: vec![
+            session("Música", 0.8),
+            session("Discord", 0.64),
+            quiet(session("Chrome", 1.0)),
+            Session { muted: true, ..quiet(session("Steam", 0.4)) },
+            Session { exe: String::new(), ..quiet(session("", 0.5)) },
+        ],
     };
     c.net.online = true;
     c.net.bluetooth = Some(true);
@@ -190,6 +201,7 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
         [("Ratón", 0x50575b, Icon::Settings), ("Steam", 0x25506f, Icon::Game), ("Seguridad", 0x3c8a6a, Icon::Check), ("Copia en la nube", 0x3f78b8, Icon::Web)].into_iter().enumerate()
     {
         let p = tile(g, colour, sign);
+        c.tray_of.push(String::new());
         c.tray.push(tray::Icon::example(i as u32, n, p.clone()));
         c.tray_art.push(Some(Bitmap::new(p.w, p.h, p.bgra)));
     }

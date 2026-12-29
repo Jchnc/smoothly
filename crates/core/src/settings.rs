@@ -65,12 +65,14 @@ pub enum Island {
     Ai,
     /// What a file or a program of the user's says.
     Custom,
+    /// Programs that work in the background.
+    Tray,
     Controls,
     Clock,
 }
 impl Island {
     /// Those everybody has, in their usual order.
-    pub const ALL: [Island; 7] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Controls, Island::Clock];
+    pub const ALL: [Island; 8] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tray, Island::Controls, Island::Clock];
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -284,11 +286,24 @@ impl Settings {
             // In front of the first one that usually comes after it.
             None => now.insert(now.iter().position(|x| *x > i).unwrap_or(now.len()), i),
         }
+        self.arrange_islands(screen, primary, now);
+    }
+    /// Put these on a screen, in this order.
+    pub fn arrange_islands(&mut self, screen: &str, primary: bool, now: Vec<Island>) {
         let own = self.monitors.get(screen).is_some_and(|m| m.islands.is_some());
         if primary && !own {
             self.bar.islands = now;
         } else {
             self.monitors.entry(screen.into()).or_default().islands = Some(now);
+        }
+    }
+    /// Back to the islands a screen has by itself.
+    pub fn usual_islands(&mut self, screen: &str, primary: bool) {
+        if let Some(m) = self.monitors.get_mut(screen) {
+            m.islands = None;
+        }
+        if primary {
+            self.bar.islands = Island::ALL.to_vec();
         }
     }
     pub fn commands(&self) -> Vec<Command> {
@@ -339,6 +354,14 @@ mod tests {
         }
         assert_eq!(s.islands("B", false), [Island::Clock]);
         assert_eq!(Settings::parse(&s.text()), s);
+    }
+    #[test]
+    fn each_screen_keeps_its_own_order() {
+        let mut s = Settings::default();
+        s.arrange_islands("B", false, vec![Island::Clock, Island::Apps]);
+        assert_eq!((s.islands("A", true), s.islands("B", false)), (Island::ALL.to_vec(), vec![Island::Clock, Island::Apps]));
+        s.arrange_islands("A", true, vec![Island::Clock, Island::Start]);
+        assert_eq!(s.bar.islands, [Island::Clock, Island::Start]);
     }
     #[test]
     fn commands_are_the_usual_ones_until_there_are_others() {

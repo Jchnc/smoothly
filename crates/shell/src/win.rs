@@ -24,6 +24,35 @@ pub enum Button {
     Middle,
 }
 
+/// What the pointer looks like, by what it would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    Arrow,
+    /// It can be clicked.
+    Hand,
+    Text,
+    /// A value to drag to the left or to the right.
+    Slide,
+    /// Something is being carried.
+    Carry,
+}
+impl Cursor {
+    fn show(self) {
+        let name = match self {
+            Cursor::Arrow => IDC_ARROW,
+            Cursor::Hand => IDC_HAND,
+            Cursor::Text => IDC_IBEAM,
+            Cursor::Slide => IDC_SIZEWE,
+            Cursor::Carry => IDC_SIZEALL,
+        };
+        unsafe {
+            if let Ok(c) = LoadCursorW(None, name) {
+                SetCursor(Some(c));
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ime {
     /// Text being composed inline, with the caret offset in characters.
@@ -111,7 +140,7 @@ thread_local! {
     /// Asked once, until a setting of Windows changes.
     static LINES: Cell<Option<u32>> = const { Cell::new(None) };
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
-    static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
+    static CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
@@ -153,14 +182,10 @@ pub fn next() -> Option<Ev> {
     }
     e
 }
-/// The pointer over text: a text cursor.
-pub fn text_cursor(on: bool) {
-    if TEXT_CURSOR.replace(on) != on {
-        unsafe {
-            if let Ok(c) = LoadCursorW(None, if on { IDC_IBEAM } else { IDC_ARROW }) {
-                SetCursor(Some(c));
-            }
-        }
+/// How the pointer looks over our windows from now on.
+pub fn cursor(c: Cursor) {
+    if CURSOR.replace(c) != c {
+        c.show();
     }
 }
 
@@ -216,14 +241,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let (sx, sy) = screen(x, y);
                 push(Ev::Release(me, Button::Middle, sx, sy));
             }
+            // Taking it again also says so.
+            WM_CAPTURECHANGED if l.0 == me => {}
             WM_CAPTURECHANGED => push(Ev::Lost),
             WM_MOUSEWHEEL => {
                 push(Ev::Wheel(me, Wheel::new((w.0 >> 16) as i16 as i32), x, y));
             }
             WM_SETCURSOR => {
-                if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
-                    SetCursor(Some(c));
-                }
+                CURSOR.get().show();
                 return LRESULT(1);
             }
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),

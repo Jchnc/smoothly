@@ -27,6 +27,8 @@ pub struct Icon {
     pub tip: String,
     pub image: Option<std::sync::Arc<Pixels>>,
     pub hidden: bool,
+    /// Its program, as far as it is known without asking the window.
+    pub exe: String,
     callback: u32,
     version: u32,
 }
@@ -34,7 +36,19 @@ pub struct Icon {
 impl Icon {
     /// One that belongs to nobody, to look at.
     pub fn example(uid: u32, tip: &str, image: Pixels) -> Icon {
-        Icon { hwnd: 0, uid, guid: 0, pin_key: String::new(), tip: tip.into(), image: Some(std::sync::Arc::new(image)), hidden: false, callback: 0, version: 0 }
+        Icon { uid, tip: tip.into(), image: Some(std::sync::Arc::new(image)), ..Default::default() }
+    }
+    /// The program it belongs to.
+    pub fn program(&self) -> String {
+        if self.exe.is_empty() {
+            crate::util::process_path(owner_pid(self)).unwrap_or_default()
+        } else {
+            self.exe.clone()
+        }
+    }
+    /// Whether there is somebody to tell about a click.
+    pub fn answers(&self) -> bool {
+        reachable(self)
     }
     pub fn available(&self) -> bool {
         !self.hidden && !self.of_windows() && self.image.is_some()
@@ -613,6 +627,27 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             _ => DefWindowProcW(h, m, w, l),
         }
     }
+}
+
+/// The icons Windows remembers, of programs that run right now. They can only be looked at: this is for when another
+/// taskbar has the real ones.
+pub fn remembered() -> Vec<Icon> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    const LIST: &str = r"Control Panel\NotifyIconSettings";
+    let running = crate::stats::running();
+    let mut out: Vec<Icon> = vec![];
+    for k in crate::util::reg_keys(HKEY_CURRENT_USER, LIST) {
+        let key = format!(r"{LIST}\{k}");
+        let Some(exe) = crate::util::reg_text(HKEY_CURRENT_USER, &key, "ExecutablePath").map(|p| crate::apps::whole_path(&p)) else { continue };
+        let name = exe.rsplit('\\').next().unwrap_or_default().to_lowercase();
+        if name == "explorer.exe" || !running.contains(&name) || out.iter().any(|i| i.exe.to_lowercase().ends_with(&format!("\\{name}"))) {
+            continue;
+        }
+        let image = crate::util::reg_bytes(HKEY_CURRENT_USER, &key, "IconSnapshot").and_then(|b| image::decode(&b, 64).ok());
+        let tip = crate::util::reg_text(HKEY_CURRENT_USER, &key, "InitialTooltip").unwrap_or_default();
+        out.push(Icon { exe, tip, image: image.map(std::sync::Arc::new), ..Default::default() });
+    }
+    out
 }
 
 /// Start collecting icons. Programs are asked to send theirs again.

@@ -90,6 +90,11 @@ impl Link {
     }
 }
 
+/// The icons of background programs as Windows remembers them.
+pub fn remembered(link: &Link) {
+    link.job("tray", |link| link.send(Msg::Tray(os::tray::Event::Icons(os::tray::remembered()))));
+}
+
 /// Pixels of an app icon; depends on how fine the screens are.
 pub static ICON: AtomicI32 = AtomicI32::new(96);
 

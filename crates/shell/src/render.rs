@@ -1,5 +1,5 @@
 //! `--render <folder>`: every piece of the interface as a picture, over an invented desktop.
-use crate::act::Panel;
+use crate::act::{Fold, Panel, Tab};
 use crate::modules::{self, apps, notes::Toast, pill, switcher, Cx, Model};
 use crate::ui::Page;
 use crate::{look, place, sample};
@@ -49,7 +49,7 @@ impl Studio {
         let sharp = sample::shared(self.sharp.clone());
         let bgra = self.gfx.offscreen(w, h, self.scale, |p| {
             p.image(&sharp, rect(0.0, 0.0, ROOM.w, ROOM.h), 0.0, 1.0);
-            let cx = Cx { m, fonts: p.shared(), hot: hot.as_ref(), screen: 1, room: ROOM.w };
+            let cx = Cx { m, fonts: p.shared(), hot: hot.as_ref(), screen: 1, room: ROOM.w, tall: ROOM.h };
             let bar = place::bar(cx, ROOM, &m.settings.bar.islands);
             for (i, at, page) in &bar.islands {
                 if *i != Island::Pill {
@@ -106,10 +106,20 @@ pub fn run(args: &[String]) -> Result<()> {
         (Panel::Performance, "performance"),
         (Panel::Ai, "ai"),
         (Panel::Controls, "controls"),
+        (Panel::Tray, "tray"),
         (Panel::Calendar, "calendar"),
         (Panel::Settings, "settings"),
     ] {
         m.panel = Some(p);
+        s.shot(dir, name, &m, None, nothing)?;
+    }
+    for (tab, name) in [(Tab::Bar, "settings-bar"), (Tab::Notices, "settings-notices"), (Tab::System, "settings-system")] {
+        m.options.tab = tab;
+        s.shot(dir, name, &m, None, nothing)?;
+    }
+    m.panel = Some(Panel::Controls);
+    for (fold, name) in [(Fold::Outputs, "controls-outputs"), (Fold::Mixer, "controls-mixer")] {
+        m.controls.fold = Some(fold);
         s.shot(dir, name, &m, None, nothing)?;
     }
     m.panel = Some(Panel::Start);

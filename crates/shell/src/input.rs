@@ -1,6 +1,7 @@
 //! What the mouse and the keyboard do.
 use crate::act::{Act, Choice, Knob, Panel, PowerAct, Switch};
-use crate::app::{App, Held, Tick};
+use crate::app::file_of_settings;
+use crate::app::{App, Grip, Held, Tick};
 use crate::drop;
 use crate::icon::Icon;
 use crate::install;
@@ -8,11 +9,12 @@ use crate::lang::t;
 use crate::modules::menu::{Menu, Of};
 use crate::modules::switcher::Switcher;
 use crate::modules::{pill, start::Goal};
+use crate::place;
 use crate::screen::Id;
-use crate::win::{self, Button, Ev, Ime};
+use crate::win::{self, Button, Cursor, Ev, Ime};
 use smoothly_core::commands::{Command, Step};
 use smoothly_core::edit::Move;
-use smoothly_core::settings::Island;
+use smoothly_core::settings::{Island, Look};
 use smoothly_core::tasks;
 use smoothly_platform::keys::{self, Key};
 use smoothly_platform::util::{self, session};
@@ -28,6 +30,8 @@ const NEXT_PREVIEW: u64 = 60;
 const PREVIEW_OVER: u64 = 180;
 /// How long files have to be held over an app before its window comes forward.
 const REACH: u64 = 600;
+/// How many units an island has to be moved before it comes along, so a click may tremble.
+const TAKEN: f32 = 7.0;
 const NEAR: u64 = 180;
 const NEAR_OVER: u64 = 260;
 
@@ -36,13 +40,16 @@ impl App {
         match e {
             Ev::Move(h, x, y) => {
                 self.pointer = Some((h, x, y));
+                if self.carry(x) {
+                    return;
+                }
                 match self.held.clone() {
                     Some(held) if held.drag => self.drag(&held, x, false),
                     _ => self.point(),
                 }
             }
             Ev::Leave(h) => {
-                if self.pointer.is_some_and(|p| p.0 == h) && self.held.is_none() {
+                if self.pointer.is_some_and(|p| p.0 == h) && self.held.is_none() && self.grip.is_none() {
                     self.pointer = None;
                     self.point();
                 }
@@ -55,7 +62,11 @@ impl App {
             Ev::Release(h, b, x, y) => {
                 self.pointer = Some((h, x, y));
                 match b {
-                    Button::Left => self.release(x, y),
+                    Button::Left => {
+                        if !self.put_down() {
+                            self.release(x, y);
+                        }
+                    }
                     Button::Right => self.context(x, y),
                     _ => {}
                 }
@@ -66,6 +77,8 @@ impl App {
                 if let Some(held) = self.held.take() {
                     self.let_go(&held);
                 }
+                // It goes back to where it was.
+                self.dirty |= self.grip.take().is_some_and(|g| g.carried.is_some());
             }
             Ev::Wheel(_, w, x, y) => self.wheel(w, x, y),
             Ev::Key(k) => self.key(VIRTUAL_KEY(k)),
@@ -102,11 +115,16 @@ impl App {
             (None, None) => true,
             _ => false,
         };
+        win::cursor(match &hit {
+            Some((_, h)) if h.zone.act == Act::Field => Cursor::Text,
+            Some((_, h)) if h.zone.drag => Cursor::Slide,
+            Some(_) => Cursor::Hand,
+            None => Cursor::Arrow,
+        });
         if !same {
             // Notifications look different under the pointer.
             let note = |h: &Option<(isize, crate::screen::Hit)>| h.as_ref().is_some_and(|h| matches!(h.1.zone.act, Act::Note(_) | Act::Dismiss(_)));
             self.dirty |= note(&self.hover) || note(&hit);
-            win::text_cursor(hit.as_ref().is_some_and(|h| h.1.zone.act == Act::Field));
             for s in &self.screens {
                 let _ = s.light(hit.as_ref().filter(|h| h.0 == s.m.id).map(|h| &h.1), self.motion);
             }
@@ -170,7 +188,7 @@ impl App {
     }
     /// After a repaint something else may be under the pointer.
     pub fn look_again(&mut self) {
-        if self.held.is_none() && (self.pointer.is_some() || self.hover.is_some()) {
+        if self.held.is_none() && self.grip.is_none() && (self.pointer.is_some() || self.hover.is_some()) {
             self.point();
         }
         match self.focus {
@@ -254,6 +272,12 @@ impl App {
         if self.shown.menu.is_some() && self.over.is_none_or(|o| o.1 != Id::Menu) {
             return self.close_menu(true);
         }
+        // Any island can be taken by any part of it.
+        if let (Button::Left, Some((screen, Id::Island(island)))) = (b, self.over) {
+            let inside = self.screen(screen).and_then(|s| Some(s.point(x, y).0 - s.at(Id::Island(island))?.x));
+            self.grip = inside.map(|inside| Grip { screen, island, from: x, inside, carried: None });
+            win::capture(Some(h));
+        }
         let Some((screen, hit)) = self.hover.clone() else {
             return;
         };
@@ -279,6 +303,46 @@ impl App {
                 }
             }
         }
+    }
+    /// The island that is held comes along. Returns whether there is one.
+    fn carry(&mut self, x: i32) -> bool {
+        let Some(g) = self.grip.clone() else { return false };
+        let Some((s, name, primary)) = self.screen(g.screen).map(|s| (s, s.m.name.clone(), s.m.primary)) else { return false };
+        let at = s.point(x, 0).0;
+        if g.carried.is_none() && (at - s.point(g.from, 0).0).abs() < TAKEN {
+            return false;
+        }
+        let order = g.carried.as_ref().map_or_else(|| self.m.settings.islands(&name, primary), |c| c.0.clone());
+        let wide = |i| s.at(Id::Island(i)).map(|r| r.w);
+        let left = (at - g.inside).min(s.room.w - s.room.gap - wide(g.island).unwrap_or(0.0)).max(s.room.gap);
+        let order = place::put_down(&order, wide, s.room, g.island, left);
+        if g.carried.is_none() {
+            let _ = s.lift(g.island);
+            // It is no click any more.
+            if let Some(held) = self.held.take() {
+                self.let_go(&held);
+            }
+            self.close(true);
+            self.shown.previews = None;
+            self.wanted = None;
+            self.cancel(Tick::Preview);
+            win::cursor(Cursor::Carry);
+        }
+        self.grip = Some(Grip { carried: Some((order, left)), ..g });
+        self.dirty = true;
+        true
+    }
+    /// Returns whether an island was being carried.
+    fn put_down(&mut self) -> bool {
+        let Some(g) = self.grip.take() else { return false };
+        win::capture(None);
+        let Some((order, _)) = g.carried else { return false };
+        if let Some((name, primary)) = self.screen(g.screen).map(|s| (s.m.name.clone(), s.m.primary)) {
+            self.set(|s| s.arrange_islands(&name, primary, order));
+        }
+        self.dirty = true;
+        self.point();
+        true
     }
     fn let_go(&mut self, held: &Held) {
         if let Some(s) = self.screen(held.screen) {
@@ -321,8 +385,8 @@ impl App {
                 }
             }
             Act::AppVolume(exe) => {
-                if let Some(s) = c.sound.sessions.iter_mut().find(|s| s.exe == *exe && s.volume != round) {
-                    s.volume = round;
+                if let Some(s) = c.sound.sessions.iter_mut().find(|s| s.exe == *exe && (s.volume != round || s.muted)) {
+                    (s.volume, s.muted) = (round, false);
                     let _ = self.to.audio.send(audio::Cmd::Session(exe.clone(), round));
                 }
             }
@@ -399,9 +463,11 @@ impl App {
             s.place(Id::Panel, &z)
         });
         let r = place.map_or(RECT { left: x, top: y, right: x + 1, bottom: y + 1 }, |r| RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 });
-        if let Some(icon) = self.m.controls.tray.get(i) {
-            tray::click(icon, c, x, y, r);
+        let Some(icon) = self.m.controls.tray.get(i) else { return };
+        if self.run.trial && !icon.answers() {
+            return self.say(Icon::Apps, t("Solo en el modo completo", "Only in full mode"));
         }
+        tray::click(icon, c, x, y, r);
     }
 
     // What a click means.
@@ -519,11 +585,26 @@ impl App {
             Act::Seek | Act::TimerMinutes | Act::Volume | Act::AppVolume(_) | Act::Brightness(_) | Act::Turn(_) => {}
 
             Act::Mute => self.mute(),
-            Act::Output => {
-                if let Some(d) = self.m.controls.next_output() {
-                    self.m.controls.sound.device = d.clone();
-                    let _ = self.to.audio.send(audio::Cmd::Device(d));
+            Act::Output(d) => {
+                self.m.controls.sound.device = d.clone();
+                let _ = self.to.audio.send(audio::Cmd::Device(d));
+            }
+            Act::Fold(f) => self.m.controls.fold = (self.m.controls.fold != Some(f)).then_some(f),
+            Act::AppMute(exe) => {
+                if let Some(s) = self.m.controls.sound.sessions.iter_mut().find(|s| s.exe == exe) {
+                    s.muted ^= true;
+                    let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, s.muted));
                 }
+            }
+            Act::Tab(t) => self.m.options.tab = t,
+            Act::SettingsFor(s) => self.m.options.screen = Some(s),
+            Act::EditSettings => {
+                self.close(false);
+                // There may be none yet.
+                self.keep_settings();
+                util::thread("open", || {
+                    util::edit(&file_of_settings());
+                });
             }
             Act::PickScreen(id) => (self.m.controls.picked, self.m.controls.all) = (Some(id), false),
             Act::AllScreens => self.m.controls.all ^= true,
@@ -567,7 +648,7 @@ impl App {
             }
             return;
         }
-        let on = self.screen(screen).map(|s| (s.m.name.clone(), s.m.primary));
+        let on = self.screen(self.m.options.screen.unwrap_or(screen)).map(|s| (s.m.name.clone(), s.m.primary));
         self.set(|s| match c {
             Choice::Accent(v) => s.look.accent = format!("#{v:06x}"),
             Choice::Glass(g) => s.look.glass = g,
@@ -581,6 +662,13 @@ impl App {
             Choice::Island(i) => {
                 if let Some((name, primary)) = on {
                     s.toggle_island(&name, primary, i);
+                }
+            }
+            Choice::Stay(n) => s.notices.seconds = n as f32,
+            Choice::UsualLook => s.look = Look { language: s.look.language, font: s.look.font.clone(), ..Default::default() },
+            Choice::UsualBar => {
+                if let Some((name, primary)) = on {
+                    s.usual_islands(&name, primary);
                 }
             }
             Choice::Autostart => {}
@@ -869,6 +957,7 @@ impl App {
         let here = self.here();
         match k {
             Key::Win | Key::Search => self.toggle(Panel::Start, here),
+            Key::Tray if !self.m.controls.tray.is_empty() => self.toggle(Panel::Tray, here),
             Key::Quick | Key::Tray | Key::Sound => self.toggle(Panel::Controls, here),
             Key::Notifications => self.toggle(Panel::Calendar, here),
             Key::App(n, fresh) => {

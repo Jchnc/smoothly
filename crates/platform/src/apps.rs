@@ -505,7 +505,7 @@ fn shifted(s: &str) -> String {
         .collect()
 }
 /// `{…}\Chrome\chrome.exe`: the first part names a folder of Windows.
-fn whole_path(name: &str) -> String {
+pub(crate) fn whole_path(name: &str) -> String {
     let whole = || {
         let (id, rest) = name.strip_prefix('{')?.split_once('}')?;
         let id = GUID::from_u128(u128::from_str_radix(&id.replace('-', ""), 16).ok()?);

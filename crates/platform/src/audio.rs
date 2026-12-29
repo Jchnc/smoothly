@@ -159,8 +159,18 @@ fn microphones(e: &IMMDeviceEnumerator) -> Result<Vec<(String, IMMDevice)>> {
 }
 
 type Control = (IAudioSessionControl2, ISimpleAudioVolume, String);
-fn controls(d: &IMMDevice) -> Result<Vec<Control>> {
-    controls_of(&unsafe { d.Activate(CLSCTX_ALL, None)? })
+fn controls_on(d: &IMMDevice) -> Vec<Control> {
+    unsafe { d.Activate(CLSCTX_ALL, None) }.and_then(|m| controls_of(&m)).unwrap_or_default()
+}
+/// What plays on any output, that of `first` before the others.
+fn controls(e: &IMMDeviceEnumerator, first: &str) -> Vec<Control> {
+    let of = |d: IMMDevice| Some((unsafe { d.GetId() }.map(take).ok()?, controls_on(&d)));
+    let mut all: Vec<(String, Vec<Control>)> = unsafe {
+        let Ok(c) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return vec![] };
+        (0..c.GetCount().unwrap_or(0)).filter_map(|i| of(c.Item(i).ok()?)).collect()
+    };
+    all.sort_by_key(|d| d.0 != first);
+    all.into_iter().flat_map(|d| d.1).collect()
 }
 fn controls_of(m: &IAudioSessionManager2) -> Result<Vec<Control>> {
     unsafe {
@@ -181,9 +191,9 @@ fn controls_of(m: &IAudioSessionManager2) -> Result<Vec<Control>> {
         Ok(out)
     }
 }
-fn sessions(d: &IMMDevice) -> Vec<Session> {
+fn sessions(all: Vec<Control>) -> Vec<Session> {
     let mut out: Vec<Session> = vec![];
-    for (c, v, exe) in controls(d).unwrap_or_default() {
+    for (c, v, exe) in all {
         unsafe {
             let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
             match out.iter_mut().find(|o| o.exe == s.exe) {
@@ -297,7 +307,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
             }
-            if let Some((d, v, _)) = &open {
+            if let Some((_, v, _)) = &open {
                 match &next {
                     Cmd::Volume(x) => {
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
@@ -314,13 +324,13 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
                     Cmd::Session(exe, x) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in controls(&e, &id).iter().filter(|c| c.2 == *exe) {
                             let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
                             let _ = s.SetMute(false, std::ptr::null());
                         }
                     }
                     Cmd::SessionMute(exe, m) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in controls(&e, &id).iter().filter(|c| c.2 == *exe) {
                             let _ = s.SetMute(*m, std::ptr::null());
                         }
                     }
@@ -361,11 +371,11 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             }
             let quiet = if listen { out(&muted()) } else { last.quiet };
             let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), quiet, ..Default::default() };
-            if let Some((d, v, _)) = &open {
+            if let Some((_, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
-                    now.sessions = sessions(d);
+                    now.sessions = sessions(controls(&e, &now.device));
                 }
             }
             if now != last {
@@ -435,9 +445,9 @@ fn output_of(e: &IMMDeviceEnumerator, app: &str) -> Result<IMMDevice> {
         if all.GetCount()? < 2 {
             return Ok(usual);
         }
-        let mut best = (rank(app, &sessions(&usual), peak(&usual), true), usual);
+        let mut best = (rank(app, &sessions(controls_on(&usual)), peak(&usual), true), usual);
         for d in (0..all.GetCount()?).filter_map(|i| all.Item(i).ok()) {
-            let r = rank(app, &sessions(&d), peak(&d), false);
+            let r = rank(app, &sessions(controls_on(&d)), peak(&d), false);
             if r > best.0 {
                 best = (r, d);
             }

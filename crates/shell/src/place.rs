@@ -21,7 +21,7 @@ pub struct Room {
 }
 
 /// What a narrow screen, or one with many apps open, does without: the first one first.
-const SPARE: [Island; 5] = [Island::Custom, Island::Ai, Island::Performance, Island::Pill, Island::Controls];
+const SPARE: [Island; 6] = [Island::Custom, Island::Ai, Island::Performance, Island::Pill, Island::Tray, Island::Controls];
 
 pub fn bar<'a>(cx: Cx<'a>, room: Room, islands: &[Island]) -> Bar<'a> {
     let mut pages: Vec<(Island, Page)> = islands.iter().map(|i| (*i, modules::island(cx, *i))).filter(|p| p.1.w > 0.0).collect();
@@ -51,10 +51,38 @@ impl Bar<'_> {
     pub fn find(&self, i: Island) -> Option<Rect> {
         self.islands.iter().find(|p| p.0 == i).map(|p| p.1)
     }
+    /// Take one out of the row: it is where the pointer carries it, a little higher than the others.
+    pub fn carry(&mut self, i: Island, x: f32) {
+        if let Some(p) = self.islands.iter_mut().find(|p| p.0 == i) {
+            (p.1.x, p.1.y) = (x, p.1.y - LIFT);
+        }
+    }
     fn ends(&self) -> Option<(f32, f32)> {
         Some((self.islands.first()?.1.x, self.islands.last()?.1.right()))
     }
 }
+/// How much higher an island is while it is carried.
+const LIFT: f32 = 5.0;
+
+/// The order of the islands once `carried` is put down with its left end at `x`: in the gap that is nearest.
+/// `wide` is how wide each one is on the screen; those that are not to be seen keep their neighbours.
+pub fn put_down(order: &[Island], wide: impl Fn(Island) -> Option<f32>, room: Room, carried: Island, x: f32) -> Vec<Island> {
+    let mut rest: Vec<Island> = order.iter().copied().filter(|i| *i != carried).collect();
+    let seen: Vec<(Island, f32)> = rest.iter().filter_map(|i| Some((*i, wide(*i)?))).collect();
+    let all = seen.iter().map(|s| s.1 + room.gap).sum::<f32>() + wide(carried).unwrap_or(0.0);
+    let mut left = (room.w - all) / 2.0;
+    let mut best = (f32::MAX, None);
+    for n in 0..=seen.len() {
+        if (left - x).abs() < best.0 {
+            best = ((left - x).abs(), seen.get(n).map(|s| s.0));
+        }
+        left += seen.get(n).map_or(0.0, |s| s.1 + room.gap);
+    }
+    let at = best.1.and_then(|b| rest.iter().position(|i| *i == b)).unwrap_or(rest.len());
+    rest.insert(at, carried);
+    rest
+}
+
 /// Something so large above `x`, within the ends of the bar as long as it fits there, and within the screen in any case.
 pub fn above(bar: &Bar, room: Room, x: f32, size: (f32, f32)) -> Rect {
     let (l, r) = bar.ends().filter(|(l, r)| r - l >= size.0).unwrap_or((room.gap, room.w - room.gap));
@@ -91,6 +119,20 @@ mod tests {
         let b = two();
         assert_eq!(panel(&b, ROOM, Panel::Start, (300.0, 100.0)), rect(200.0, 436.0, 300.0, 100.0));
         assert_eq!(panel(&b, ROOM, Panel::Calendar, (300.0, 100.0)).right(), 800.0);
+    }
+    #[test]
+    fn an_island_goes_into_the_nearest_gap() {
+        use Island::*;
+        let order = [Start, Apps, Custom, Clock];
+        // The one of one's own is not on this screen.
+        let wide = |i| (i != Custom).then_some(100.0);
+        let to = |x| put_down(&order, wide, ROOM, Start, x);
+        // They stand at 342, 450 and 558.
+        assert_eq!(to(0.0), order);
+        assert_eq!(to(390.0), order);
+        assert_eq!(to(400.0), [Apps, Custom, Start, Clock]);
+        assert_eq!(to(900.0), [Apps, Custom, Clock, Start]);
+        assert_eq!(put_down(&order, wide, ROOM, Clock, 0.0), [Clock, Start, Apps, Custom]);
     }
     #[test]
     fn one_that_is_wider_than_the_bar_stays_on_the_screen() {

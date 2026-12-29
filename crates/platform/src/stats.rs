@@ -274,6 +274,22 @@ pub fn disks() -> Vec<Disk> {
         .collect()
 }
 
+/// The names of all programs that run, in small letters.
+pub fn running() -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            out.insert(crate::util::text(&e.szExeFile).to_lowercase());
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

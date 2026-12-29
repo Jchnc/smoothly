@@ -16,7 +16,7 @@ use smoothly_core::theme::Theme;
 use smoothly_core::{rect, tasks};
 use smoothly_motion::{Motion, Speed, Style};
 use smoothly_platform::util::{self, hwnd, Monitor};
-use smoothly_platform::{agents, audio, keys, media, net, night, notify, power, taskbar, tray, wins};
+use smoothly_platform::{agents, audio, image, keys, media, net, night, notify, power, taskbar, tray, wins};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
@@ -94,6 +94,18 @@ pub struct Held {
     pub drag: bool,
 }
 
+/// An island is held with the mouse, and carried once it has been moved.
+#[derive(Clone, Debug)]
+pub struct Grip {
+    pub screen: isize,
+    pub island: Island,
+    /// Where it was taken, on the desktop, and how far from its left end in units.
+    pub from: i32,
+    pub inside: f32,
+    /// The order meanwhile, and where its left end is. Not there: it has not been moved yet.
+    pub carried: Option<(Vec<Island>, f32)>,
+}
+
 pub struct App {
     pub m: Model,
     pub run: Run,
@@ -124,6 +136,7 @@ pub struct App {
     /// The window it is in, and where on the desktop.
     pub pointer: Option<(isize, i32, i32)>,
     pub held: Option<Held>,
+    pub grip: Option<Grip>,
     /// The place the keyboard has chosen in a panel.
     pub focus: Option<usize>,
     /// That place is lit.
@@ -139,6 +152,9 @@ pub struct App {
 const SETTINGS: &str = "settings.toml";
 const TIMER: &str = "timer.json";
 const HABITS: &str = "habits.json";
+pub fn file_of_settings() -> String {
+    file(SETTINGS).to_string_lossy().into()
+}
 fn file(name: &str) -> PathBuf {
     util::data_dir().join(name)
 }
@@ -196,6 +212,7 @@ impl App {
             over: None,
             pointer: None,
             held: None,
+            grip: None,
             focus: None,
             lit: false,
             wanted: None,
@@ -314,6 +331,7 @@ impl App {
                 previews: self.shown.previews.as_ref().filter(|p| p.0 == id).map(|p| p.1.as_str()),
                 switcher: self.shown.switcher == Some(id),
                 menu: self.shown.menu.as_ref().filter(|p| p.0 == id).map(|p| &p.1),
+                carried: self.grip.as_ref().filter(|g| g.screen == id).and_then(|g| g.carried.as_ref().map(|c| (c.0.as_slice(), g.island, c.1))),
             };
             failed |= s.update(v).is_err();
         }
@@ -351,6 +369,7 @@ impl App {
         let all = self.monitors();
         self.shown = Shown::default();
         (self.hover, self.over, self.held, self.focus) = (None, None, None, None);
+        self.grip = None;
         self.screens.clear();
         let fine = all.iter().map(|m| m.scale * self.m.settings.look.size).fold(1.0, f32::max);
         link::ICON.store((48.0 * fine).ceil() as i32, Relaxed);
@@ -410,7 +429,8 @@ impl App {
     fn take_over(&mut self) {
         self.take_keys();
         if self.run.trial {
-            return;
+            // The real icons belong to the taskbar that is there. These can only be looked at.
+            return link::remembered(&self.link);
         }
         taskbar::hide();
         self.after(Tick::Cover, 500);
@@ -474,6 +494,11 @@ impl App {
             let _ = self.writer.write(file(SETTINGS), self.written.clone().into_bytes());
             self.apply(&before);
         }
+    }
+    /// Write them down even if nothing has changed.
+    pub fn keep_settings(&mut self) {
+        self.written = self.m.settings.text();
+        let _ = self.writer.write(file(SETTINGS), self.written.clone().into_bytes());
     }
     /// Change them as something is being dragged; they are kept once it is let go.
     pub fn turn(&mut self, change: impl FnOnce(&mut Settings), done: bool) {
@@ -764,14 +789,22 @@ impl App {
             Msg::Tray(tray::Event::Icons(all)) => {
                 let c = &mut self.m.controls;
                 let all: Vec<tray::Icon> = all.into_iter().filter(|i| i.available()).collect();
-                if c.tray == all {
+                if c.tray == all && !self.run.trial {
                     return;
                 }
-                let art = |i: &tray::Icon| i.image.as_ref().map(|p| Bitmap::new(p.w, p.h, p.bgra.clone()));
+                // Some are drawn in black, for a light taskbar.
+                let art = |i: &tray::Icon| i.image.as_ref().map(|p| image::for_dark(p).unwrap_or_else(|| p.as_ref().clone())).map(|p| Bitmap::new(p.w, p.h, p.bgra));
                 // The same picture stays the same, so nothing is painted again.
                 let kept = |i: &tray::Icon| c.tray.iter().position(|o| o.image.is_some() && o.image == i.image).and_then(|n| c.tray_art.get(n).cloned().flatten());
                 c.tray_art = all.iter().map(|i| kept(i).or_else(|| art(i))).collect();
+                c.tray_of = all.iter().map(|i| i.program()).collect();
                 c.tray = all;
+                for exe in self.m.controls.tray_of.clone() {
+                    if !exe.is_empty() && !self.m.apps.names.contains_key(&exe) {
+                        self.m.apps.names.insert(exe.clone(), util::file_stem(&exe));
+                        link::describe(&self.link, exe);
+                    }
+                }
             }
             Msg::Tray(tray::Event::Balloon { hwnd, title, body, icon }) => {
                 let exe = util::process_path(tray::window_pid(hwnd)).unwrap_or_default();
@@ -800,6 +833,9 @@ impl App {
             }
             Msg::Apps(all, used) => {
                 (self.m.apps.installed, self.m.start.used) = (all, used);
+                if self.run.trial {
+                    link::remembered(&self.link);
+                }
                 return self.windows();
             }
             Msg::AppsChanged => return link::apps(&self.link),
@@ -1027,7 +1063,7 @@ impl App {
                 link::recent(&self.link);
             }
             Panel::Controls => {
-                self.m.controls.power = false;
+                (self.m.controls.power, self.m.controls.fold) = (false, None);
                 self.m.controls.night = night::get();
                 for c in [audio::Cmd::Watch(true), audio::Cmd::WatchMicrophones(true), audio::Cmd::Refresh] {
                     let _ = self.to.audio.send(c);
@@ -1043,7 +1079,15 @@ impl App {
             Panel::Performance => self.later(Tick::Stats, 0),
             Panel::Ai => self.later(Tick::Limits, 0),
             Panel::Music => self.later(Tick::Second, 0),
-            Panel::Settings => self.m.autostart = install::autostart(),
+            Panel::Tray => {
+                if self.run.trial {
+                    link::remembered(&self.link);
+                }
+            }
+            Panel::Settings => {
+                self.m.autostart = install::autostart();
+                self.m.options.screen = None;
+            }
         }
     }
     fn closed(&mut self, p: Panel) {
@@ -1052,7 +1096,7 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Watch(false));
                 let _ = self.to.audio.send(audio::Cmd::WatchMicrophones(false));
             }
-            Panel::Start => win::text_cursor(false),
+            Panel::Start => win::cursor(win::Cursor::Arrow),
             _ => {}
         }
     }

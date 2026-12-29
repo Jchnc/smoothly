@@ -223,6 +223,17 @@ impl<'u, 'a> Ui<'u, 'a> {
         }
         self.drag(a, act, s.label);
     }
+    /// A line to drag along, with a knob where the value is. `lit`: whether the value counts at the moment.
+    pub fn track(&mut self, a: Rect, share: f32, lit: bool, act: Act, name: &str) {
+        const KNOB: f32 = 14.0;
+        let (t, x) = (self.t, (a.w * share.clamp(0.0, 1.0)).clamp(KNOB / 2.0, a.w - KNOB / 2.0));
+        let line = rect(a.x, a.cy() - 2.0, a.w, 4.0);
+        let col = if lit { t.light } else { t.faint };
+        self.p.fill(line, t.r.upto(2.0), t.fill);
+        self.p.fill(rect(line.x, line.y, x, 4.0), t.r.upto(2.0), col);
+        self.p.fill(rect(a.x + x - KNOB / 2.0, a.cy() - KNOB / 2.0, KNOB, KNOB), t.r.pill(KNOB / 2.0), col);
+        self.drag(a, act, name);
+    }
     /// A flat bar with round ends.
     pub fn meter(&self, a: Rect, share: f32, col: Color) {
         self.p.fill(a, a.h / 2.0, self.t.fill);

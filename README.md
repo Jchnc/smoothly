@@ -24,6 +24,7 @@ smoothly --help
 ```
 
 Settings live in `%LOCALAPPDATA%\Smoothly\settings.toml`. Most of them are in the settings panel: right-click the bar.
+Drag an island to put it somewhere else on the bar.
 The file is read again whenever it changes. Set `SMOOTHLY_HOME` to use another folder.
 
 ### Commands and scenes

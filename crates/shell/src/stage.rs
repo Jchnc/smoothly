@@ -77,7 +77,16 @@ const STEPS: [Step; 18] = [
 ];
 
 fn view<'v>(m: &'v Model, s: &'v Shown) -> View<'v> {
-    View { m, motion: Motion { style: Style::Springy, speed: Speed::Snappy, reduced: false }, hot: None, panel: s.panel, previews: s.previews.as_deref(), switcher: s.switcher, menu: s.menu.as_ref() }
+    View {
+        m,
+        motion: Motion { style: Style::Springy, speed: Speed::Snappy, reduced: false },
+        hot: None,
+        panel: s.panel,
+        previews: s.previews.as_deref(),
+        switcher: s.switcher,
+        menu: s.menu.as_ref(),
+        carried: None,
+    }
 }
 
 /// What can be seen in a part of the desktop.

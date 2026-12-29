@@ -9,6 +9,8 @@ pub enum Panel {
     Performance,
     Ai,
     Controls,
+    /// Programs that work in the background.
+    Tray,
     Calendar,
     Settings,
 }
@@ -29,6 +31,22 @@ pub enum PowerAct {
     Sleep,
     Restart,
     ShutDown,
+}
+
+/// What unfolds under the volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fold {
+    Outputs,
+    Mixer,
+}
+/// The pages of the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tab {
+    #[default]
+    Look,
+    Bar,
+    Notices,
+    System,
 }
 
 /// A setting that is a number.
@@ -52,8 +70,14 @@ pub enum Choice {
     AltTab,
     VolumeKeys,
     Autostart,
-    /// On the screen where it is chosen.
+    /// Seconds a notification stays.
+    Stay(u8),
+    /// On the screen the settings are about.
     Island(Island),
+    /// The look of the design.
+    UsualLook,
+    /// The islands of the design, in their order.
+    UsualBar,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -89,7 +113,10 @@ pub enum Act {
     Volume,
     Mute,
     AppVolume(String),
-    Output,
+    AppMute(String),
+    /// The output with this id.
+    Output(String),
+    Fold(Fold),
     Brightness(isize),
     PickScreen(isize),
     AllScreens,
@@ -104,6 +131,10 @@ pub enum Act {
     // Settings.
     Turn(Knob),
     Choose(Choice),
+    Tab(Tab),
+    /// Whose islands the settings are about.
+    SettingsFor(isize),
+    EditSettings,
     // Calendar.
     Month(i32),
     Today,

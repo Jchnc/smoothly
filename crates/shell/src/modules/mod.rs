@@ -15,6 +15,7 @@ pub mod pill;
 pub mod start;
 pub mod switcher;
 pub mod timer;
+pub mod tray;
 
 use crate::act::{Act, Panel};
 use crate::icon::Icon;
@@ -85,6 +86,7 @@ pub struct Model {
     pub ai: ai::Ai,
     pub custom: Option<smoothly_core::custom::Custom>,
     pub controls: controls::Controls,
+    pub options: options::Options,
     pub notes: notes::Notes,
     pub calendar: calendar::Calendar,
     pub start: start::Start,
@@ -112,6 +114,7 @@ impl Model {
             ai: Default::default(),
             custom: None,
             controls: Default::default(),
+            options: Default::default(),
             notes: Default::default(),
             calendar: Default::default(),
             start: Default::default(),
@@ -137,6 +140,8 @@ pub struct Cx<'a> {
     pub screen: isize,
     /// How wide that is, in units.
     pub room: f32,
+    /// How high.
+    pub tall: f32,
 }
 impl<'a> Cx<'a> {
     pub fn t(&self) -> &'a Theme {
@@ -153,7 +158,10 @@ impl<'a> Cx<'a> {
 
 /// How wide the content of an island with one button is made: its padding, the button's, and what is in it.
 fn single<'a>(cx: Cx<'a>, inner: f32, panel: Panel, name: &'static str) -> Page<'a> {
-    let w = inner + 2.0 * (theme::ISLAND_PAD + 12.0);
+    framed(cx, inner + 2.0 * (theme::ISLAND_PAD + 12.0), panel, name)
+}
+/// An island so wide that is one button. With the height of the bar it is a circle.
+fn framed<'a>(cx: Cx<'a>, w: f32, panel: Panel, name: &'static str) -> Page<'a> {
     let mut page = Page::new(w, theme::BAR);
     let open = cx.open(panel);
     page.part(button(w), open, move |ui| {
@@ -178,6 +186,7 @@ pub fn island<'a>(cx: Cx<'a>, i: Island) -> Page<'a> {
         Island::Performance => performance::island(cx),
         Island::Ai => ai::island(cx),
         Island::Custom => custom::island(cx),
+        Island::Tray => tray::island(cx),
         Island::Controls => controls::island(cx),
         Island::Clock => calendar::island(cx),
         Island::Pill => Page::new(pill::WIDTH, theme::BAR),
@@ -189,6 +198,7 @@ pub fn panel<'a>(cx: Cx<'a>, p: Panel) -> Page<'a> {
         Panel::Music => media::panel(cx),
         Panel::Performance => performance::panel(cx),
         Panel::Ai => ai::panel(cx),
+        Panel::Tray => tray::panel(cx),
         Panel::Controls => controls::panel(cx),
         Panel::Calendar => calendar::panel(cx),
         Panel::Settings => options::panel(cx),
@@ -202,6 +212,7 @@ pub fn home(p: Panel) -> Island {
         Panel::Performance => Island::Performance,
         Panel::Ai => Island::Ai,
         Panel::Controls | Panel::Settings => Island::Controls,
+        Panel::Tray => Island::Tray,
         Panel::Calendar => Island::Clock,
     }
 }

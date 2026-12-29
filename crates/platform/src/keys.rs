@@ -1,6 +1,7 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
 use crate::Post;
+use smoothly_core::settings::Tool;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
@@ -33,6 +34,8 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// Win+Shift and the letter of a tool.
+    Tool(Tool),
     /// Keys that may have changed the language of the keyboard, or how its input method writes.
     Language,
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
@@ -46,6 +49,7 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
+pub static TOOLS: AtomicBool = AtomicBool::new(false);
 /// Whether anybody wants to know of `Key::Language`: 1 for another language, 2 also for another way to write the same one.
 pub static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 /// Set by the shell while the window switcher is open.
@@ -128,6 +132,7 @@ struct On {
     volume: bool,
     clips: bool,
     notes: bool,
+    tools: bool,
     switching: bool,
     /// Windows refuses the keys we would slip in. Some games see to that, even while they are minimised. Then the only
     /// way to keep its Start menu closed is not to tell it about Win at all.
@@ -301,6 +306,7 @@ impl Machine {
             if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
+                    _ if on.tools && self.shift && tool(vk).is_some() => tool(vk).map(Key::Tool),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -348,6 +354,21 @@ fn may_change_language(vk: u16, down: bool, h: Held, modes: bool) -> bool {
         VIRTUAL_KEY(0x15..=0x1A | 0x1C..=0x1F | 0xF0..=0xF6) => down && modes,
         _ => false,
     }
+}
+
+/// The tool with this letter.
+fn tool(vk: u16) -> Option<Tool> {
+    Some(match vk {
+        0x53 => Tool::Capture,
+        0x52 => Tool::Record,
+        0x54 => Tool::Text,
+        0x43 => Tool::Color,
+        0x44 => Tool::Measure,
+        0x5A => Tool::Zoom,
+        0x51 => Tool::Code,
+        0x41 => Tool::Awake,
+        _ => return None,
+    })
 }
 
 /// The shortcuts of Windows that the shell can carry out by itself.
@@ -442,6 +463,7 @@ unsafe fn pressed(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     notes: NOTES.load(Relaxed),
+                    tools: TOOLS.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     deaf: false,
                 };
@@ -538,7 +560,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, tools: false, switching: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -575,7 +597,7 @@ mod tests {
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, tools: false, switching: false, deaf: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -624,7 +646,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, tools: false, switching: false, deaf: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });
@@ -634,6 +656,17 @@ mod tests {
             assert_eq!(next[2].key, Some(Key::Switch(true)));
             assert_eq!(next[5].key, Some(Key::SwitchDone));
         }
+    }
+    #[test]
+    fn tools_have_letters_of_their_own() {
+        let on = On { tools: true, ..ALL };
+        let chord = |k: u16| [(LWIN, true), (VK_LSHIFT.0, true), (k, true), (k, false), (VK_LSHIFT.0, false), (LWIN, false)];
+        let v = run(&mut Machine::default(), &on, &chord(VK_S.0));
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Tool(Tool::Capture)) });
+        assert!(v[3].swallow && v[5].key.is_none(), "letting go opens nothing");
+        // Without Shift the same letter is still the search, and other letters are not touched.
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (VK_S.0, true)])[1].key, Some(Key::Search));
+        assert_eq!(run(&mut Machine::default(), &on, &chord(VK_E.0))[2], Verdict::default());
     }
     #[test]
     fn numbered_apps() {
@@ -842,7 +875,7 @@ mod tests {
         assert_eq!(v[2], Verdict { swallow: true, ..Default::default() }, "holding the key does not repeat");
         assert!(v[3].swallow && !v[4].swallow);
         // During a game too, where only Win alone is ours.
-        let game = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false };
+        let game = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, tools: false, switching: false, deaf: false };
         let v = run(&mut Machine::default(), &game, &[(CTRL, true), (ESC, true), (ESC, false), (CTRL, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Win) });
         assert!(v[2].swallow && !v[3].swallow);

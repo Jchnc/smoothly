@@ -34,6 +34,18 @@ pub fn battery() -> Option<Battery> {
     })
 }
 
+/// Whether some program asks for the screen to stay on: a film, a game, a presentation.
+pub fn watched() -> bool {
+    let mut flags = 0u32;
+    let ok = unsafe { CallNtPowerInformation(SystemExecutionState, None, 0, Some(&raw mut flags as _), size_of::<u32>() as u32) };
+    ok.is_ok() && flags & ES_DISPLAY_REQUIRED.0 != 0
+}
+/// Keep the computer and its screens from going to sleep, or no longer. It counts for the thread that says so.
+pub fn awake(on: bool) {
+    let more = if on { ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { EXECUTION_STATE(0) };
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | more) };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Efficiency,

@@ -3,6 +3,7 @@
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
+use smoothly_core::jobs::Said;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -88,6 +89,8 @@ fn pin_key(r: &Request, by_guid: bool) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Icons(Vec<Icon>),
+    /// A program says to the taskbar how far one of its windows is.
+    Progress(isize, Said),
     /// An old-style balloon: icon owner, title, text.
     Balloon {
         hwnd: isize,
@@ -492,15 +495,70 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     LRESULT(out as isize)
 }
 
+/// The window that hears what programs say about their own windows, and the one of Explorer it passes that on to.
+static EAR: AtomicIsize = AtomicIsize::new(0);
+static TASKS: AtomicIsize = AtomicIsize::new(0);
+/// What `ITaskbarList3` sends: how far a window is as a share of 65535, and in what state.
+const PROGRESS: u32 = WM_USER + 64;
+const STATE: u32 = WM_USER + 65;
+fn said(m: u32, l: isize) -> Option<Said> {
+    match (m, l) {
+        (PROGRESS, _) => Some(Said::Share(l.clamp(0, 0xffff) as f32 / 65535.0)),
+        (STATE, 0) => Some(Said::Over),
+        (STATE, 1) => Some(Said::Busy),
+        (STATE, 2) => Some(Said::Running),
+        (STATE, 4) => Some(Said::Failed),
+        (STATE, 8) => Some(Said::Paused),
+        _ => None,
+    }
+}
+unsafe extern "system" fn ear(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    crate::util::shield(LRESULT(0), || unsafe {
+        if m < WM_USER && m != WM_COPYDATA {
+            return DefWindowProcW(h, m, w, l);
+        }
+        if let Some(s) = said(m, l.0) {
+            let post = HOST.with_borrow(|host| host.as_ref().map(|h| h.post.clone()));
+            if let Some(p) = post {
+                p(Event::Progress(w.0 as isize, s));
+            }
+        }
+        // Explorer keeps its own books, and is right as soon as we are gone.
+        let mut out = 0usize;
+        let real = hwnd(TASKS.load(Relaxed));
+        if !real.is_invalid() {
+            SendMessageTimeoutW(real, m, w, l, SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG, 1500, Some(&mut out));
+        }
+        LRESULT(out as isize)
+    })
+}
+/// Make that window. It lives as long as this thread, which has to be the one of the icons.
+unsafe fn listen(hi: HINSTANCE) {
+    unsafe {
+        let wc = WNDCLASSW { lpfnWndProc: Some(ear), hInstance: hi, lpszClassName: w!("SmoothlyTasks"), ..Default::default() };
+        RegisterClassW(&wc);
+        if let Ok(h) = CreateWindowExW(Default::default(), w!("SmoothlyTasks"), None, WS_POPUP, 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hi), None) {
+            for m in [WM_COPYDATA].into_iter().chain(WM_USER..WM_USER + 1024) {
+                let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None);
+            }
+            EAR.store(id(h), Relaxed);
+        }
+    }
+}
+
 /// Programs look on the first taskbar for the window that keeps the list of tasks. Without it `ITaskbarList` refuses to
-/// work at all, which some programs do not survive. Explorer still has one, and a new one whenever it starts again.
+/// work at all, which some programs do not survive. Explorer still has one, and a new one whenever it starts again. They
+/// find ours, which passes everything on to that one.
 unsafe fn lend_tasks(h: HWND) -> isize {
     const NAME: PCWSTR = w!("TaskbandHWND");
     unsafe {
         let bar = explorer();
         let real = bar.map(|e| GetPropW(e, NAME)).unwrap_or_default();
-        if real != GetPropW(h, NAME) {
-            let _ = if real.is_invalid() { RemovePropW(h, NAME).map(|_| ()) } else { SetPropW(h, NAME, Some(real)) };
+        TASKS.store(real.0 as isize, Relaxed);
+        let ear = EAR.load(Relaxed);
+        let show = if real.is_invalid() || ear == 0 { real } else { HANDLE(ear as _) };
+        if show != GetPropW(h, NAME) {
+            let _ = if show.is_invalid() { RemovePropW(h, NAME).map(|_| ()) } else { SetPropW(h, NAME, Some(show)) };
         }
         bar.map_or(0, id)
     }
@@ -673,6 +731,10 @@ unsafe fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_DESTROY => {
                 let _ = RemovePropW(h, w!("TaskbandHWND"));
+                let ear = EAR.swap(0, Relaxed);
+                if ear != 0 {
+                    let _ = DestroyWindow(hwnd(ear));
+                }
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -794,6 +856,7 @@ pub fn start(post: Post<Event>) {
         for m in [WM_COPYDATA].into_iter().chain(WM_USER..WM_USER + 1024) {
             let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None);
         }
+        listen(hi.into());
         let bar = lend_tasks(h);
         HOST.with_borrow_mut(|host| {
             if let Some(host) = host {

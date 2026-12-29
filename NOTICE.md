@@ -9,7 +9,7 @@ The following crates started as copies of that project and have been modified si
 |---|---|---|
 | `crates/motion`, `crates/shapes`, `crates/compose` | MIT OR Apache-2.0 | Renamed; vector icons, silhouettes and live parts added |
 | `crates/core`, `crates/platform` | GPL-3.0-only | Renamed; modules outside the scope removed, others added |
-| `crates/shell/src/win.rs`, `crates/shell/src/guard.rs` | GPL-3.0-only | Adapted to the new shell |
+| `crates/shell/src/win.rs`, `guard.rs`, `drop.rs`, parts of `link.rs` | GPL-3.0-only | Adapted to the new shell |
 
 The licence texts of the first three crates are kept in their folders.
 Everything else in `crates/shell` is new.

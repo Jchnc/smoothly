@@ -9,6 +9,7 @@ pub mod media;
 pub mod menu;
 pub mod notes;
 pub mod options;
+pub mod pages;
 pub mod performance;
 pub mod pill;
 pub mod start;

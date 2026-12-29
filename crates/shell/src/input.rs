@@ -1,6 +1,7 @@
 //! What the mouse and the keyboard do.
 use crate::act::{Act, Choice, Knob, Panel, PowerAct, Switch};
 use crate::app::{App, Held, Tick};
+use crate::drop;
 use crate::icon::Icon;
 use crate::install;
 use crate::lang::t;
@@ -25,6 +26,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 const PREVIEW: u64 = 320;
 const NEXT_PREVIEW: u64 = 60;
 const PREVIEW_OVER: u64 = 180;
+/// How long files have to be held over an app before its window comes forward.
+const REACH: u64 = 600;
 const NEAR: u64 = 180;
 const NEAR_OVER: u64 = 260;
 
@@ -57,6 +60,8 @@ impl App {
                     _ => {}
                 }
             }
+            Ev::Drag(h, at) => self.dragged(h, at),
+            Ev::Drop(h, files, x, y) => self.dropped(h, files, x, y),
             Ev::Lost => {
                 if let Some(held) = self.held.take() {
                     self.let_go(&held);
@@ -112,6 +117,56 @@ impl App {
         }
         self.over = over;
         self.rest();
+    }
+    /// Files are held over the bar. Resting on an app shows its windows, as the pointer does, and brings one forward.
+    fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
+        self.pointer = at.map(|(x, y)| (h, x, y));
+        let was = self.hover.as_ref().map(|h| h.1.zone.act.clone());
+        self.point();
+        let on = self.hover.as_ref().map(|h| h.1.zone.act.clone());
+        drop::welcome(self.opens_files(on.as_ref()).is_some());
+        if on != was {
+            self.later(Tick::Reach, REACH);
+        }
+        if on.is_none() {
+            self.cancel(Tick::Reach);
+        }
+    }
+    /// The program that would open what is dropped there.
+    fn opens_files(&self, on: Option<&Act>) -> Option<String> {
+        let id = match on? {
+            Act::App(id) | Act::Launch(id) => id,
+            Act::Window(h) => self.m.apps.owner.get(h)?,
+            _ => return None,
+        };
+        let target = self.m.apps.installed.iter().find(|a| a.id == *id).map_or(id, |a| &a.target);
+        // Windows does not tell the program of every app, but its windows do. Apps of the store cannot be started that way.
+        let open = self.m.apps.windows_of(id).into_iter().map(|w| &w.exe).find(|e| !e.to_ascii_lowercase().contains(r"\windowsapps\"));
+        [Some(target), open].into_iter().flatten().find(|t| t.to_ascii_lowercase().ends_with(".exe") && t.contains('\\')).cloned()
+    }
+    pub fn reach(&mut self) {
+        let to = match self.hover.as_ref().map(|h| &h.1.zone.act) {
+            Some(Act::Window(h)) => Some(*h),
+            // With several, the pictures of them are there to choose from.
+            Some(Act::App(id)) => match self.m.apps.windows_of(id)[..] {
+                [w] => Some(w.hwnd),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(h) = to {
+            wins::activate(h);
+        }
+    }
+    fn dropped(&mut self, h: isize, files: Vec<String>, x: i32, y: i32) {
+        self.pointer = Some((h, x, y));
+        self.point();
+        self.cancel(Tick::Reach);
+        if let Some(program) = self.opens_files(self.hover.as_ref().map(|h| &h.1.zone.act)).filter(|_| !files.is_empty()) {
+            self.start(program, files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" "));
+        }
+        self.shown.previews = None;
+        self.dirty = true;
     }
     /// After a repaint something else may be under the pointer.
     pub fn look_again(&mut self) {
@@ -651,6 +706,8 @@ impl App {
     }
     fn typed(&mut self) {
         self.m.start.look(&self.m.apps, &self.m.settings);
+        // Once typing pauses.
+        self.later(Tick::Files, 90);
         self.focus = None;
         self.dirty = true;
     }

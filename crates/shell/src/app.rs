@@ -49,6 +49,10 @@ pub enum Tick {
     Limits,
     Agents,
     Custom,
+    /// Look for files with what has been typed.
+    Files,
+    /// Files have been held over an app for a while.
+    Reach,
     /// Look at the list of windows again.
     Windows,
     /// See whether something is in full screen.
@@ -77,6 +81,7 @@ pub struct Services {
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
     stats: Sender<bool>,
+    files: Sender<String>,
     loader: Loader,
 }
 
@@ -164,6 +169,7 @@ impl App {
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Lights)),
             stats: link::stats(&link),
+            files: link::finder(&link),
             loader: Loader::new(&link),
         };
         let mut a = App {
@@ -818,6 +824,13 @@ impl App {
                 }
                 self.m.custom = c;
             }
+            Msg::Files(q, found) => {
+                if q != self.m.start.query() {
+                    return;
+                }
+                self.m.start.files = found;
+                self.m.start.look_again(&self.m.apps, &self.m.settings);
+            }
             Msg::DesktopChanged => return self.walls(),
             Msg::Walls(all) => {
                 for (id, p) in all {
@@ -909,6 +922,14 @@ impl App {
                 }
                 self.after(Tick::Agents, if self.visible { 2000 } else { 30_000 });
             }
+            Tick::Files => {
+                let q = self.m.start.query();
+                // Fewer letters are in half of all names.
+                if q.chars().count() > 2 {
+                    let _ = self.to.files.send(q);
+                }
+            }
+            Tick::Reach => self.reach(),
             Tick::Custom => {
                 let s = &self.m.settings;
                 let shows = self.visible && self.screens.iter().any(|x| s.islands(&x.m.name, x.m.primary).contains(&Island::Custom));

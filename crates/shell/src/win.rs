@@ -41,6 +41,9 @@ pub enum Ev {
     Leave(isize),
     Press(isize, Button, i32, i32),
     Release(isize, Button, i32, i32),
+    /// Files are being dragged there by another program, or no longer.
+    Drag(isize, Option<(i32, i32)>),
+    Drop(isize, Vec<String>, i32, i32),
     /// The mouse was taken away in the middle of a drag.
     Lost,
     Wheel(isize, Wheel, i32, i32),
@@ -121,7 +124,7 @@ pub const STRIP: u32 = WM_APP + 2;
 
 fn queue(q: &mut VecDeque<Ev>, e: Ev) {
     match (&e, q.back_mut()) {
-        (Ev::Move(a, ..), Some(Ev::Move(b, ..))) if a == b => {
+        (Ev::Move(a, ..), Some(Ev::Move(b, ..))) | (Ev::Drag(a, Some(_)), Some(Ev::Drag(b, Some(_)))) if a == b => {
             q.pop_back();
         }
         // Painted once for all the small steps that have come together, but turning back is a step of its own.

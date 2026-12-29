@@ -47,6 +47,8 @@ pub enum Msg {
     DesktopChanged,
     /// A small picture of each screen's desktop.
     Walls(Vec<(isize, Pixels)>),
+    /// What was looked for, and the files that were found.
+    Files(String, Vec<os::files::Hit>),
     /// Something was written in our own folder, by us or by somebody else.
     DataChanged,
     /// Something nobody waits for.
@@ -145,6 +147,23 @@ pub fn stats(link: &Link) -> Sender<bool> {
                 None
             };
             link.send(Msg::Stats(now, gpu, list));
+        }
+    });
+    tx
+}
+
+/// Looks for files by their names; only the last of several questions is answered.
+pub fn finder(link: &Link) -> Sender<String> {
+    const MOST: usize = 3;
+    let (tx, rx) = channel::<String>();
+    link.job("files", move |link| {
+        while let Ok(first) = rx.recv() {
+            let q = rx.try_iter().last().unwrap_or(first);
+            let mut found = os::files::search(&q, MOST).unwrap_or_default();
+            if found.len() < MOST {
+                found.extend(os::files::elsewhere(&q, MOST - found.len()));
+            }
+            link.send(Msg::Files(q, found));
         }
     });
     tx

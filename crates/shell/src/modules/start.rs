@@ -1,5 +1,5 @@
 //! Start: what to go on with, the apps, and one field that searches, calculates and opens.
-use super::{apps::Apps, Cx};
+use super::{apps::Apps, pages, Cx};
 use crate::act::{Act, Panel};
 use crate::icon::Icon;
 use crate::lang::t;
@@ -12,6 +12,7 @@ use smoothly_core::habits::Habits;
 use smoothly_core::settings::Settings;
 use smoothly_core::theme::{BAR, BUTTON, ISLAND_PAD, START};
 use smoothly_core::{calc, rect, search, Rect};
+use smoothly_platform::files;
 
 /// Tiles in the grid, and how many stand in a row.
 pub const TILES: usize = 12;
@@ -73,6 +74,8 @@ pub struct Start {
     pub hits: Vec<Hit>,
     pub at: usize,
     pub recent: Vec<Recent>,
+    /// What the index of Windows found for what is typed.
+    pub files: Vec<files::Hit>,
     /// Apps by how much they are used.
     pub used: Vec<String>,
     pub habits: Habits,
@@ -82,7 +85,7 @@ pub struct Start {
 }
 impl Default for Start {
     fn default() -> Self {
-        Start { field: TextBox::new(""), hits: vec![], at: 0, recent: vec![], used: vec![], habits: Default::default(), comma: false, points: false }
+        Start { field: TextBox::new(""), hits: vec![], at: 0, recent: vec![], files: vec![], used: vec![], habits: Default::default(), comma: false, points: false }
     }
 }
 
@@ -90,7 +93,12 @@ impl Start {
     pub fn clear(&mut self) {
         self.field = TextBox::new("");
         self.hits.clear();
+        self.files.clear();
         self.at = 0;
+    }
+    /// What is looked for.
+    pub fn query(&self) -> String {
+        self.field.display_text().trim().to_string()
     }
     pub fn step(&mut self, up: bool) {
         let last = self.hits.len().saturating_sub(1);
@@ -99,11 +107,18 @@ impl Start {
     /// Look again for what the field says.
     pub fn look(&mut self, apps: &Apps, settings: &Settings) {
         self.at = 0;
+        self.files.clear();
         self.hits = self.find(apps, settings);
     }
+    /// The same question, now that more is known. What was chosen stays chosen.
+    pub fn look_again(&mut self, apps: &Apps, settings: &Settings) {
+        let was = self.hits.get(self.at).map(|h| h.goal.clone());
+        self.hits = self.find(apps, settings);
+        self.at = was.and_then(|g| self.hits.iter().position(|h| h.goal == g)).unwrap_or(0);
+    }
     fn find(&self, apps: &Apps, settings: &Settings) -> Vec<Hit> {
-        let q = self.field.display_text();
-        let q = q.trim();
+        let q = self.query();
+        let q = q.as_str();
         if q.is_empty() {
             return vec![];
         }
@@ -128,6 +143,10 @@ impl Start {
                 found.push((s + 20, Hit { name: c.name.clone(), below: told(&c), goal: Goal::Command(c), icon: Some(Icon::Scene) }));
             }
         }
+        for (s, name, page) in pages::find(q) {
+            // An app of the same name is meant first.
+            found.push((s - 20, Hit { name: name.into(), below: t("Configuración de Windows", "Windows settings").into(), goal: Goal::Open(page), icon: Some(Icon::Settings) }));
+        }
         found.sort_by_key(|f| std::cmp::Reverse(f.0));
         let mut out: Vec<Hit> = vec![];
         if let Some(v) = calc::eval(q, self.comma, self.points) {
@@ -142,6 +161,13 @@ impl Start {
             out.push(Hit { name: what, below: t(format!("Buscar en {site}"), format!("Search {site}")), goal: Goal::Open(url), icon: Some(Icon::Search) });
         }
         out.extend(found.into_iter().map(|f| f.1));
+        // Files come after everything else, but two of them always have their place.
+        let files = self.files.iter().filter(|f| !self.recent.iter().any(|r| r.path == f.path)).collect::<Vec<_>>();
+        out.truncate(RESULTS - files.len().min(2));
+        for f in files {
+            let r = Recent { name: f.name.clone(), path: f.path.clone() };
+            out.push(Hit { below: r.place(), name: r.name, goal: Goal::Open(r.path), icon: None });
+        }
         out.truncate(RESULTS);
         let url = format!("https://www.google.com/search?q={}", search::encode(q));
         out.push(Hit { name: t(format!("Buscar “{q}”"), format!("Search “{q}”")), below: t("En la web", "On the web").into(), goal: Goal::Open(url), icon: Some(Icon::Search) });
@@ -344,6 +370,21 @@ mod tests {
         let none = Settings { commands: Some(vec![Command { name: "Noche".into(), steps: vec!["dance".into()] }]), ..Default::default() };
         s.look(&apps(), &none);
         assert_eq!(s.hits.len(), 1);
+    }
+    #[test]
+    fn files_come_later_and_move_nothing_that_was_there() {
+        let mut s = Start::default();
+        s.field.set("cal");
+        s.look(&apps(), &Settings::default());
+        let before = s.hits.clone();
+        s.step(true);
+        let file = |n: &str| files::Hit { name: n.into(), path: format!("C:\\{n}"), folder: false };
+        s.files = vec![file("cal.txt"), file("calor.pdf"), file("local.md")];
+        s.look_again(&apps(), &Settings::default());
+        assert_eq!((s.at, &s.hits[..2]), (1, &before[..2]));
+        assert!(s.hits.len() <= RESULTS + 1 && s.hits.iter().filter(|h| matches!(&h.goal, Goal::Open(p) if p.starts_with("C:"))).count() >= 2);
+        s.look(&apps(), &Settings::default());
+        assert_eq!(s.hits, before);
     }
     #[test]
     fn the_selection_stays_within_the_list() {

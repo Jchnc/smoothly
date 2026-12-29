@@ -172,6 +172,7 @@ impl Screen {
         desk.Children()?.InsertAtTop(&bars)?;
         desk.Children()?.InsertAtTop(&panels)?;
         let style = Self::style(gfx, look.glass, k)?;
+        crate::drop::accept(input);
         Ok(Screen {
             m: m.clone(),
             room: Room { w: m.w as f32 / k, h: (m.h - lift) as f32 / k, gap: model.settings.bar.gap },
@@ -703,6 +704,7 @@ impl Drop for Screen {
     fn drop(&mut self) {
         self.thumbs.clear();
         let _ = self.desk.SetIsVisible(false);
+        crate::drop::refuse(self.input);
         win::destroy(self.input);
         win::destroy(self.show);
     }

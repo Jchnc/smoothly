@@ -144,7 +144,7 @@ Son metas. Se comprueban al cerrar cada fase, y una regresión de más del 10 % 
 
 ### Fuera, a propósito
 
-Clima, GitHub, tiempo de pantalla, asistente de chat, 14 idiomas más, Windows 10, ARM, actualizador automático y tienda de plugins. Los FPS quedan aparte: medirlos bien exige una captura de eventos con permisos especiales.
+Clima, GitHub, tiempo de pantalla, asistente de chat, 14 idiomas más, Windows 10, ARM, actualizador automático y tienda de plugins. Atenuar por software los monitores sin control de brillo también: el velo saldría en capturas y juegos. Los FPS quedan aparte: medirlos bien exige una captura de eventos con permisos especiales.
 
 ### Diseño
 
@@ -168,7 +168,7 @@ Base elegida: islas de vidrio oscuro con acento amarillo ([design/islas.html](de
 6. **Los iconos reales no se recortan:** cada programa conserva la forma del suyo.
 7. **Cada panel tiene una pieza propia** (en Islas vivas): regla del temporizador, hilos del procesador, previsión de consumo de IA, pantallas a escala y arco del día.
 8. **Las notificaciones son discretas:** caben dentro de la pieza central (foto con la app en la esquina, título y una línea) y no tapan la pantalla. Duran 5 s y, si hay más, se ve "+n". Al dejar el cursor 0,18 s se despliegan por encima de la barra en una sola silueta, sin mover las demás islas: hasta 3 completas y "Y n más". Un clic abre la app; en los códigos, copia. Los permisos de agentes esperan en pequeño y muestran Rechazar y Permitir al acercarse. Ajuste "Avisos": Discretos (de fábrica), Completos o Solo un punto. Con No molestar van directas a la lista.
-9. **Monitores:** con 1, solo la barra de brillo; con 2, se arrastra sobre cada pantalla; con 3 o más, plano a escala con la posición que informa Windows, eliges uno o "Ajustar todas". Si un monitor no admite control de brillo, se atenúa por software.
+9. **Monitores:** con 1, solo la barra de brillo; con 2, se arrastra sobre cada pantalla; con 3 o más, plano a escala con la posición que informa Windows, eliges uno o "Ajustar todas".
 10. **IA en lenguaje claro:** cuánto queda, cuándo se renueva y si alcanza al ritmo actual. La previsión es una proyección lineal del consumo de la sesión; no se muestra con menos de 10 minutos de datos.
 11. **Isla de rendimiento:** CPU, GPU y RAM, cada una con su dibujo; se elige cuáles y en qué orden. Pasa a amarillo desde el 85 %.
 
@@ -207,9 +207,18 @@ El orden responde al riesgo: primero lo que puede dejarte sin escritorio y luego
 
 El código de cada fase lo escribo yo y es cuestión de horas. Lo que marca el calendario son las pruebas de uso real, sobre todo los siete días de la fase 5.
 
-**Estado (28 de diciembre de 2026):** las piezas de las fases 0 a 5 están escritas. Probado en modo `--try` con datos reales y un monitor: barra, paneles, búsqueda, menús, ajustes en vivo, vistas previas y avisos. 360 aperturas de panel seguidas: de 25,7 a 30,7 MB privados, sin fugas de identificadores. En reposo, 0,16 % de un núcleo. Hilos: unos 40, sobre los 30 previstos; la mitad son de Windows.
+**Estado (29 de diciembre de 2026):** está escrito todo lo de la v1 y la v1.x.
 
-Falta probar, porque exige cerrar Smooth: ocultar y devolver la barra de tareas, los 100 cierres forzados, la tecla Windows, Alt+Tab, la bandeja, el modo juego y la latencia de la tecla. La fase 6 no ha empezado.
+| Comprobado | Cómo |
+|---|---|
+| Barra, paneles, arrastrar archivos a una app, búsqueda (apps, archivos, configuración, cálculos, comandos), menús, ajustes en vivo, vistas previas, avisos, isla propia, memoria de la gráfica | `--try` con datos reales |
+| Hasta 3 pantallas, cada una con sus islas | `--try` con el monitor partido en 2 y 3; falta con dos monitores físicos |
+| La animación sigue con el hilo principal ocupado | `--stage`: 4 de 4 capturas distintas durante 150 ms de bloqueo |
+| Instalar, actualizar, iniciar con Windows y desinstalar no dejan restos | Prueba automática con registro y carpetas aislados |
+| Sin fugas | 360 aperturas de panel: de 25,7 a 30,7 MB privados, identificadores estables |
+| Reposo | 0,16 % de un núcleo. Unos 40 hilos, sobre los 30 previstos; la mitad son de Windows |
+
+Falta probar, porque exige cerrar Smooth: ocultar y devolver la barra de tareas, los 100 cierres forzados, la tecla Windows, Alt+Tab, la bandeja, el modo juego y las latencias de teclado. Hasta entonces no conviene dejarlo como barra única.
 
 ## 8. Calidad y riesgos
 

@@ -26,6 +26,44 @@ smoothly --help
 Settings live in `%LOCALAPPDATA%\Smoothly\settings.toml`. Most of them are in the settings panel: right-click the bar.
 The file is read again whenever it changes. Set `SMOOTHLY_HOME` to use another folder.
 
+### Commands and scenes
+
+Type the name of a command in Start to run it. *Work*, *Game* and *Night* are there from the beginning; a list of your
+own replaces them:
+
+```toml
+[[commands]]
+name = "Night"
+do = ["do-not-disturb on", "night-light on", "volume 20", "brightness 30"]
+
+[[commands]]
+name = "Notes"
+do = ['open D:\Notes', 'run "C:\Tools\editor.exe" --new']
+```
+
+Steps: `open <file, folder or address>`, `run <program> <arguments>`, `volume 0–100`, `brightness 0–100`,
+`do-not-disturb on|off`, `night-light on|off`, `microphone on|off`.
+
+### An island of your own
+
+It shows what a file contains or a program prints, as JSON. Only `text` is needed:
+
+```json
+{"text": "3 open", "detail": "Tickets", "value": 0.4, "hot": false, "open": "https://example.com"}
+```
+
+```toml
+[custom]
+file = 'D:\status.json'       # or: command = 'powershell -NoProfile -File D:\status.ps1'
+every = 30                    # seconds
+```
+
+Then switch it on for the screens you want, in the settings panel.
+
+### Trying several screens
+
+`SMOOTHLY_SPLIT=3 smoothly --try` cuts the main monitor into three.
+
 ## Layout
 
 | Crate | Purpose |

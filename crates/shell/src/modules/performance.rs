@@ -129,22 +129,22 @@ struct Share {
 
 fn shares(cx: Cx) -> Vec<Share> {
     let m = &cx.m.performance;
-    let spare = [rgb(0x5b93ea), rgb(0xb58ae0), rgb(0x5fbf97)];
+    let spare = [rgb(0x5b93ea), rgb(0xb58ae0), rgb(0x5fbf97), rgb(0xe0975c)];
     let mut left = m.stats.mem_used;
     let mut out: Vec<Share> = vec![];
-    for (i, p) in m.top.iter().take(3).enumerate() {
+    for (i, p) in m.top.iter().take(spare.len()).enumerate() {
         let apps = &cx.m.apps;
         let id = apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(&p.exe)).map_or(p.exe.clone(), |a| a.id.clone());
         // Its own colour says more than any we could give it.
         let own = match cx.m.pictures.art(&id) {
             crate::ui::Art::Image(b) => smoothly_core::color::accent(&b.bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect::<Vec<_>>()).map(vivid),
-            crate::ui::Art::Tile(_, c) => Some(c).filter(|_| m.top.len() < 3),
+            crate::ui::Art::Tile(_, c) => Some(c).filter(|_| m.top.len() < spare.len()),
         };
         let far = |c: &Color| out.iter().all(|o: &Share| (o.color.r - c.r).abs() + (o.color.g - c.g).abs() + (o.color.b - c.b).abs() > 0.35);
         let color = own.filter(far).unwrap_or(spare[i]);
         let bytes = p.memory.min(left);
         left -= bytes;
-        out.push(Share { name: apps.name(&id), bytes, color });
+        out.push(Share { name: apps.short(&id), bytes, color });
     }
     out.push(Share { name: t("Lo demás", "Everything else").into(), bytes: left, color: rgb(0x9aa3a4) });
     out.push(Share { name: t("Libre", "Free").into(), bytes: m.stats.mem_total.saturating_sub(m.stats.mem_used), color: Color::WHITE.alpha(0.14) });

@@ -602,6 +602,10 @@ impl Screen {
         }
         next
     }
+    /// Where the window that takes clicks begins on the desktop.
+    pub fn input_origin(&self) -> (i32, i32) {
+        (self.m.x + self.bounds.0, self.m.y + self.bounds.1)
+    }
     /// How many parts were painted in all, for measuring.
     pub fn painted(&self) -> u64 {
         self.sheets().map(|s| s.2.painted).sum()

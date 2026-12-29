@@ -220,7 +220,7 @@ pub fn panel(cx: Cx) -> Page {
         for (i, s) in list.into_iter().enumerate() {
             let apps = &cx.m.apps;
             let id = apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(&s.exe)).map_or(s.exe.clone(), |a| a.id.clone());
-            let (art, name, exe) = (cx.m.pictures.art(&id), apps.name(&id), s.exe.clone());
+            let (art, name, exe) = (cx.m.pictures.art(&id), apps.short(&id), s.exe.clone());
             let v = if s.muted { 0.0 } else { s.volume };
             page.part(rect(10.0 + i as f32 * (w + 8.0), 70.0, w, 36.0), (art.key(), name.clone(), percent(v)), move |ui| {
                 ui.slider(ui.area(), Slider { icon: Icon::Music, art: Some(&art), label: &name, value: v }, Act::AppVolume(exe.clone()));

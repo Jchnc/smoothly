@@ -142,7 +142,7 @@ impl Start {
 /// The mark of the program: four tiles, one of them lit.
 pub fn island(cx: Cx) -> Page {
     let mut page = Page::new(BAR, BAR);
-    let open = cx.m.panel == Some(Panel::Start);
+    let open = cx.open(Panel::Start);
     page.part(rect(ISLAND_PAD, ISLAND_PAD, BUTTON, BUTTON), open, move |ui| {
         let (a, th) = (ui.area(), ui.t);
         if open {

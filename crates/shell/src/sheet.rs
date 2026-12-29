@@ -14,6 +14,10 @@ use windows::core::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
+/// Parts reach a clear pixel beyond their box. Windows sometimes leaves out a picture whose edges are exactly
+/// those of the pictures next to it, for as long as it stays there.
+const EDGE: f32 = 1.0;
+
 /// A box on whole pixels.
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -152,12 +156,13 @@ impl Sheet {
             let s = &mut self.slots[i];
             let resized = (s.at.w, s.at.h) != (part.at.w, part.at.h);
             if s.at != part.at || anew || moved {
-                s.layer.visual.SetOffset(v3(to.x, to.y))?;
+                s.layer.visual.SetOffset(v3(to.x - EDGE, to.y - EDGE))?;
             }
             if s.key != part.key || resized || anew || s.layer.stale() {
                 s.zones.clear();
                 let zones = &mut s.zones;
-                s.layer.paint(to.w / k, to.h / k, k, |p| (part.draw)(&mut Ui::new(p, t, zones, part.at)))?;
+                let (e, w, h) = (EDGE / k, to.w / k, to.h / k);
+                s.layer.paint(w + 2.0 * e, h + 2.0 * e, k, |p| p.inner(rect(e, e, w, h), |p| (part.draw)(&mut Ui::new(p, t, zones, part.at))))?;
                 self.painted += 1;
                 any = true;
             } else if s.at != part.at {

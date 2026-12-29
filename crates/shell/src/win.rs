@@ -412,29 +412,10 @@ pub fn raise(h: isize) {
         let _ = SetWindowPos(hwnd(h), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
-/// Right below a window of another program, which then has nothing of ours in front of it. If that one stays on top by itself,
-/// not being on top is enough. Some do so for a moment only, and to follow them there would be to end up in front again.
-pub fn below(h: isize, other: isize) {
-    let to = |after| unsafe { SetWindowPos(hwnd(h), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
-    let _ = to(HWND_NOTOPMOST);
-    if unsafe { GetWindowLongW(hwnd(other), GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 {
-        let _ = to(hwnd(other));
-    }
-}
 pub fn destroy(h: isize) {
     unsafe {
         let _ = DestroyWindow(hwnd(h));
     }
-}
-/// Make the thread that owns a window look at the list of events.
-pub fn nudge(h: isize) {
-    unsafe {
-        let _ = PostMessageW(Some(hwnd(h)), WM_NULL, WPARAM(0), LPARAM(0));
-    }
-}
-/// Does one of our windows hold the mouse?
-pub fn captured() -> bool {
-    unsafe { !GetCapture().is_invalid() }
 }
 pub fn capture(h: Option<isize>) {
     unsafe {
@@ -445,20 +426,6 @@ pub fn capture(h: Option<isize>) {
             None => {
                 let _ = ReleaseCapture();
             }
-        }
-    }
-}
-pub fn cursor_confined() -> bool {
-    unsafe {
-        let mut r = RECT::default();
-        GetClipCursor(&mut r).is_ok() && (r.right - r.left < GetSystemMetrics(SM_CXVIRTUALSCREEN) || r.bottom - r.top < GetSystemMetrics(SM_CYVIRTUALSCREEN))
-    }
-}
-pub fn release_cursor() {
-    unsafe {
-        let _ = ClipCursor(None);
-        if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
-            SetCursor(Some(arrow));
         }
     }
 }
@@ -531,10 +498,6 @@ pub fn cancel_ime(h: isize) {
     }
 }
 
-/// Whether an instance is running and has come far enough to be spoken to.
-pub fn there() -> bool {
-    unsafe { FindWindowW(HOST, &home()).is_ok() }
-}
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {
     unsafe {

@@ -1,6 +1,6 @@
 //! Installed apps, their icons, and what is pinned to the Windows taskbar.
 use crate::image::{self, Pixels};
-use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
+use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, reg_values, take};
 use crate::Post;
 use smoothly_core::removal::{self, Entries, Entry, Remove};
 use smoothly_core::tasks::Shortcut;
@@ -489,6 +489,50 @@ pub fn launch(id: &str, admin: bool) -> bool {
     crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin)
 }
 
+/// Windows writes the names in its count of started programs with the alphabet shifted by half.
+fn shifted(s: &str) -> String {
+    let turn = |c: char, a: u8| ((c as u8 - a + 13) % 26 + a) as char;
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() {
+                turn(c, b'a')
+            } else if c.is_ascii_uppercase() {
+                turn(c, b'A')
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+/// `{…}\Chrome\chrome.exe`: the first part names a folder of Windows.
+fn whole_path(name: &str) -> String {
+    let whole = || {
+        let (id, rest) = name.strip_prefix('{')?.split_once('}')?;
+        let id = GUID::from_u128(u128::from_str_radix(&id.replace('-', ""), 16).ok()?);
+        let dir = unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None) }.ok().map(take)?;
+        Some(format!("{dir}{rest}"))
+    };
+    whole().unwrap_or_else(|| name.into())
+}
+/// Programs by how often they were started, the most used first: paths, shortcuts and ids of apps, the way Windows counts them.
+pub fn used() -> Vec<String> {
+    const COUNT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist";
+    let mut all: Vec<(u32, String)> = vec![];
+    // Programs, and shortcuts.
+    for id in ["{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}", "{F4E57C4B-2036-45F0-A9AB-443BCFE33D9F}"] {
+        let key = format!(r"{COUNT}\{id}\Count");
+        for v in reg_values(HKEY_CURRENT_USER, &key) {
+            let Some(b) = reg_bytes(HKEY_CURRENT_USER, &key, &v) else { continue };
+            let runs = b.get(4..8).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes);
+            if runs > 0 {
+                all.push((runs, whole_path(&shifted(&v))));
+            }
+        }
+    }
+    all.sort_by_key(|a| std::cmp::Reverse(a.0));
+    all.into_iter().map(|a| a.1).collect()
+}
+
 /// What is pinned to the Windows taskbar, in its order.
 pub fn taskbar_pins() -> Vec<Shortcut> {
     let blob = reg_bytes(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband", "Favorites").unwrap_or_default();
@@ -702,6 +746,12 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn names_of_counted_programs_can_be_read() {
+        assert_eq!(shifted("Puebzr.RKR 7"), "Chrome.EXE 7");
+        assert!(whole_path(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe").to_lowercase().ends_with(r"\system32\cmd.exe"));
+        assert_eq!(whole_path("Microsoft.App"), "Microsoft.App");
+    }
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };

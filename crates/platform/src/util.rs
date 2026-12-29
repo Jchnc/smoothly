@@ -109,6 +109,23 @@ pub fn reg_keys(root: HKEY, path: &str) -> Vec<String> {
     }
     out
 }
+/// The names of the values in a key.
+pub fn reg_values(root: HKEY, path: &str) -> Vec<String> {
+    let mut out = vec![];
+    unsafe {
+        let mut k = HKEY::default();
+        if RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_READ, &mut k).is_ok() {
+            let mut b = vec![0u16; 16_384];
+            let mut n = b.len() as u32;
+            while RegEnumValueW(k, out.len() as u32, Some(PWSTR(b.as_mut_ptr())), &mut n, None, None, None, None).is_ok() {
+                out.push(String::from_utf16_lossy(&b[..n as usize]));
+                n = b.len() as u32;
+            }
+            let _ = RegCloseKey(k);
+        }
+    }
+    out
+}
 pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
     Some(utf16(&reg_bytes(root, path, name)?))
 }
@@ -415,6 +432,25 @@ pub fn sha256(b: &[u8]) -> String {
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Latitude and longitude of the middle of the country set in Windows.
+pub fn home_place() -> Option<(f64, f64)> {
+    use windows::Win32::Globalization::*;
+    let mut name = [0u16; 16];
+    if unsafe { GetUserDefaultGeoName(&mut name) } == 0 {
+        return None;
+    }
+    let ask = |what| {
+        let mut b = [0u16; 32];
+        let n = unsafe { GetGeoInfoEx(PCWSTR(name.as_ptr()), what, Some(&mut b)) };
+        if n > 0 {
+            text(&b).trim().parse::<f64>().ok()
+        } else {
+            None
+        }
+    };
+    Some((ask(GEO_LATITUDE)?, ask(GEO_LONGITUDE)?))
 }
 
 /// Seconds since the last key press or mouse move.

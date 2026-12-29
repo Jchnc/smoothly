@@ -85,7 +85,7 @@ pub fn page(cx: Cx) -> Page {
     let s = shows(m);
     let mut page = Page::new(WIDTH, BAR);
     let act = act(m, s);
-    let open = m.panel == Some(Panel::Music);
+    let open = cx.open(Panel::Music);
     let inner = WIDTH - 12.0;
     let name = match s {
         Shows::Volume => t("Volumen", "Volume"),

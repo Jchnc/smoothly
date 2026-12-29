@@ -11,8 +11,8 @@ use smoothly_platform::util::file_stem;
 use smoothly_platform::wins::Win;
 use std::collections::HashMap;
 
-/// The button of the app in front, which also has its name.
-const WIDE: f32 = 112.0;
+/// The most room for the name of the app in front, beside its icon.
+const NAME: f32 = 92.0;
 const GAP: f32 = 2.0;
 
 #[derive(Default)]
@@ -36,6 +36,14 @@ impl Apps {
     pub fn name(&self, id: &str) -> String {
         let known = self.installed.iter().find(|a| a.id == id).map(|a| a.name.clone());
         known.or_else(|| self.names.get(id).cloned()).unwrap_or_else(|| file_stem(id))
+    }
+    /// The name without what only tells editions apart, such as "(64-bit)", for where there is little room.
+    pub fn short(&self, id: &str) -> String {
+        let name = self.name(id);
+        match name.split_once(" (") {
+            Some((short, _)) if !short.trim().is_empty() => short.into(),
+            _ => name,
+        }
     }
     pub fn pins(&self, chosen: Option<&Vec<String>>) -> Vec<String> {
         let own: Vec<String> = self.shortcuts.iter().map(|s| s.id.clone()).collect();
@@ -87,7 +95,7 @@ pub fn places(cx: Cx) -> Vec<(Task, Rect)> {
     apps.tasks
         .iter()
         .map(|t| {
-            let w = if apps.is_active(t) { WIDE } else { BUTTON };
+            let w = if apps.is_active(t) { 50.0 + cx.fonts.measure(&apps.short(&t.id), 13.0, 500, None).0.ceil().min(NAME) } else { BUTTON };
             let r = rect(x, ISLAND_PAD, w, BUTTON);
             x += w + GAP;
             (t.clone(), r)
@@ -101,7 +109,7 @@ pub fn island(cx: Cx) -> Page {
     let mut page = Page::new(w, BAR);
     for (task, at) in places {
         let art = cx.m.pictures.art(&task.id);
-        let name = cx.m.apps.name(&task.id);
+        let name = cx.m.apps.short(&task.id);
         let (active, running) = (cx.m.apps.is_active(&task), !task.windows.is_empty());
         let several = task.windows.len() > 1;
         page.part(at, (task.id.clone(), art.key(), name.clone(), active, running, several), move |ui| {

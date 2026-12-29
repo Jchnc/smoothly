@@ -72,6 +72,8 @@ pub struct Model {
     pub pictures: Pictures,
     /// The panel that is open.
     pub panel: Option<Panel>,
+    /// The screen it is on. Not there: all of them.
+    pub panel_on: Option<isize>,
     pub apps: apps::Apps,
     pub media: media::Media,
     pub timer: timer::Timer,
@@ -95,6 +97,7 @@ impl Model {
             utc: 0,
             pictures: Default::default(),
             panel: None,
+            panel_on: None,
             apps: Default::default(),
             media: Default::default(),
             timer: Default::default(),
@@ -128,6 +131,10 @@ impl<'a> Cx<'a> {
     pub fn t(&self) -> &'a Theme {
         &self.m.theme
     }
+    /// Whether this panel is open here.
+    pub fn open(&self, p: Panel) -> bool {
+        self.m.panel == Some(p) && self.m.panel_on.is_none_or(|s| s == self.screen)
+    }
     pub fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.fonts.measure(s, size, weight, None).0.ceil()
     }
@@ -137,7 +144,7 @@ impl<'a> Cx<'a> {
 fn single<'a>(cx: Cx<'a>, inner: f32, panel: Panel, name: &'static str) -> Page<'a> {
     let w = inner + 2.0 * (theme::ISLAND_PAD + 12.0);
     let mut page = Page::new(w, theme::BAR);
-    let open = cx.m.panel == Some(panel);
+    let open = cx.open(panel);
     page.part(button(w), open, move |ui| {
         let a = ui.area();
         if open {

@@ -231,6 +231,10 @@ impl Snip {
         win::cursor(if live { Cursor::Arrow } else { Cursor::Cross });
         Ok(s)
     }
+    /// For pictures of itself. What enlarges the screen is not seen by any camera otherwise.
+    pub fn reveal(&self) {
+        self.panes.iter().for_each(|p| screen::camera_shy(p.show, false));
+    }
     /// Take the keyboard, so Esc ends it.
     pub fn focus(&self) {
         if let Some(p) = self.panes.get(self.pane().unwrap_or(0)) {
@@ -495,6 +499,9 @@ impl Edge {
             all.push(p);
         }
         Ok(Edge(all))
+    }
+    pub fn reveal(&self) {
+        self.0.iter().for_each(|p| screen::camera_shy(p.show, false));
     }
     pub fn raise(&self) {
         self.0.iter().for_each(|p| win::raise(p.show));

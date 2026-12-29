@@ -865,8 +865,9 @@ impl App {
     fn look_for_somebody(&mut self) {
         let r = self.m.settings.rest.clone();
         let idle = util::idle_seconds() as f32;
-        // What keeps the screen on is being watched, unless it is us who keep it on.
-        let watched = r.waits_for_video && (self.game || self.busy_with_tool() || self.m.tools.awake.is_none() && power::watched());
+        // Many programs keep the screen on while they work. Only with something that plays or fills a screen is it being watched.
+        let film = !self.covered.is_empty() || self.m.media.track.as_ref().is_some_and(|t| t.playing);
+        let watched = r.waits_for_video && (self.game || self.busy_with_tool() || film && self.m.tools.awake.is_none() && power::watched());
         let busy = self.shown != Shown::default() || self.held.is_some() || self.grip.is_some() || !self.visible;
         let rests = !self.m.rest.screens.is_empty();
         if !r.on || watched || busy || idle < r.minutes * 60.0 {

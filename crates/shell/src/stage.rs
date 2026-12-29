@@ -5,7 +5,7 @@ use crate::lang::t as tr;
 use crate::modules::menu::{Menu, Of};
 use crate::modules::{notes::Toast, pill::Flash, Model};
 use crate::screen::{Screen, View};
-use crate::snip::{Aim, Snip, Use};
+use crate::snip::{Aim, Edge, Snip, Use};
 use crate::win::{Button, Ev};
 use crate::{place::Room, sample, win};
 use smoothly_compose::Gfx;
@@ -122,6 +122,7 @@ const SNIPS: &[Drag] = &[
     ("snip-color", Aim::Color, &[(880, 150)]),
     ("snip-measure", Aim::Measure, &[(560, 677)]),
     ("snip-measure-drag", Aim::Measure, &[(500, 200), (690, 250)]),
+    ("snip-zoom", Aim::Zoom, &[(880, 150)]),
 ];
 
 type Scene = (u64, fn(&mut Model, &mut Shown));
@@ -295,6 +296,11 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
             wait(screen, Instant::now() + Duration::from_millis(ms));
             capture(at.x, at.y, w, h).map_or(Ok(()), |p| save_png(&dir.join(format!("{name}-{n}.png")), &p))
         };
+        if *aim == Aim::Zoom {
+            wait(&mut screen, Instant::now() + Duration::from_millis(100));
+            snip.follow()?;
+            snip.reveal();
+        }
         take(&mut screen, "a", 250)?;
         if path.len() > 1 {
             let (x, y) = first;
@@ -309,6 +315,13 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
         snip.leave();
         take(&mut screen, "c", 60)?;
     }
+    let edge = Edge::new(&gfx, &m.theme, 1.0, std::slice::from_ref(&at), smoothly_platform::screen::Area::new(at.x + 300, at.y + 150, 500, 300))?;
+    edge.reveal();
+    wait(&mut screen, Instant::now() + Duration::from_millis(300));
+    if let Some(p) = capture(at.x, at.y, w, h) {
+        save_png(&dir.join("film-edge.png"), &p)?;
+    }
+    drop(edge);
     // Once it has begun, a movement is the business of Windows: it goes on while we are busy with something else.
     shown.panel = Some(Panel::Controls);
     shown.previews = None;

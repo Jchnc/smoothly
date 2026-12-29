@@ -114,7 +114,7 @@ struct Lens {
 }
 impl Lens {
     /// `size` is that of all of it and `hole` where the picture is, in units.
-    fn new(gfx: &Rc<Gfx>, on: &ContainerVisual, picture: &Layer, k: f32, size: (f32, f32), hole: Rect, radius: f32, back: Option<(Color, f32)>) -> Result<Lens> {
+    fn new(gfx: &Rc<Gfx>, on: &ContainerVisual, picture: &Layer, k: f32, size: (f32, f32), (hole, radius): (Rect, f32), back: Option<(Color, f32)>) -> Result<Lens> {
         let root = gfx.compositor.CreateContainerVisual()?;
         let kids = root.Children()?;
         if let Some((col, r)) = back {
@@ -202,6 +202,9 @@ fn beside(k: f32, m: &Monitor, x: f32, y: f32, (w, h): (f32, f32)) -> (f32, f32)
     (one(x, w, m.w as f32), one(y, h, m.h as f32))
 }
 
+/// Where the pointer is, what is chosen, whether it is being dragged, and how much larger things are.
+type Now = ((i32, i32), Option<Area>, bool, i32);
+
 pub struct Snip {
     pub aim: Aim,
     gfx: Rc<Gfx>,
@@ -215,7 +218,7 @@ pub struct Snip {
     chosen: Option<Area>,
     power: i32,
     /// What was shown last, so nothing is done twice.
-    last: Option<((i32, i32), Option<Area>, bool, i32)>,
+    last: Option<Now>,
 }
 
 impl Snip {
@@ -401,9 +404,9 @@ impl Snip {
             let round = if zoom { th.r.panel } else { th.r.panel.min(20.0) };
             if p.lens.is_none() {
                 p.lens = Some(if zoom {
-                    Lens::new(&self.gfx, &p.root, picture, p.k, LENS, rect(0.0, 0.0, LENS.0, LENS.1), round, None)?
+                    Lens::new(&self.gfx, &p.root, picture, p.k, LENS, (rect(0.0, 0.0, LENS.0, LENS.1), round), None)?
                 } else {
-                    Lens::new(&self.gfx, &p.root, picture, p.k, PICK, rect(PAD, PAD, GRID, GRID), th.r.within(round, PAD), Some((th.solid.alpha(0.96), round)))?
+                    Lens::new(&self.gfx, &p.root, picture, p.k, PICK, (rect(PAD, PAD, GRID, GRID), th.r.within(round, PAD)), Some((th.solid.alpha(0.96), round)))?
                 });
             }
             let Some(l) = &mut p.lens else { continue };

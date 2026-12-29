@@ -1,9 +1,9 @@
 //! What is playing.
-use super::{timer, Cx};
+use super::{controls, Cx};
 use crate::act::Act;
 use crate::icon::Icon;
 use crate::lang::{self, t};
-use crate::ui::{Live, Page};
+use crate::ui::{Live, Page, Slider};
 use smoothly_compose::{Bitmap, TextStyle};
 use smoothly_core::color::Color;
 use smoothly_core::{rect, Rect};
@@ -72,8 +72,12 @@ pub fn panel(cx: Cx) -> Page {
     let artist = track.map_or(t("Lo próximo aparecerá aquí", "What comes next shows up here").to_string(), |t| t.artist.clone());
     let (can_prev, can_next, playing, there) = (track.is_some_and(|t| t.can_prev), track.is_some_and(|t| t.can_next), m.playing(), track.is_some());
     let which = cover.as_ref().map(|c| Rc::as_ptr(c) as usize);
-    let card = rect(10.0, 10.0, 328.0, 140.0);
-    page.part(card, (which, title.clone(), artist.clone()), move |ui| {
+    let y = super::title(&mut page, if playing { t("Reproduciendo", "Now playing") } else { t("Música", "Music") }.into(), None);
+    let card = rect(10.0, y, 328.0, 140.0);
+    let words = [rect(148.0, 13.0, 168.0, 24.0), rect(148.0, 37.0, 168.0, 19.0)];
+    let styles = [TextStyle::new(17.0, 600, cx.t().text), TextStyle::new(13.0, 400, cx.t().text.alpha(0.8))];
+    let long = [cx.pass(&mut page, words[0].offset(card.x, card.y), &title, styles[0], true, None), cx.pass(&mut page, words[1].offset(card.x, card.y), &artist, styles[1], true, None)];
+    page.part(card, (which, title.clone(), artist.clone(), long), move |ui| {
         let (a, r) = (ui.area(), ui.t.r);
         match &ground {
             Some(g) => {
@@ -88,8 +92,9 @@ pub fn panel(cx: Cx) -> Page {
             Some(c) => ui.p.image(c, pic, r.inner, 1.0),
             None => no_cover(ui.p, ui.t, pic, r.inner),
         }
-        ui.text(&title, rect(148.0, 13.0, 168.0, 24.0), TextStyle::new(17.0, 600, ui.t.text));
-        ui.text(&artist, rect(148.0, 37.0, 168.0, 19.0), TextStyle::new(13.0, 400, ui.t.text.alpha(0.8)));
+        for (i, text) in [&title, &artist].into_iter().enumerate().filter(|(i, _)| !long[*i]) {
+            ui.text(text, words[i], styles[i]);
+        }
     });
     page.part(rect(card.x + 142.0, card.y + 88.0, 140.0, 44.0), (playing, can_prev, can_next, there), move |ui| {
         let off = ui.t.text.alpha(0.35);
@@ -99,8 +104,8 @@ pub fn panel(cx: Cx) -> Page {
         let play = rect(42.0, 0.0, 44.0, 44.0);
         // Round when it waits to be pressed, squarer while it plays.
         let q = if playing { ui.t.r.card } else { ui.t.r.round };
-        ui.p.fill(play, q, if there { ui.t.light } else { ui.t.fill });
-        ui.icon(if playing { Icon::Pause } else { Icon::Play }, play, 18.0, if there { ui.t.on_light } else { off });
+        ui.p.fill(play, q, if there { ui.t.accent } else { ui.t.fill });
+        ui.icon(if playing { Icon::Pause } else { Icon::Play }, play, 18.0, if there { ui.t.on_accent } else { off });
         if can_prev {
             ui.zone(rect(0.0, 4.0, 36.0, 36.0), ui.t.r.card, Act::Previous, t("Anterior", "Previous"));
         }
@@ -124,9 +129,9 @@ pub fn panel(cx: Cx) -> Page {
         page.part(line, (x as i32, can), move |ui| {
             let a = ui.area();
             if x + 7.0 < a.w {
-                ui.p.fill(rect(x + 7.0, 10.5, a.w - x - 7.0, 3.0), 1.5, ui.t.light.alpha(0.22));
+                ui.p.fill(rect(x + 7.0, 10.5, a.w - x - 7.0, 3.0), 1.5, ui.t.text.alpha(0.22));
             }
-            ui.p.fill(rect((x - 1.0).clamp(0.0, a.w - 4.0), 3.0, 4.0, 18.0), 2.0, ui.t.light);
+            ui.p.fill(rect((x - 1.0).clamp(0.0, a.w - 4.0), 3.0, 4.0, 18.0), 2.0, ui.t.accent);
             if can {
                 ui.drag(a, Act::Seek, t("Posición", "Position"));
             }
@@ -134,7 +139,12 @@ pub fn panel(cx: Cx) -> Page {
         page.live.push((line, Live::Flow { share: ((x - 2.0) / line.w).max(0.0), on: playing }));
         y = line.bottom();
     }
-    let y = page.rule(y);
-    page.h = timer::section(cx, &mut page, y, m.now) + 12.0;
+    let v = cx.m.controls.volume();
+    // The way it sounds belongs to what is playing.
+    page.part(rect(10.0, y + 10.0, 328.0, 40.0), (v * 100.0).round() as i32, move |ui| {
+        ui.slider(ui.area(), Slider { icon: controls::volume_icon(v), art: None, label: t("Volumen", "Volume"), value: v, text: None }, Act::Volume);
+        ui.quiet(rect(0.0, 0.0, 38.0, 40.0), Act::Mute, t("Silenciar", "Mute"));
+    });
+    page.h = y + 60.0;
     page
 }

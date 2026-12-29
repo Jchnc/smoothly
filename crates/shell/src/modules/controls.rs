@@ -1,6 +1,6 @@
 //! Sound, screens, switches and what runs in the background.
 use super::{single, Cx};
-use crate::act::{Act, Fold, Panel, Switch};
+use crate::act::{Act, Fold, Panel, Switch, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::{Art, Page, Slider};
@@ -174,8 +174,8 @@ fn screens<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
             base + 29.0
         }
         _ => {
-            let title = t("Pantallas", "Screens");
-            let top = super::heading(page, y, title);
+            // Beside the heading of this part.
+            let (top, y) = (y, y - 29.0);
             let all = m.all;
             let label = t("Ajustar todas", "Adjust all");
             let w = cx.wide(label, 13.0, 500) + 20.0;
@@ -268,18 +268,22 @@ fn sound<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
             let on = o.id == m.sound.device;
             let (name, of) = output_name(&o.name);
             let (phones, id) = (o.headphones, o.id.clone());
-            page.scrolled(rect(16.0, y + HEAD + i as f32 * OUTPUT, PANEL - 32.0, OUTPUT - 2.0), (on, &o.name, phones), move |ui| {
+            let at = rect(16.0, y + HEAD + i as f32 * OUTPUT, PANEL - 32.0, OUTPUT - 2.0);
+            let words = if of.is_empty() { rect(41.0, 0.0, at.w - 77.0, at.h) } else { rect(41.0, 6.0, at.w - 77.0, 17.0) };
+            let col = if on { cx.t().on_accent } else { cx.t().text };
+            let passes = cx.pass_scrolled(page, words.offset(at.x, at.y), &name, TextStyle::new(13.0, 500, col), on || cx.over(&Act::Output(id.clone())));
+            page.scrolled(at, (on, &o.name, phones, passes), move |ui| {
                 let (a, th) = (ui.area(), ui.t);
-                let (ink, second) = if on { (th.on_light, th.on_light.alpha(0.72)) } else { (th.text, th.dim) };
+                let (ink, second) = if on { (th.on_accent, th.on_accent.alpha(0.78)) } else { (th.text, th.dim) };
                 if on {
-                    ui.p.fill(a, th.r.inner, th.light);
+                    ui.p.fill(a, th.r.inner, th.accent);
                 }
                 ui.icon(sign(phones), rect(8.0, 0.0, 20.0, a.h), 18.0, ink);
                 let w = a.w - 41.0 - 36.0;
-                if of.is_empty() {
-                    ui.text(&name, rect(41.0, 0.0, w, a.h), TextStyle::new(13.0, 500, ink));
-                } else {
-                    ui.text(&name, rect(41.0, 6.0, w, 17.0), TextStyle::new(13.0, 500, ink));
+                if !passes {
+                    ui.text(&name, words, TextStyle::new(13.0, 500, ink));
+                }
+                if !of.is_empty() {
                     ui.text(&of, rect(41.0, 23.0, w, 15.0), TextStyle::new(12.0, 400, second));
                 }
                 if on {
@@ -308,13 +312,18 @@ fn sound<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
         for (i, s) in all.into_iter().enumerate().filter(|_| open) {
             let ((art, name), exe) = (player(cx, s), s.exe.clone());
             let (v, muted) = (s.volume, s.muted);
-            page.scrolled(rect(16.0, y + HEAD + i as f32 * PLAYER, PANEL - 32.0, PLAYER), (art.key(), name.clone(), percent(v), muted), move |ui| {
+            let at = rect(16.0, y + HEAD + i as f32 * PLAYER, PANEL - 32.0, PLAYER);
+            let over = cx.over(&Act::AppVolume(exe.clone())) || cx.over(&Act::AppMute(exe.clone()));
+            let ink = if muted { cx.t().dim } else { cx.t().text };
+            let passes = cx.pass_scrolled(page, rect(at.x + 45.0, at.y + 6.0, at.w - 95.0, 18.0), &name, TextStyle::new(13.0, 500, ink), over);
+            page.scrolled(at, (art.key(), name.clone(), percent(v), muted, passes), move |ui| {
                 let (a, th) = (ui.area(), ui.t);
                 let mark = rect(0.0, 8.0, 36.0, 36.0);
                 ui.art(&art, mark.center(22.0, 22.0), th.r.upto(6.0));
                 ui.zone(mark, th.r.inner, Act::AppMute(exe.clone()), if muted { t("Dejar sonar", "Unmute") } else { t("Silenciar", "Mute") });
-                let ink = if muted { th.dim } else { th.text };
-                ui.text(&name, rect(45.0, 6.0, a.w - 45.0 - 50.0, 18.0), TextStyle::new(13.0, 500, ink));
+                if !passes {
+                    ui.text(&name, rect(45.0, 6.0, a.w - 45.0 - 50.0, 18.0), TextStyle::new(13.0, 500, ink));
+                }
                 if muted {
                     ui.icon(Icon::Muted, rect(a.w - 28.0, 6.0, 18.0, 18.0), 18.0, th.dim);
                 } else {
@@ -328,20 +337,9 @@ fn sound<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
     y - 8.0
 }
 
-pub fn panel(cx: Cx) -> Page {
+/// Lights that go on and off with a click.
+fn switches<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
     let m = &cx.m.controls;
-    let mut page = Page::new(348.0, 0.0);
-    let v = m.volume();
-    page.part(rect(10.0, 10.0, 328.0, 52.0), percent(v), move |ui| {
-        ui.slider(ui.area(), Slider { icon: volume_icon(v), art: None, label: t("Volumen", "Volume"), value: v, text: None }, Act::Volume);
-        ui.quiet(rect(0.0, 0.0, 46.0, 52.0), Act::Mute, t("Silenciar", "Mute"));
-    });
-    let mut y = sound(cx, &mut page, 70.0);
-    if !m.screens.is_empty() {
-        y = page.rule(y);
-        y = screens(cx, &mut page, y);
-    }
-    y = page.rule(y);
     let quiet = cx.m.settings.notices.do_not_disturb;
     let all = [
         (Switch::Bluetooth, Icon::Bluetooth, "Bluetooth", m.net.bluetooth),
@@ -350,43 +348,60 @@ pub fn panel(cx: Cx) -> Page {
         (Switch::Microphone, if m.sound.quiet == Some(true) { Icon::MicrophoneOff } else { Icon::Microphone }, t("Micrófono", "Microphone"), m.sound.quiet.map(|q| !q)),
     ];
     for (i, (which, icon, name, on)) in all.into_iter().enumerate() {
-        page.part(rect(10.0 + i as f32 * 82.0, y, 82.0, 70.0), (icon, name, on), move |ui| {
+        page.part(rect(10.0 + i as f32 * 84.0, y, 76.0, 70.0), (icon, name, on), move |ui| {
             let th = ui.t;
-            let a = rect(15.0, 2.0, 52.0, 44.0);
+            // As wide as the cards below, so all edges line up.
+            let a = rect(0.0, 0.0, 76.0, 46.0);
             let lit = on == Some(true);
             let r = if lit { th.r.card } else { th.r.round };
             ui.p.fill(a, r, if lit { th.accent } else { th.fill });
-            ui.icon(
-                icon,
-                a,
-                18.0,
-                if lit {
-                    th.on_accent
-                } else if on.is_some() {
-                    th.text
-                } else {
-                    th.text.alpha(0.35)
-                },
-            );
-            ui.text(name, rect(0.0, 53.0, 82.0, 16.0), TextStyle::new(12.0, 400, if lit { th.text } else { th.dim }).center());
+            let ink = match on {
+                Some(true) => th.on_accent,
+                Some(false) => th.text,
+                None => th.text.alpha(0.35),
+            };
+            ui.icon(icon, a, 19.0, ink);
+            ui.text(name, rect(-4.0, 53.0, 84.0, 16.0), TextStyle::new(12.0, 400, if lit { th.text } else { th.dim }).center());
             if on.is_some() {
                 ui.zone(a, r, Act::Switch(which), name);
             }
         });
     }
-    y = page.rule(y + 70.0);
+    y + 70.0
+}
+
+/// First what goes on and off, then what can be heard, then what can be seen.
+pub fn panel(cx: Cx) -> Page {
+    let m = &cx.m.controls;
+    let mut page = Page::new(PANEL, 0.0);
+    let y = super::title(&mut page, t("Controles", "Controls").into(), Some(Tab::Look));
     let (icon, online, wireless, name) = (net_icon(&m.net), m.net.online, m.net.wireless, m.net.name.clone());
-    page.part(rect(10.0, y, 284.0, 36.0), (icon, name.clone()), move |ui| {
+    page.part(rect(110.0, 10.0, PANEL - 110.0 - 50.0, 32.0), (icon, name.clone()), move |ui| {
+        let (a, th) = (ui.area(), ui.t);
         let text = match (online, wireless) {
-            (false, _) => t("Sin conexión", "Not connected").to_string(),
-            (_, true) => name.clone(),
-            _ => t("Ethernet conectada", "Ethernet connected").to_string(),
+            (false, _) => t("Sin conexión", "Not connected"),
+            (_, true) => name.as_str(),
+            _ => "Ethernet",
         };
-        ui.icon(icon, rect(6.0, 9.0, 18.0, 18.0), 18.0, ui.t.text);
-        ui.text(&text, rect(34.0, 0.0, 248.0, 36.0), TextStyle::new(13.0, 400, ui.t.text));
+        let w = ui.p.measure(text, 13.0, 400).ceil().min(a.w - 26.0) + 1.0;
+        ui.icon(icon, rect(a.w - w - 24.0, 0.0, 18.0, a.h), 17.0, if online { th.dim } else { th.warn });
+        ui.text(text, rect(a.w - w, 0.0, w, a.h), TextStyle::new(13.0, 400, th.dim));
     });
-    page.part(rect(302.0, y, 36.0, 36.0), "settings", |ui| ui.round(Icon::Settings, ui.area(), 18.0, Act::Toggle(Panel::Settings), t("Ajustes", "Settings")));
-    page.h = y + 46.0;
+    let y = switches(cx, &mut page, y + 2.0);
+    let y = page.rule(y);
+    let y = super::heading(&mut page, y, t("Sonido", "Sound"));
+    let v = m.volume();
+    page.part(rect(10.0, y, PANEL - 20.0, 46.0), percent(v), move |ui| {
+        ui.slider(ui.area(), Slider { icon: volume_icon(v), art: None, label: t("Volumen", "Volume"), value: v, text: None }, Act::Volume);
+        ui.quiet(rect(0.0, 0.0, 46.0, 46.0), Act::Mute, t("Silenciar", "Mute"));
+    });
+    let mut y = sound(cx, &mut page, y + 54.0);
+    if !m.screens.is_empty() {
+        y = page.rule(y);
+        y = super::heading(&mut page, y, t("Brillo", "Brightness"));
+        y = screens(cx, &mut page, y);
+    }
+    page.h = y + 10.0;
     page
 }
 

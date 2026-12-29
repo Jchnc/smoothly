@@ -62,7 +62,8 @@ impl Carrier {
 
 /// Leave the ground and land again, `up` pixels high, squashed a little on both occasions.
 /// The centre point of the visual is where it stands.
-pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
+/// `y` is where that is.
+pub fn hop(v: &Visual, y: f32, up: f32, time: Duration) -> Result<()> {
     if time.is_zero() {
         return Ok(());
     }
@@ -77,7 +78,7 @@ pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
         a.SetDuration(span(time))?;
         v.StartAnimation(name, &a)
     };
-    move_through(h!("Offset.Y"), &[(0.08, 0.0, &fall), (0.36, -up, &rise), (0.64, 0.0, &fall), (0.80, -up * 0.16, &rise), (1.0, 0.0, &fall)])?;
+    move_through(h!("Offset.Y"), &[(0.08, y, &fall), (0.36, y - up, &rise), (0.64, y, &fall), (0.80, y - up * 0.16, &rise), (1.0, y, &fall)])?;
     move_through(h!("Scale.X"), &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
     move_through(h!("Scale.Y"), &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
 }

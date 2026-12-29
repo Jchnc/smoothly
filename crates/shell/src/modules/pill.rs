@@ -76,11 +76,14 @@ fn act(m: &Model, s: Shows) -> Act {
         Shows::Agent => Act::Toggle(Panel::Ai),
         Shows::Details => agent(m).map_or_else(newest, |a| Act::Agent(a.id.clone())),
         Shows::Note => newest(),
+        Shows::Timer => Act::Toggle(Panel::Calendar),
         _ => Act::Toggle(Panel::Music),
     }
 }
 
 const LEFT: f32 = 47.0;
+/// Around the cover, and around the sign of the timer.
+const RING: smoothly_core::Rect = rect(6.2, 6.2, 35.6, 35.6);
 
 pub fn page(cx: Cx) -> Page {
     let m = cx.m;
@@ -94,7 +97,7 @@ pub fn page(cx: Cx) -> Page {
         Shows::Agent => t("Un agente te espera", "An agent waits for you"),
         Shows::Note | Shows::Details => t("Notificación", "Notification"),
         Shows::Timer => t("Temporizador", "Timer"),
-        _ => t("Música y temporizador", "Music and timer"),
+        _ => t("Música", "Music"),
     };
     page.part(rect(6.0, 6.0, inner, 36.0), (open, act.clone()), move |ui| {
         let a = ui.area();
@@ -111,7 +114,10 @@ pub fn page(cx: Cx) -> Page {
         });
     };
     let words = |page: &mut Page<'_>, s: String, right: f32| {
-        page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - right, 36.0), s.clone(), move |ui| ui.text(&s, ui.area(), TextStyle::new(13.0, 500, ui.t.text)));
+        let (at, style) = (rect(6.0 + LEFT, 6.0, inner - LEFT - right, 36.0), TextStyle::new(13.0, 500, cx.t().text));
+        if !cx.pass(page, at, &s, style, true, None) {
+            page.part(at, s.clone(), move |ui| ui.text(&s, ui.area(), style));
+        }
     };
     // A label that asks to be pressed.
     let tag = |page: &mut Page<'_>, label: &'static str| -> f32 {
@@ -127,9 +133,9 @@ pub fn page(cx: Cx) -> Page {
             let v = m.controls.volume();
             sign(&mut page, super::controls::volume_icon(v));
             let n = (v * 100.0).round() as i32;
+            page.live.push((rect(6.0 + LEFT, 20.0, inner - LEFT - END - 36.0, 8.0), Live::Meter { share: v, hot: false }));
             page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - END, 36.0), n, move |ui| {
                 let a = ui.area();
-                ui.meter(rect(0.0, 14.0, a.w - 36.0, 8.0), v, ui.t.light);
                 ui.text(&n.to_string(), rect(a.w - 28.0, 0.0, 28.0, a.h), TextStyle::new(13.0, 500, ui.t.text).right());
             });
         }
@@ -177,24 +183,30 @@ pub fn page(cx: Cx) -> Page {
                     Some(c) => (super::notes::spaced(c), true),
                     None => (n.note.body.replace('\n', " "), false),
                 };
-                page.part(rect(6.0 + 50.0, 6.0, inner - 50.0 - right, 36.0), (title.clone(), body.clone()), move |ui| {
+                let w = inner - 50.0 - right;
+                let col = cx.t();
+                let long = !body.is_empty() && cx.pass(&mut page, rect(56.0, 7.0, w, 17.0), &title, TextStyle::new(13.0, 500, col.text), true, None);
+                let below = if strong { TextStyle::new(13.0, 500, col.text) } else { TextStyle::new(12.0, 400, col.dim) };
+                let passes = cx.pass(&mut page, rect(56.0, 24.0, w, 17.0), &body, below, true, None);
+                page.part(rect(6.0 + 50.0, 6.0, w, 36.0), (title.clone(), body.clone(), long, passes), move |ui| {
                     let w = ui.area().w;
                     if body.is_empty() {
                         return ui.text(&title, ui.area(), TextStyle::new(13.0, 500, ui.t.text));
                     }
-                    ui.text(&title, rect(0.0, 1.0, w, 17.0), TextStyle::new(13.0, 500, ui.t.text));
-                    let below = if strong { TextStyle::new(13.0, 500, ui.t.text) } else { TextStyle::new(12.0, 400, ui.t.dim) };
-                    ui.text(&body, rect(0.0, 18.0, w, 17.0), below);
+                    if !long {
+                        ui.text(&title, rect(0.0, 1.0, w, 17.0), TextStyle::new(13.0, 500, ui.t.text));
+                    }
+                    if !passes {
+                        ui.text(&body, rect(0.0, 18.0, w, 17.0), below);
+                    }
                 });
             }
         }
         Shows::Timer => {
             let (run, secs) = (m.timer.run, m.timer.seconds(m.media.now));
             let share = run.map_or(0.0, |r| r.left(m.media.now) as f32 / r.total.max(1) as f32);
-            page.part(rect(6.0, 6.0, 36.0, 36.0), (share * 500.0) as i32, move |ui| {
-                ui.p.ring(18.0, 18.0, 16.9, 1.8, share, ui.t.accent, ui.t.light.alpha(0.18));
-                ui.icon(Icon::Timer, ui.area(), 18.0, ui.t.text);
-            });
+            page.live.push((RING, Live::Ring { share, hot: false, width: 1.8 }));
+            page.part(rect(6.0, 6.0, 36.0, 36.0), "timer", move |ui| ui.icon(Icon::Timer, ui.area(), 18.0, ui.t.text));
             words(&mut page, lang::clock(secs), END + 84.0);
             if run.is_some_and(|r| r.since.is_none()) {
                 page.part(rect(6.0 + inner - 80.0 - END, 6.0, 80.0, 36.0), (), |ui| ui.text(t("en pausa", "paused"), ui.area(), TextStyle::new(13.0, 400, ui.t.dim).right()));
@@ -203,17 +215,15 @@ pub fn page(cx: Cx) -> Page {
         Shows::Music => {
             let (cover, share, there) = (m.media.cover(), m.media.share(), m.media.track.is_some());
             let which = cover.as_ref().map(|c| Rc::as_ptr(c) as usize);
-            page.part(rect(6.0, 6.0, 36.0, 36.0), (which, (share * 500.0) as i32, there), move |ui| {
-                if there {
-                    ui.p.ring(18.0, 18.0, 16.9, 1.8, share, ui.t.accent, ui.t.light.alpha(0.18));
-                }
-                match &cover {
-                    Some(c) => ui.p.image(c, rect(4.0, 4.0, 28.0, 28.0), 14.0, 1.0),
-                    None if there => super::media::no_cover(ui.p, ui.t, rect(4.0, 4.0, 28.0, 28.0), 14.0),
-                    None => {
-                        ui.p.fill(ui.area(), ui.t.r.button, ui.t.fill);
-                        ui.icon(Icon::Music, ui.area(), 18.0, ui.t.dim);
-                    }
+            if there {
+                page.live.push((RING, Live::Ring { share, hot: false, width: 1.8 }));
+            }
+            page.part(rect(6.0, 6.0, 36.0, 36.0), (which, there), move |ui| match &cover {
+                Some(c) => ui.p.image(c, rect(4.0, 4.0, 28.0, 28.0), 14.0, 1.0),
+                None if there => super::media::no_cover(ui.p, ui.t, rect(4.0, 4.0, 28.0, 28.0), 14.0),
+                None => {
+                    ui.p.fill(ui.area(), ui.t.r.button, ui.t.fill);
+                    ui.icon(Icon::Music, ui.area(), 18.0, ui.t.dim);
                 }
             });
             match &m.media.track {

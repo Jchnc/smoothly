@@ -16,14 +16,14 @@ pub fn island(cx: Cx) -> Page {
     let key = (&c.text, &c.detail, c.value.map(|v| (v * 24.0).round() as i32), c.hot);
     page.part(rect(ISLAND_PAD, ISLAND_PAD, w - 2.0 * ISLAND_PAD, BUTTON), key, move |ui| {
         let (a, t) = (ui.area(), ui.t);
-        let col = if c.hot { t.accent } else { t.light };
+        let col = if c.hot { t.warn } else { t.accent };
         if let Some(v) = c.value {
             let well = rect(14.0, 6.0, 12.0, 24.0);
             let full = (v * 24.0).round();
             ui.p.fill(well, t.r.upto(4.0), t.fill);
             ui.p.round_clip(well, t.r.upto(4.0), |p| p.fill(rect(well.x, well.bottom() - full, well.w, full), 0.0, col));
         }
-        let ink = if c.hot { t.accent } else { t.text };
+        let ink = if c.hot { t.warn } else { t.text };
         if two {
             ui.text(&c.text, rect(left, 3.0, words + 1.0, 16.0), TextStyle::new(13.0, 500, ink));
             ui.text(&c.detail, rect(left, 19.0, words + 1.0, 13.0), TextStyle::new(11.0, 400, t.dim));

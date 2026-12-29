@@ -176,6 +176,13 @@ pub fn monitor_of(h: isize) -> isize {
 pub fn foreground() -> isize {
     unsafe { id(GetForegroundWindow()) }
 }
+pub fn pid_of(h: isize) -> u32 {
+    pid(hwnd(h))
+}
+/// Is it the desktop or a taskbar of Windows?
+pub fn of_desktop(h: isize) -> bool {
+    matches!(class(hwnd(h)).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
 /// Does the program in front show a menu? `known` are the windows on the taskbar, which are none.
 pub fn menu_of(process: u32, known: impl Fn(isize) -> bool) -> bool {
     let h = foreground();

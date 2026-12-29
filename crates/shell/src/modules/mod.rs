@@ -17,8 +17,9 @@ pub mod switcher;
 pub mod timer;
 pub mod tray;
 
-use crate::act::{Act, Panel};
+use crate::act::{Act, Panel, Tab};
 use crate::icon::Icon;
+use crate::lang::t;
 use crate::ui::{Art, Page};
 use smoothly_compose::painter::Shared;
 use smoothly_compose::Bitmap;
@@ -151,6 +152,28 @@ impl<'a> Cx<'a> {
     pub fn open(&self, p: Panel) -> bool {
         self.m.panel == Some(p) && self.m.panel_on.is_none_or(|s| s == self.screen)
     }
+    /// Whether this is under the pointer.
+    pub fn over(&self, a: &Act) -> bool {
+        self.hot == Some(a)
+    }
+    /// Let a line pass by if it is too long for its place. `when`: it is worth it right now. Returns whether it
+    /// does, and then it must not be written there too.
+    pub fn pass(&self, page: &mut Page, at: Rect, text: &str, style: smoothly_compose::TextStyle, when: bool, laps: Option<i32>) -> bool {
+        let long = when && self.m.settings.look.marquee && self.wide(text, style.size, style.weight) > at.w;
+        if long {
+            let style = smoothly_compose::TextStyle { align: smoothly_compose::Align::Left, ..style };
+            page.passing.push(crate::ui::Passing { at, text: text.into(), style, scrolls: false, laps });
+        }
+        long
+    }
+    /// The same in the part that scrolls.
+    pub fn pass_scrolled(&self, page: &mut Page, at: Rect, text: &str, style: smoothly_compose::TextStyle, when: bool) -> bool {
+        let long = self.pass(page, at, text, style, when, None);
+        if let Some(p) = page.passing.last_mut().filter(|_| long) {
+            p.scrolls = true;
+        }
+        long
+    }
     pub fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.fonts.measure(s, size, weight, None).0.ceil()
     }
@@ -205,8 +228,10 @@ pub fn panel<'a>(cx: Cx<'a>, p: Panel) -> Page<'a> {
     }
 }
 /// The island a panel springs out of.
-pub fn home(p: Panel) -> Island {
+pub fn home(m: &Model, p: Panel) -> Island {
     match p {
+        // The settings can be opened from everywhere, and stay where that was.
+        Panel::Settings if m.options.from.is_some_and(|f| f != Panel::Settings) => home(m, m.options.from.unwrap_or(Panel::Controls)),
         Panel::Start => Island::Start,
         Panel::Music => Island::Pill,
         Panel::Performance => Island::Performance,
@@ -217,6 +242,14 @@ pub fn home(p: Panel) -> Island {
     }
 }
 
+/// What a panel is about, and the way to what can be set about it. Returns where things go on.
+fn title<'a>(page: &mut Page<'a>, name: String, tab: Option<Tab>) -> f32 {
+    page.part(rect(16.0, 10.0, page.w - 74.0, 32.0), name.clone(), move |ui| ui.text(&name, ui.area(), smoothly_compose::TextStyle::new(15.0, 600, ui.t.text)));
+    if let Some(tab) = tab {
+        page.part(rect(page.w - 42.0, 10.0, 32.0, 32.0), "settings", move |ui| ui.round(Icon::Settings, ui.area(), 18.0, Act::Settings(tab), t("Ajustes", "Settings")));
+    }
+    50.0
+}
 /// A heading within a panel.
 fn heading<'a>(page: &mut Page<'a>, y: f32, text: &'static str) -> f32 {
     page.part(rect(16.0, y, 200.0, 22.0), text, move |ui| ui.text(text, ui.area(), smoothly_compose::TextStyle::new(13.0, 500, ui.t.dim)));

@@ -75,6 +75,102 @@ impl Island {
     pub const ALL: [Island; 8] = [Island::Start, Island::Apps, Island::Pill, Island::Performance, Island::Ai, Island::Tray, Island::Controls, Island::Clock];
 }
 
+/// The islands of a screen from left to right, and which of them share one piece of glass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub islands: Vec<Island>,
+    pub joined: Vec<Vec<Island>>,
+}
+impl Row {
+    /// The pieces of glass from left to right, each with its islands. Only neighbours can share one.
+    /// `seen`: those that have something to show.
+    pub fn blocks(&self, seen: impl Fn(Island) -> bool) -> Vec<Vec<Island>> {
+        let mut out: Vec<Vec<Island>> = vec![];
+        for i in self.islands.iter().copied().filter(|i| seen(*i)) {
+            match out.last_mut().filter(|b| self.joined.iter().any(|j| j.contains(&i) && b.last().is_some_and(|l| j.contains(l)))) {
+                Some(b) => b.push(i),
+                None => out.push(vec![i]),
+            }
+        }
+        out
+    }
+    pub fn block(&self, i: Island) -> Vec<Island> {
+        self.blocks(|_| true).into_iter().find(|b| b.contains(&i)).unwrap_or_default()
+    }
+    /// Make one piece of the two that these are on.
+    pub fn join(&mut self, a: Island, b: Island) {
+        let mut all = self.block(a);
+        all.extend(self.block(b));
+        self.joined.iter_mut().for_each(|j| j.retain(|i| !all.contains(i)));
+        self.joined.push(all);
+        self.mend();
+    }
+    /// Cut between these neighbours.
+    pub fn cut(&mut self, a: Island, b: Island) {
+        let block = self.block(a);
+        let Some(at) = block.iter().position(|i| *i == b).filter(|at| *at > 0) else { return };
+        self.joined.iter_mut().for_each(|j| j.retain(|i| !block.contains(i)));
+        self.joined.push(block[..at].to_vec());
+        self.joined.push(block[at..].to_vec());
+        self.mend();
+    }
+    /// Give it glass of its own. One from the middle leaves the others together, so it goes behind them.
+    pub fn split(&mut self, i: Island) {
+        let block = self.block(i);
+        if i != block[0] {
+            self.islands.retain(|x| *x != i);
+            let last = block.iter().rfind(|x| **x != i).and_then(|l| self.islands.iter().position(|x| x == l));
+            self.islands.insert(last.map_or(0, |l| l + 1), i);
+        }
+        self.joined.iter_mut().for_each(|j| j.retain(|x| *x != i));
+        self.mend();
+    }
+    /// Show an island, or no longer. It comes back to where it belongs: to those it shared its glass with, or
+    /// else in front of the first that usually comes after it, but never between two that belong together.
+    fn toggle(&mut self, i: Island) {
+        if let Some(at) = self.islands.iter().position(|x| *x == i) {
+            // Without any there would be no way back.
+            if self.islands.len() > 1 {
+                self.islands.remove(at);
+            }
+            return;
+        }
+        let own = self.joined.iter().find(|j| j.contains(&i));
+        let friend = own.and_then(|j| self.islands.iter().rposition(|x| j.contains(x) && *x < i).map(|p| p + 1).or_else(|| self.islands.iter().position(|x| j.contains(x))));
+        let at = friend.unwrap_or_else(|| {
+            let mut at = 0;
+            for b in self.blocks(|_| true) {
+                if b[0] > i {
+                    break;
+                }
+                at += b.len();
+            }
+            at
+        });
+        self.islands.insert(at, i);
+    }
+    fn mend(&mut self) {
+        let mut seen = vec![];
+        let mut once = |i: &Island| {
+            !seen.contains(i) && {
+                seen.push(*i);
+                true
+            }
+        };
+        self.islands.retain(&mut once);
+        let mut seen = vec![];
+        for j in &mut self.joined {
+            j.retain(|i| {
+                !seen.contains(i) && {
+                    seen.push(*i);
+                    true
+                }
+            });
+        }
+        self.joined.retain(|j| j.len() > 1);
+    }
+}
+
 /// What the performance island can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,6 +206,8 @@ pub struct Look {
     pub speed: Pace,
     #[serde(deserialize_with = "lenient")]
     pub language: Language,
+    /// Whether words that are too long for their place pass by there.
+    pub marquee: bool,
     /// Empty: the typeface of Windows.
     pub font: String,
 }
@@ -124,6 +222,7 @@ impl Default for Look {
             motion: Default::default(),
             speed: Default::default(),
             language: Default::default(),
+            marquee: true,
             font: String::new(),
         }
     }
@@ -148,13 +247,18 @@ pub struct Bar {
     pub hidden: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     pub islands: Vec<Island>,
+    /// Those that share one piece of glass.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<Vec<Island>>,
+    /// Whether the app in front has its name beside its icon.
+    pub app_name: bool,
     /// What the performance island shows.
     #[serde(deserialize_with = "lenient")]
     pub stats: Vec<Stat>,
 }
 impl Default for Bar {
     fn default() -> Self {
-        Bar { gap: 8.0, pins: None, hidden: vec![], islands: Island::ALL.to_vec(), stats: Stat::USUAL.to_vec() }
+        Bar { gap: 8.0, pins: None, hidden: vec![], islands: Island::ALL.to_vec(), joined: vec![], app_name: true, stats: Stat::USUAL.to_vec() }
     }
 }
 
@@ -185,6 +289,8 @@ pub struct Monitor {
     /// Not there: the main screen has all islands, the others the apps and the clock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub islands: Option<Vec<Island>>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<Vec<Island>>,
     /// What to call it.
     pub name: String,
     /// The brightness it was given last, for those that cannot be asked or are darkened by us. 0 to 1.
@@ -280,17 +386,18 @@ impl Settings {
         if self.bar.islands.is_empty() {
             self.bar.islands = Island::ALL.to_vec();
         }
-        let once = |v: &mut Vec<Island>| {
-            let mut seen = vec![];
-            v.retain(|i| {
-                !seen.contains(i) && {
-                    seen.push(*i);
-                    true
-                }
-            });
+        let mend = |islands: &mut Vec<Island>, joined: &mut Vec<Vec<Island>>| {
+            let mut r = Row { islands: std::mem::take(islands), joined: std::mem::take(joined) };
+            r.mend();
+            (*islands, *joined) = (r.islands, r.joined);
         };
-        once(&mut self.bar.islands);
-        self.monitors.values_mut().filter_map(|m| m.islands.as_mut()).for_each(once);
+        mend(&mut self.bar.islands, &mut self.bar.joined);
+        for m in self.monitors.values_mut() {
+            match &mut m.islands {
+                Some(i) => mend(i, &mut m.joined),
+                None => m.joined.clear(),
+            }
+        }
         self.bar.stats.sort();
         self.bar.stats.dedup();
         if self.bar.stats.is_empty() {
@@ -301,32 +408,34 @@ impl Settings {
         }
         self.clock.place = self.clock.place.filter(|(lat, lon)| lat.abs() <= 90.0 && lon.abs() <= 180.0);
     }
-    /// The islands of a screen, from left to right.
+    /// What the bar of a screen is made of.
+    pub fn row(&self, screen: &str, primary: bool) -> Row {
+        match self.monitors.get(screen).and_then(|m| Some((m.islands.clone()?, m.joined.clone()))) {
+            Some((islands, joined)) => Row { islands, joined },
+            None if primary => Row { islands: self.bar.islands.clone(), joined: self.bar.joined.clone() },
+            None => Row { islands: vec![Island::Apps, Island::Clock], joined: vec![] },
+        }
+    }
     pub fn islands(&self, screen: &str, primary: bool) -> Vec<Island> {
-        match self.monitors.get(screen).and_then(|m| m.islands.clone()) {
-            Some(v) => v,
-            None if primary => self.bar.islands.clone(),
-            None => vec![Island::Apps, Island::Clock],
-        }
+        self.row(screen, primary).islands
     }
-    /// Show an island on a screen, or no longer. The last one stays: without any there would be no way back.
+    /// Show an island on a screen, or no longer. The last one stays.
     pub fn toggle_island(&mut self, screen: &str, primary: bool, i: Island) {
-        let mut now = self.islands(screen, primary);
-        match now.iter().position(|x| *x == i) {
-            Some(_) if now.len() == 1 => return,
-            Some(at) => drop(now.remove(at)),
-            // In front of the first one that usually comes after it.
-            None => now.insert(now.iter().position(|x| *x > i).unwrap_or(now.len()), i),
-        }
-        self.arrange_islands(screen, primary, now);
+        self.change_row(screen, primary, |r| r.toggle(i));
     }
-    /// Put these on a screen, in this order.
-    pub fn arrange_islands(&mut self, screen: &str, primary: bool, now: Vec<Island>) {
+    pub fn change_row(&mut self, screen: &str, primary: bool, change: impl FnOnce(&mut Row)) {
+        let before = self.row(screen, primary);
+        let mut now = before.clone();
+        change(&mut now);
+        if now == before {
+            return;
+        }
         let own = self.monitors.get(screen).is_some_and(|m| m.islands.is_some());
         if primary && !own {
-            self.bar.islands = now;
+            (self.bar.islands, self.bar.joined) = (now.islands, now.joined);
         } else {
-            self.monitors.entry(screen.into()).or_default().islands = Some(now);
+            let m = self.monitors.entry(screen.into()).or_default();
+            (m.islands, m.joined) = (Some(now.islands), now.joined);
         }
     }
     /// Show a number on the performance island, or no longer. The last one stays.
@@ -343,9 +452,11 @@ impl Settings {
     pub fn usual_islands(&mut self, screen: &str, primary: bool) {
         if let Some(m) = self.monitors.get_mut(screen) {
             m.islands = None;
+            m.joined.clear();
         }
         if primary {
             self.bar.islands = Island::ALL.to_vec();
+            self.bar.joined.clear();
         }
     }
     pub fn commands(&self) -> Vec<Command> {
@@ -383,6 +494,42 @@ mod tests {
         assert_eq!(s.islands("DISPLAY9", false), [Island::Clock, Island::Pill]);
     }
     #[test]
+    fn neighbours_share_glass_and_part_again() {
+        use Island::*;
+        let mut r = Row { islands: Island::ALL.to_vec(), joined: vec![] };
+        r.join(Performance, Ai);
+        r.join(Ai, Tray);
+        assert_eq!(r.block(Tray), [Performance, Ai, Tray]);
+        assert_eq!(r.blocks(|i| i != Ai)[3], [Performance, Tray]);
+        // From the middle it goes behind the others, which stay together.
+        let mut s = r.clone();
+        s.split(Ai);
+        assert_eq!((s.block(Performance), s.block(Ai)), (vec![Performance, Tray], vec![Ai]));
+        s.split(Tray);
+        assert_eq!(s.joined, Vec::<Vec<Island>>::new());
+        // One that is hidden comes back to its own, and no stranger gets between them.
+        r.toggle(Ai);
+        r.toggle(Ai);
+        assert_eq!(r.block(Ai), [Performance, Ai, Tray]);
+        r.join(Tray, Controls);
+        r.toggle(Clock);
+        r.toggle(Clock);
+        assert_eq!(r.islands, Island::ALL);
+        r.cut(Ai, Tray);
+        assert_eq!((r.block(Ai), r.block(Tray)), (vec![Performance, Ai], vec![Tray, Controls]));
+    }
+    #[test]
+    fn what_shares_glass_is_kept_for_each_screen() {
+        let mut s = Settings::default();
+        s.change_row("A", true, |r| r.join(Island::Controls, Island::Clock));
+        s.change_row("B", false, |r| r.join(Island::Apps, Island::Clock));
+        assert_eq!(s.bar.joined, [[Island::Controls, Island::Clock]]);
+        assert_eq!(s.row("B", false).joined, [[Island::Apps, Island::Clock]]);
+        assert_eq!(Settings::parse(&s.text()), s);
+        s.usual_islands("A", true);
+        assert!(s.bar.joined.is_empty());
+    }
+    #[test]
     fn islands_come_and_go_on_one_screen_only() {
         let mut s = Settings::default();
         s.toggle_island("A", true, Island::Ai);
@@ -400,9 +547,9 @@ mod tests {
     #[test]
     fn each_screen_keeps_its_own_order() {
         let mut s = Settings::default();
-        s.arrange_islands("B", false, vec![Island::Clock, Island::Apps]);
+        s.change_row("B", false, |r| r.islands = vec![Island::Clock, Island::Apps]);
         assert_eq!((s.islands("A", true), s.islands("B", false)), (Island::ALL.to_vec(), vec![Island::Clock, Island::Apps]));
-        s.arrange_islands("A", true, vec![Island::Clock, Island::Start]);
+        s.change_row("A", true, |r| r.islands = vec![Island::Clock, Island::Start]);
         assert_eq!(s.bar.islands, [Island::Clock, Island::Start]);
     }
     #[test]

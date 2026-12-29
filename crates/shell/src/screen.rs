@@ -7,10 +7,10 @@ use crate::place::{self, Bar, Room};
 use crate::sheet::{px, Sheet};
 use crate::ui::{Page, Zone};
 use crate::win;
-use smoothly_compose::glass::{fade, go};
+use smoothly_compose::glass::{fade, steer};
 use smoothly_compose::{Backdrop, Blob, Form, Gfx, Glass, GlassStyle, Shape, Skin, Thumbs};
 use smoothly_core::color::Color;
-use smoothly_core::settings::{GlassKind, Island};
+use smoothly_core::settings::{GlassKind, Island, Row};
 use smoothly_core::{layout, rect, Rect};
 use smoothly_motion::{Animated, Motion, Spring, Style};
 use smoothly_platform::taskbar::{self, Strip};
@@ -46,8 +46,9 @@ pub struct View<'v> {
     pub previews: Option<&'v str>,
     pub switcher: bool,
     pub menu: Option<&'v Menu>,
-    /// The order the islands have meanwhile, the one that is being carried, and where its left end is.
-    pub carried: Option<(&'v [Island], Island, f32)>,
+    /// The row there is meanwhile, the island by which it is being carried, and where the left end of its glass
+    /// is. Not there: it is about to become one with what is under it.
+    pub carried: Option<(&'v Row, Island, Option<f32>)>,
 }
 
 /// Something under the pointer, and where within its page that is.
@@ -105,15 +106,81 @@ struct Stage {
     skin: Skin,
 }
 
-/// The pill is glass of another kind: it changes its outline.
+/// One island: what is painted on it, and where that is within its glass.
+struct Isle {
+    island: Island,
+    sheet: Sheet,
+    at: Rect,
+    /// Its corner in pixels, on the way there.
+    now: [Animated; 2],
+}
+/// The glass of one island or of several.
+struct Plate {
+    on: Vec<Island>,
+    at: Rect,
+    body: Body,
+}
+enum Body {
+    Plain(Box<Glass>),
+    /// With the pill it is glass of another kind: it changes its outline.
+    Pill(Box<Pill>),
+}
 struct Pill {
     blob: Blob,
-    pill: Sheet,
     card: Sheet,
-    at: Rect,
     card_at: Rect,
     /// How far it still is from where it belongs, after the islands have moved.
     slide: Animated,
+}
+impl Plate {
+    fn root(&self) -> &ContainerVisual {
+        match &self.body {
+            Body::Plain(g) => &g.root,
+            Body::Pill(p) => &p.blob.root,
+        }
+    }
+    fn content(&self) -> &ContainerVisual {
+        match &self.body {
+            Body::Plain(g) => &g.content,
+            Body::Pill(p) => &p.blob.content,
+        }
+    }
+    fn pill(&self) -> Option<&Pill> {
+        match &self.body {
+            Body::Pill(p) => Some(p),
+            Body::Plain(_) => None,
+        }
+    }
+    /// How far all of it is from where its parts believe to be.
+    fn slide(&self, now: Instant) -> f32 {
+        self.pill().map_or(0.0, |p| p.slide.value(now))
+    }
+    fn style(&self, style: &GlassStyle, skin: &Skin) -> Result<()> {
+        match &self.body {
+            Body::Plain(g) => g.style(style, skin),
+            Body::Pill(p) => p.blob.style(style, skin),
+        }
+    }
+    fn press(&self, down: bool, motion: Motion) -> Result<()> {
+        let on = if down { motion.feedback() } else { motion.bounce() };
+        match &self.body {
+            Body::Plain(g) => g.press(down, on),
+            Body::Pill(p) => p.blob.press(down, on),
+        }
+    }
+    fn throb(&self, motion: Motion) -> Result<()> {
+        match &self.body {
+            Body::Plain(g) => g.throb(motion.bounce()),
+            Body::Pill(p) => p.blob.throb(motion.bounce()),
+        }
+    }
+}
+/// The smallest box around all of these.
+fn around(all: impl Iterator<Item = Rect>) -> Option<Rect> {
+    all.reduce(|a, b| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        rect(x, y, a.right().max(b.right()) - x, a.bottom().max(b.bottom()) - y)
+    })
 }
 
 pub struct Screen {
@@ -129,8 +196,8 @@ pub struct Screen {
     bars: ContainerVisual,
     panels: ContainerVisual,
     stage: Stage,
-    islands: Vec<(Island, Surface)>,
-    pill: Option<Pill>,
+    isles: Vec<Isle>,
+    plates: Vec<Plate>,
     /// Kept when they close, so the next time only what has changed is painted.
     kept: Vec<(Panel, Surface)>,
     panel: Option<Panel>,
@@ -193,8 +260,8 @@ impl Screen {
             bars,
             panels,
             stage: Stage { gfx: gfx.clone(), k, overlay: (m.w as f32, m.h as f32), style, skin: crate::look::skin(&model.theme) },
-            islands: vec![],
-            pill: None,
+            isles: vec![],
+            plates: vec![],
             kept: vec![],
             panel: None,
             previews: None,
@@ -229,12 +296,12 @@ impl Screen {
             self.dress = dress;
             self.stage.skin = crate::look::skin(&m.theme);
             let (style, skin) = (&self.stage.style, &self.stage.skin);
-            let all = self.islands.iter().map(|s| &s.1).chain(self.kept.iter().map(|s| &s.1)).chain(&self.previews).chain(&self.switcher).chain(&self.menu);
+            let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu);
             for s in all {
                 s.glass.style(style, skin)?;
             }
-            if let Some(p) = &self.pill {
-                p.blob.style(style, skin)?;
+            for p in &self.plates {
+                p.style(style, skin)?;
             }
         }
         if self.room.gap != m.settings.bar.gap {
@@ -312,9 +379,9 @@ impl Screen {
     pub fn update(&mut self, v: View) -> Result<()> {
         let gfx = self.stage.gfx.clone();
         let cx = Cx { m: v.m, fonts: &gfx.shared, hot: v.hot, screen: self.m.id, room: self.room.w, tall: self.room.h };
-        let own = v.m.settings.islands(&self.m.name, self.m.primary);
+        let own = v.m.settings.row(&self.m.name, self.m.primary);
         let mut bar = place::bar(cx, self.room, v.carried.map_or(&own, |c| c.0));
-        if let Some((_, i, x)) = v.carried {
+        if let Some((_, i, Some(x))) = v.carried {
             bar.carry(i, x);
         }
         self.carried = v.carried.map(|c| c.1);
@@ -323,7 +390,7 @@ impl Screen {
             self.grow_window();
         }
         self.bar(cx, &bar, motion)?;
-        self.pill(cx, &bar, motion)?;
+        self.card(cx, motion)?;
         self.panel(cx, &bar, v.panel, v.motion)?;
         self.previews(cx, &bar, v.previews, v.motion)?;
         self.switcher(cx, v.switcher, v.motion)?;
@@ -346,73 +413,163 @@ impl Screen {
     }
 
     fn bar(&mut self, cx: Cx, bar: &Bar, motion: Motion) -> Result<()> {
-        let (t, k) = (cx.t(), self.k);
-        let here = |i: Island| bar.islands.iter().any(|b| b.0 == i);
-        for (_, s) in self.islands.extract_if(.., |i| !here(i.0)) {
-            self.bars.Children()?.Remove(&s.glass.root)?;
+        let (t, k, now) = (cx.t(), self.k, Instant::now());
+        let kids = self.bars.Children()?;
+        // Where everything can be seen right now, whatever glass it is on.
+        let seen: Vec<(Island, Rect)> = self
+            .isles
+            .iter()
+            .map(|i| {
+                let slide = self.plates.iter().find(|p| p.on.contains(&i.island)).map_or(0.0, |p| p.slide(now));
+                (i.island, rect(i.now[0].value(now) + slide, i.now[1].value(now), i.at.w * k, i.at.h * k))
+            })
+            .collect();
+        for i in self.isles.extract_if(.., |i| bar.find(i.island).is_none()) {
+            i.sheet.root.Parent()?.Children()?.Remove(&i.sheet.root)?;
         }
-        for (i, at, page) in bar.islands.iter().filter(|b| b.0 != Island::Pill) {
-            let known = self.islands.iter().position(|s| s.0 == *i);
-            let n = match known {
-                Some(n) => n,
+        let mut old = std::mem::take(&mut self.plates);
+        for (on, at) in &bar.plates {
+            let pill = on.contains(&Island::Pill);
+            let known = old.iter().position(|p| p.pill().is_some() == pill && p.on.iter().any(|i| on.contains(i)));
+            let mut plate = match known {
+                Some(n) => old.remove(n),
                 None => {
-                    self.islands.push((*i, Surface::new(&self.stage, &self.bars, cx.m, 0.0)?));
-                    self.islands.len() - 1
+                    let body = if pill { Body::Pill(Box::new(self.blob(on, *at, bar, cx)?)) } else { Body::Plain(Box::new(self.plain()?)) };
+                    let p = Plate { on: vec![], at: *at, body };
+                    p.style(&self.stage.style, &self.stage.skin)?;
+                    kids.InsertAtTop(p.root())?;
+                    p
                 }
             };
-            let s = &mut self.islands[n].1;
-            s.sheet.lively = !motion.reduced;
-            s.sheet.update(page, t, k)?;
-            let pace = if self.carried == Some(*i) { motion.feedback() } else { motion.follow() };
-            s.go(k, *at, t.r.island, pace.filter(|_| known.is_some()))?;
-            if known.is_none() {
-                s.glass.fade_in(motion.popover())?;
+            let others = plate.on != *on;
+            let grown = known.is_some() && on.len() > plate.on.len();
+            let was = plate.on.len();
+            // Glass that has just been divided, or made one of two, begins as large as what is on it.
+            let from = around(seen.iter().filter(|s| on.contains(&s.0)).map(|s| s.1)).filter(|_| others);
+            let carried = self.carried.is_some_and(|c| on.contains(&c));
+            let pace = (if carried { motion.feedback() } else { motion.follow() }).filter(|_| known.is_some() || from.is_some());
+            let form = pill.then(|| self.form(bar, *at, cx));
+            let mut shift = 0.0;
+            match &mut plate.body {
+                Body::Plain(g) => {
+                    let radius = t.r.island * k;
+                    if let Some(from) = from {
+                        g.move_to(Shape { rect: from, radius }, None)?;
+                    }
+                    g.move_to(Shape { rect: px(*at, k), radius }, pace)?;
+                    if known.is_none() {
+                        // What was there before does not come into being, it only gets glass of its own.
+                        if from.is_some() {
+                            g.show()?;
+                        } else {
+                            g.fade_in(motion.popover())?;
+                        }
+                    }
+                }
+                Body::Pill(p) => {
+                    let Some(form) = form else { continue };
+                    // The outline is made for its new place, and all of it glides there like the islands around it.
+                    let last = p.blob.form();
+                    let slide = p.slide.value(now) + last.pill.x - form.pill.x;
+                    shift = slide;
+                    let start = match from {
+                        Some(f) => rect(f.x - slide, form.bar.y, f.w, form.bar.h),
+                        None => last.bar.offset(form.pill.x - last.pill.x, form.bar.y - last.bar.y),
+                    };
+                    p.blob.reform(form, pace.map(|s| (Form { bar: start, ..form }, s)))?;
+                    if last.pill.x != form.pill.x {
+                        p.slide.set(slide);
+                        steer(&p.blob.root, h!("Offset.X"), &mut p.slide, 0.0, pace, now)?;
+                    }
+                }
             }
+            let content = plate.content().Children()?;
+            for (island, at, page) in bar.islands.iter().filter(|b| on.contains(&b.0)) {
+                let to = px(*at, k);
+                let n = match self.isles.iter().position(|i| i.island == *island) {
+                    Some(n) => n,
+                    None => {
+                        let sheet = Sheet::new(&self.stage.gfx, t, k)?;
+                        let now = [Animated::new(to.x), Animated::new(to.y)];
+                        put_at(&sheet.root, to)?;
+                        self.isles.push(Isle { island: *island, sheet, at: *at, now });
+                        self.isles.len() - 1
+                    }
+                };
+                let isle = &mut self.isles[n];
+                isle.sheet.motion = motion;
+                if *island == Island::Pill {
+                    isle.sheet.update(&modules::pill::page(cx), t, k)?;
+                } else {
+                    isle.sheet.update(page, t, k)?;
+                }
+                if !plate.on.contains(island) {
+                    // It comes from other glass, or from nowhere.
+                    if let Ok(p) = isle.sheet.root.Parent() {
+                        p.Children()?.Remove(&isle.sheet.root)?;
+                    }
+                    content.InsertAtTop(&isle.sheet.root)?;
+                    if known.is_some() && !seen.iter().any(|s| s.0 == *island) {
+                        fade(&isle.sheet.root, Some(0.0), 1.0, motion.popover(), Duration::ZERO)?;
+                    }
+                }
+                // In glass that slides as a whole it only has to go the rest of the way.
+                if let Some((_, s)) = seen.iter().find(|s| s.0 == *island).filter(|_| pill || others) {
+                    let x = s.x - shift;
+                    if (x - isle.now[0].value(now)).abs() > 0.01 {
+                        isle.now[0].set(x);
+                    }
+                }
+                for (n, (name, to)) in [(h!("Offset.X"), to.x), (h!("Offset.Y"), to.y)].into_iter().enumerate() {
+                    if others || isle.now[n].target() != to || pill {
+                        let pace = pace.filter(|_| !(pill && n == 1));
+                        steer(&isle.sheet.root, name, &mut isle.now[n], to, pace, now)?;
+                    }
+                }
+                isle.at = *at;
+            }
+            (plate.on, plate.at) = (on.clone(), *at);
+            if grown && was > 0 && !motion.reduced {
+                plate.throb(motion)?;
+            }
+            self.plates.push(plate);
+        }
+        // Their islands have gone, or are on other glass by now.
+        for p in old {
+            kids.Remove(p.root())?;
         }
         Ok(())
     }
-
-    fn form(&self, at: Rect, cx: Cx) -> Form {
-        let k = self.k;
-        let f = place::form(at, self.room.gap, cx.t());
-        Form { pill: px(f.pill, k), wide: (f.wide * k).round(), gap: (f.gap * k).round(), pill_radius: f.pill_radius * k, card_radius: f.card_radius * k }
+    fn plain(&self) -> Result<Glass> {
+        let glass = Glass::new(&self.stage.gfx, self.stage.overlay)?;
+        glass.set_anchor(0.0, 1.0)?;
+        Ok(glass)
     }
-    fn pill(&mut self, cx: Cx, bar: &Bar, motion: Motion) -> Result<()> {
+    fn blob(&self, on: &[Island], at: Rect, bar: &Bar, cx: Cx) -> Result<Pill> {
+        debug_assert!(on.contains(&Island::Pill));
+        let blob = Blob::new(&self.stage.gfx, self.stage.overlay, self.form(bar, at, cx))?;
+        let card = Sheet::new(&self.stage.gfx, cx.t(), self.k)?;
+        blob.content.Children()?.InsertAtBottom(&card.root)?;
+        card.root.SetOpacity(0.0)?;
+        Ok(Pill { blob, card, card_at: Rect::default(), slide: Animated::new(0.0) })
+    }
+    /// The shape of the glass with the pill.
+    fn form(&self, bar: &Bar, plate: Rect, cx: Cx) -> Form {
+        let k = self.k;
+        let f = place::form(bar.find(Island::Pill).unwrap_or(plate), plate, self.room.gap, cx.t());
+        Form { pill: px(f.pill, k), bar: px(f.bar, k), wide: (f.wide * k).round(), gap: (f.gap * k).round(), pill_radius: f.pill_radius * k, card_radius: f.card_radius * k }
+    }
+    /// The notifications that grow out of the pill.
+    fn card(&mut self, cx: Cx, motion: Motion) -> Result<()> {
         let (t, k) = (cx.t(), self.k);
-        let Some(at) = bar.find(Island::Pill) else {
-            if let Some(p) = self.pill.take() {
-                self.bars.Children()?.Remove(&p.blob.root)?;
-            }
+        let Some(at) = self.at(Id::Island(Island::Pill)) else { return Ok(()) };
+        let gap = self.room.gap;
+        let Some(p) = self.plates.iter_mut().find_map(|p| match &mut p.body {
+            Body::Pill(p) => Some(p),
+            Body::Plain(_) => None,
+        }) else {
             return Ok(());
         };
-        let form = self.form(at, cx);
-        if self.pill.is_none() {
-            let blob = Blob::new(&self.stage.gfx, self.stage.overlay, form)?;
-            blob.style(&self.stage.style, &self.stage.skin)?;
-            let (pill, card) = (Sheet::new(&self.stage.gfx, t, k)?, Sheet::new(&self.stage.gfx, t, k)?);
-            blob.content.Children()?.InsertAtTop(&card.root)?;
-            blob.content.Children()?.InsertAtTop(&pill.root)?;
-            card.root.SetOpacity(0.0)?;
-            self.bars.Children()?.InsertAtTop(&blob.root)?;
-            self.pill = Some(Pill { blob, pill, card, at, card_at: Rect::default(), slide: Animated::new(0.0) });
-        }
-        let Some(p) = &mut self.pill else { return Ok(()) };
-        // The outline jumps to its new place, and all of it glides there like the islands around it.
-        let was = p.blob.form().pill.x;
-        let pace_x = if self.carried == Some(Island::Pill) { motion.feedback() } else { motion.follow() };
-        p.blob.reform(form)?;
-        if was != form.pill.x {
-            let now = Instant::now();
-            let from = p.slide.value(now) + was - form.pill.x;
-            p.slide.set(from);
-            p.slide.go(now, 0.0, pace_x);
-            go(&p.blob.root, h!("Offset.X"), Some(from), 0.0, pace_x, Duration::ZERO)?;
-        }
-        p.at = at;
-        p.pill.lively = !motion.reduced;
-        p.pill.update(&modules::pill::page(cx), t, k)?;
-        put_at(&p.pill.root, px(at, k))?;
-
         let page = notes::card(cx);
         let open = p.blob.open();
         // The outline is worked out for a lively pace; calm is a little slower.
@@ -424,8 +581,9 @@ impl Screen {
         });
         match page {
             Some(page) => {
+                p.card.motion = motion;
                 p.card.update(&page, t, k)?;
-                let r = rect(at.cx() - page.w / 2.0, at.y - self.room.gap - page.h, page.w, page.h);
+                let r = rect(at.cx() - page.w / 2.0, at.y - gap - page.h, page.w, page.h);
                 p.card_at = r;
                 put_at(&p.card.root, px(r, k))?;
                 p.blob.grow((page.h * k).round(), pace, k)?;
@@ -443,8 +601,8 @@ impl Screen {
     }
 
     /// The shape a panel comes out of and goes back into: that of its island, right above it.
-    fn seed(&self, bar: &Bar, p: Panel, at: Rect) -> Rect {
-        let i = bar.find(modules::home(p)).unwrap_or(rect(at.cx() - 60.0, 0.0, 120.0, 0.0));
+    fn seed(&self, bar: &Bar, home: Island, at: Rect) -> Rect {
+        let i = bar.find(home).unwrap_or(rect(at.cx() - 60.0, 0.0, 120.0, 0.0));
         let w = i.w.min(at.w);
         rect((i.cx() - w / 2.0).clamp(at.x, at.right() - w), at.bottom() - i.h.max(48.0), w, i.h.max(48.0))
     }
@@ -452,7 +610,7 @@ impl Screen {
         let (t, k) = (cx.t(), self.k);
         if let Some(old) = self.panel.filter(|o| Some(*o) != to) {
             if let Some(n) = self.kept.iter().position(|s| s.0 == old) {
-                let seed = self.seed(bar, old, self.kept[n].1.at);
+                let seed = self.seed(bar, modules::home(cx.m, old), self.kept[n].1.at);
                 let s = &self.kept[n].1;
                 s.glass.move_to(Shape { rect: px(seed, k), radius: t.r.island * k }, motion.retreat())?;
                 s.glass.fade_out(motion.popover())?;
@@ -463,16 +621,18 @@ impl Screen {
         let Some(p) = to else { return Ok(()) };
         self.prepare(cx.m, p)?;
         let page = modules::panel(cx, p);
-        let at = place::panel(bar, self.room, p, (page.w, page.h));
-        let seed = self.seed(bar, p, at);
+        let home = modules::home(cx.m, p);
+        let at = place::panel(bar, self.room, home, (page.w, page.h));
+        let seed = self.seed(bar, home, at);
         let Some((_, s)) = self.kept.iter_mut().find(|s| s.0 == p) else { return Ok(()) };
-        s.sheet.lively = !motion.reduced;
+        s.sheet.motion = motion;
         if opens {
             s.sheet.rewind();
             s.sheet.light(None, motion)?;
         }
         s.sheet.update(&page, t, k)?;
         if opens {
+            s.sheet.enter()?;
             let kids = self.panels.Children()?;
             kids.Remove(&s.glass.root)?;
             kids.InsertAtTop(&s.glass.root)?;
@@ -496,6 +656,7 @@ impl Screen {
             *slot = Some(Surface::new(stage, parent, cx.m, 0.5)?);
         }
         let Some(s) = slot else { return Ok(vec![]) };
+        s.sheet.motion = motion;
         s.sheet.update(&page, cx.t(), stage.k)?;
         let there = s.glass.visible();
         if !there {
@@ -570,13 +731,12 @@ impl Screen {
             let r = px(r, k);
             (r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (q * k) as i32)
         };
-        let mut v: Vec<_> = self.islands.iter().map(|(_, s)| one(s.at, t.r.island)).collect();
-        if let Some(p) = &self.pill {
-            v.push(one(p.at, t.r.island));
+        let mut v: Vec<_> = self.plates.iter().map(|p| one(p.at, t.r.island)).collect();
+        if let (Some(p), Some(at)) = (self.the_pill(), self.at(Id::Island(Island::Pill))) {
             if p.blob.open() {
                 v.push(one(p.card_at, t.r.panel));
                 // The way from one to the other belongs to it too.
-                v.push(one(rect(p.at.x, p.card_at.bottom() - 1.0, p.at.w, self.room.gap + 2.0), 0.0));
+                v.push(one(rect(at.x, p.card_at.bottom() - 1.0, at.w, self.room.gap + 2.0), 0.0));
             }
         }
         if let Some((_, s)) = self.panel.and_then(|p| self.kept.iter().find(|s| s.0 == p)) {
@@ -600,14 +760,16 @@ impl Screen {
         self.boxes = v;
     }
 
+    fn the_pill(&self) -> Option<&Pill> {
+        self.plates.iter().find_map(|p| p.pill())
+    }
     fn sheets(&self) -> impl Iterator<Item = (Id, Rect, &Sheet)> {
         let top = [(Id::Menu, &self.menu), (Id::Switcher, &self.switcher), (Id::Previews, &self.previews)]
             .into_iter()
             .filter_map(|(i, s)| s.as_ref().filter(|s| s.glass.visible()).map(|s| (i, s.at, &s.sheet)));
         let panel = self.panel.and_then(|p| self.kept.iter().find(|s| s.0 == p)).map(|s| (Id::Panel, s.1.at, &s.1.sheet));
-        let card = self.pill.as_ref().filter(|p| p.blob.open()).map(|p| (Id::Card, p.card_at, &p.card));
-        let pill = self.pill.as_ref().map(|p| (Id::Island(Island::Pill), p.at, &p.pill));
-        top.chain(panel).chain(card).chain(pill).chain(self.islands.iter().map(|(i, s)| (Id::Island(*i), s.at, &s.sheet)))
+        let card = self.the_pill().filter(|p| p.blob.open()).map(|p| (Id::Card, p.card_at, &p.card));
+        top.chain(panel).chain(card).chain(self.isles.iter().map(|i| (Id::Island(i.island), i.at, &i.sheet)))
     }
     fn sheet_mut(&mut self, id: Id) -> Option<&mut Sheet> {
         match id {
@@ -615,23 +777,32 @@ impl Screen {
             Id::Switcher => self.switcher.as_mut().map(|s| &mut s.sheet),
             Id::Previews => self.previews.as_mut().map(|s| &mut s.sheet),
             Id::Panel => self.panel.and_then(|p| self.kept.iter_mut().find(|s| s.0 == p)).map(|s| &mut s.1.sheet),
-            Id::Card => self.pill.as_mut().map(|p| &mut p.card),
-            Id::Island(Island::Pill) => self.pill.as_mut().map(|p| &mut p.pill),
-            Id::Island(i) => self.islands.iter_mut().find(|s| s.0 == i).map(|s| &mut s.1.sheet),
+            Id::Card => self.plates.iter_mut().find_map(|p| match &mut p.body {
+                Body::Pill(p) => Some(&mut p.card),
+                Body::Plain(_) => None,
+            }),
+            Id::Island(i) => self.isles.iter_mut().find(|s| s.island == i).map(|s| &mut s.sheet),
         }
     }
-    /// Lay an island above the others.
+    /// Lay the glass with an island above the others.
     pub fn lift(&self, i: Island) -> Result<()> {
-        let glass = match i {
-            Island::Pill => self.pill.as_ref().map(|p| &p.blob.root),
-            _ => self.islands.iter().find(|s| s.0 == i).map(|s| &s.1.glass.root),
-        };
-        if let Some(g) = glass {
+        if let Some(p) = self.plates.iter().find(|p| p.on.contains(&i)) {
             let kids = self.bars.Children()?;
-            kids.Remove(g)?;
-            kids.InsertAtTop(g)?;
+            kids.Remove(p.root())?;
+            kids.InsertAtTop(p.root())?;
         }
         Ok(())
+    }
+    /// Where the glass with an island is, and all that is on it.
+    pub fn plate(&self, i: Island) -> Option<(&[Island], Rect)> {
+        self.plates.iter().find(|p| p.on.contains(&i)).map(|p| (p.on.as_slice(), p.at))
+    }
+    pub fn isles(&self) -> impl Iterator<Item = (Island, Rect)> + '_ {
+        self.isles.iter().map(|i| (i.island, i.at))
+    }
+    /// Let the icon of an app hop on the bar.
+    pub fn hop(&mut self, act: &Act) -> Result<()> {
+        self.isles.iter_mut().try_for_each(|i| i.sheet.hop(act))
     }
     /// A point of the desktop in units of this screen.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
@@ -679,6 +850,11 @@ impl Screen {
         self.sheets().try_for_each(|(id, _, s)| s.light(on.filter(|h| h.id == id).map(|h| &h.zone), motion))
     }
     pub fn press(&self, id: Id, down: bool, motion: Motion) -> Result<()> {
+        if let Id::Island(i) = id {
+            if let Some(p) = self.plates.iter().find(|p| p.on.contains(&i)) {
+                p.press(down, motion)?;
+            }
+        }
         self.sheets().find(|s| s.0 == id).map_or(Ok(()), |s| s.2.press(down, motion))
     }
     /// Turn the wheel at a point. Returns whether something scrolls there.
@@ -730,8 +906,8 @@ impl Screen {
         // whenever anything behind it changes.
         let open = self.panel.is_some() || [&self.previews, &self.switcher, &self.menu].into_iter().flatten().any(|s| s.glass.visible());
         let moving = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu).any(|s| s.glass.leaving());
-        let blob = self.pill.as_ref().is_some_and(|p| p.blob.open());
-        let sinking = self.pill.as_ref().is_some_and(|p| !p.blob.settled());
+        let blob = self.the_pill().is_some_and(|p| p.blob.open());
+        let sinking = self.the_pill().is_some_and(|p| !p.blob.settled());
         if !open && !blob && self.show_h == self.m.h {
             if moving || sinking {
                 soon(now + Duration::from_millis(60));

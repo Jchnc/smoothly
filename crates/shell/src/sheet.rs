@@ -1,13 +1,15 @@
 //! A page on screen: one picture for each part, painted again only when what it shows has changed.
 use crate::act::Act;
-use crate::ui::{Live, Page, Ui, Zone};
-use smoothly_compose::glass::go;
-use smoothly_compose::live::{Columns, Dance, Flow};
-use smoothly_compose::parts::{Caret, Frame};
+use crate::ui::{Live, Page, Passing, Ui, Zone, TRACK};
+use smoothly_compose::glass::{fade, go, put, scale};
+use smoothly_compose::live::{Columns, Dance, Flow, Meter, Ring};
+use smoothly_compose::parts::{Caret, Frame, Marquee};
+use smoothly_compose::play;
 use smoothly_compose::{Gfx, Layer};
 use smoothly_core::theme::Theme;
 use smoothly_core::{rect, Rect};
 use smoothly_motion::Motion;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 use windows::core::*;
@@ -32,6 +34,9 @@ struct Slot {
     at: Rect,
     key: u64,
     scrolls: bool,
+    ground: bool,
+    /// It has come in on a spring, and a spring only gives way to another animation.
+    flown: bool,
     zones: Vec<Zone>,
 }
 enum Moving {
@@ -39,6 +44,10 @@ enum Moving {
     Flow(Flow),
     Columns(Columns),
     Caret(Caret),
+    Ring(Ring),
+    Meter(Meter),
+    /// A thumb or a knob.
+    Slab(Frame),
 }
 struct Mover {
     at: Rect,
@@ -52,6 +61,9 @@ impl Moving {
             Moving::Flow(f) => f.visual.cast(),
             Moving::Columns(c) => c.visual.cast(),
             Moving::Caret(c) => c.visual.cast(),
+            Moving::Ring(r) => r.visual.cast(),
+            Moving::Meter(m) => m.visual.cast(),
+            Moving::Slab(f) => f.visual.cast(),
         }
     }
 }
@@ -59,20 +71,24 @@ impl Moving {
 pub struct Sheet {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
+    ground: ContainerVisual,
+    under: ContainerVisual,
     still: ContainerVisual,
     moving: ContainerVisual,
     view: ContainerVisual,
     scroller: ContainerVisual,
     slots: Vec<Slot>,
     movers: Vec<Mover>,
+    passing: Vec<(Passing, Marquee)>,
+    /// The part that has come closer to the pointer.
+    near: Cell<Option<usize>>,
     glow: Frame,
     k: f32,
     size: (f32, f32),
     window: Option<(Rect, f32)>,
     scrolled: f32,
     look: Option<Theme>,
-    /// Whether things that move by themselves may do so.
-    pub lively: bool,
+    pub motion: Motion,
     /// How many parts were painted in all, for measuring.
     pub painted: u64,
 }
@@ -82,21 +98,45 @@ impl Sheet {
         let c = &gfx.compositor;
         let make = || c.CreateContainerVisual();
         let (root, still, moving, view, scroller) = (make()?, make()?, make()?, make()?, make()?);
+        let (ground, under) = (make()?, make()?);
         let glow = Frame::new(gfx, (1.0, 1.0), 0.0, t.hover)?;
         view.SetClip(&c.CreateInsetClip()?)?;
         view.Children()?.InsertAtTop(&scroller)?;
         let kids = root.Children()?;
+        kids.InsertAtTop(&ground)?;
+        kids.InsertAtTop(&under)?;
         kids.InsertAtTop(&still)?;
         kids.InsertAtTop(&view)?;
         kids.InsertAtTop(&moving)?;
         kids.InsertAtTop(&glow.visual)?;
-        Ok(Sheet { gfx: gfx.clone(), root, still, moving, view, scroller, slots: vec![], movers: vec![], glow, k, size: (0.0, 0.0), window: None, scrolled: 0.0, look: None, lively: true, painted: 0 })
+        Ok(Sheet {
+            gfx: gfx.clone(),
+            root,
+            ground,
+            under,
+            still,
+            moving,
+            view,
+            scroller,
+            slots: vec![],
+            movers: vec![],
+            passing: vec![],
+            near: Cell::new(None),
+            glow,
+            k,
+            size: (0.0, 0.0),
+            window: None,
+            scrolled: 0.0,
+            look: None,
+            motion: Motion::default(),
+            painted: 0,
+        })
     }
-    fn home(&self, scrolls: bool) -> &ContainerVisual {
-        if scrolls {
-            &self.scroller
-        } else {
-            &self.still
+    fn home(&self, scrolls: bool, ground: bool) -> &ContainerVisual {
+        match (scrolls, ground) {
+            (true, _) => &self.scroller,
+            (_, true) => &self.ground,
+            _ => &self.still,
         }
     }
     /// Where a part goes within its container, in pixels.
@@ -135,14 +175,14 @@ impl Sheet {
         self.scroll_to(self.scrolled, None)?;
         let mut any = false;
         for (i, part) in page.parts.iter().enumerate() {
-            let old = self.slots.get(i).map(|s| s.scrolls);
-            if old != Some(part.scrolls) {
+            let old = self.slots.get(i).map(|s| (s.scrolls, s.ground));
+            if old != Some((part.scrolls, part.ground)) {
                 if let Some(s) = self.slots.get(i) {
-                    self.home(s.scrolls).Children()?.Remove(&s.layer.visual)?;
+                    self.home(s.scrolls, s.ground).Children()?.Remove(&s.layer.visual)?;
                 }
                 let layer = self.gfx.layer()?;
-                self.home(part.scrolls).Children()?.InsertAtTop(&layer.visual)?;
-                let slot = Slot { layer, at: Rect::default(), key: 0, scrolls: part.scrolls, zones: vec![] };
+                self.home(part.scrolls, part.ground).Children()?.InsertAtTop(&layer.visual)?;
+                let slot = Slot { layer, at: Rect::default(), key: 0, scrolls: part.scrolls, ground: part.ground, flown: false, zones: vec![] };
                 if i < self.slots.len() {
                     self.slots[i] = slot;
                 } else {
@@ -154,6 +194,9 @@ impl Sheet {
             let resized = (s.at.w, s.at.h) != (part.at.w, part.at.h);
             if s.at != part.at || anew || moved {
                 s.layer.visual.SetOffset(v3(to.x - EDGE, to.y - EDGE))?;
+                if std::mem::take(&mut s.flown) {
+                    put(&s.layer.visual, h!("Offset.Y"), to.y - EDGE)?;
+                }
             }
             if s.key != part.key || resized || anew || s.layer.stale() {
                 s.zones.clear();
@@ -169,13 +212,46 @@ impl Sheet {
             (s.at, s.key) = (part.at, part.key);
         }
         for s in self.slots.split_off(page.parts.len().min(self.slots.len())) {
-            self.home(s.scrolls).Children()?.Remove(&s.layer.visual)?;
+            self.home(s.scrolls, s.ground).Children()?.Remove(&s.layer.visual)?;
         }
         self.movers(page, t, anew)?;
+        self.passers(page, k, anew)?;
         Ok(any)
+    }
+    /// Lines that pass by. Each goes on as long as nothing about it changes.
+    fn passers(&mut self, page: &Page, k: f32, anew: bool) -> Result<()> {
+        let mut old = std::mem::take(&mut self.passing);
+        for w in &page.passing {
+            // Without movement it is a line like any other, only that its end fades.
+            let laps = if self.motion.reduced { Some(1) } else { w.laps };
+            let known = old.iter().position(|o| o.0 == *w && !anew);
+            if let Some(n) = known {
+                self.passing.push(old.remove(n));
+                continue;
+            }
+            let at = self.place(w.at, w.scrolls);
+            let m = Marquee::new(&self.gfx, at, k, &w.text, w.style, laps)?;
+            if self.motion.reduced {
+                m.rest()?;
+            }
+            self.passing_home(w).Children()?.InsertAtTop(&m.visual)?;
+            self.passing.push((w.clone(), m));
+        }
+        for (w, m) in old {
+            self.passing_home(&w).Children()?.Remove(&m.visual)?;
+        }
+        Ok(())
+    }
+    fn passing_home(&self, w: &Passing) -> &ContainerVisual {
+        if w.scrolls {
+            &self.scroller
+        } else {
+            &self.moving
+        }
     }
     fn movers(&mut self, page: &Page, t: &Theme, anew: bool) -> Result<()> {
         let k = self.k;
+        let lively = !self.motion.reduced;
         for (i, (at, l)) in page.live.iter().enumerate() {
             let fits = |m: &Mover| {
                 let same = std::mem::discriminant(&m.now) == std::mem::discriminant(l);
@@ -183,22 +259,32 @@ impl Sheet {
                     (Live::Columns { values: a, .. }, Live::Columns { values: b, .. }) => a.len() == b.len(),
                     _ => true,
                 };
-                same && count && !anew && (m.at == *at || matches!(l, Live::Caret))
+                // It only glides among the ones it belongs to.
+                let home = match (&m.now, l) {
+                    (Live::Thumb { well: a, radius: q }, Live::Thumb { well: b, radius: r }) | (Live::Knob { well: a, radius: q, .. }, Live::Knob { well: b, radius: r, .. }) => a == b && q == r,
+                    (_, Live::Caret) => true,
+                    _ => m.at == *at,
+                };
+                same && count && !anew && home
             };
             let mut fresh = false;
             if !self.movers.get(i).is_some_and(fits) {
                 let p = px(*at, k);
                 let thing = match l {
                     Live::Dance { .. } => Moving::Dance(Dance::new(&self.gfx, p, k)?),
-                    Live::Flow { .. } => Moving::Flow(Flow::new(&self.gfx, p, k, t.light)?),
+                    Live::Flow { .. } => Moving::Flow(Flow::new(&self.gfx, p, k, t.accent)?),
                     Live::Columns { values, gap, radius, .. } => Moving::Columns(Columns::new(&self.gfx, p, values.len(), gap * k, radius * k, t.fill)?),
                     Live::Caret => Moving::Caret(Caret::new(&self.gfx, t.accent)?),
+                    Live::Ring { width, .. } => Moving::Ring(Ring::new(&self.gfx, p, width * k, t.text.alpha(TRACK))?),
+                    Live::Meter { .. } => Moving::Meter(Meter::new(&self.gfx, p, t.fill)?),
+                    Live::Thumb { .. } | Live::Knob { .. } => Moving::Slab(Frame::new(&self.gfx, (self.size.0 * k, self.size.1 * k), 0.0, t.accent)?),
                 };
-                self.moving.Children()?.InsertAtTop(&thing.visual()?)?;
+                let below = |l: &Live| if matches!(l, Live::Thumb { .. }) { &self.under } else { &self.moving };
+                below(l).Children()?.InsertAtTop(&thing.visual()?)?;
                 let m = Mover { at: *at, now: l.clone(), thing };
                 if i < self.movers.len() {
                     let old = std::mem::replace(&mut self.movers[i], m);
-                    self.moving.Children()?.Remove(&old.thing.visual()?)?;
+                    below(&old.now).Children()?.Remove(&old.thing.visual()?)?;
                 } else {
                     self.movers.push(m);
                 }
@@ -210,22 +296,45 @@ impl Sheet {
             }
             (m.at, m.now) = (*at, l.clone());
             match (&m.thing, l) {
-                (Moving::Dance(d), Live::Dance { on }) => d.set(&self.gfx, *on, self.lively, if *on { t.accent } else { t.dim })?,
+                (Moving::Dance(d), Live::Dance { on }) => d.set(&self.gfx, *on, lively, if *on { t.accent } else { t.dim })?,
                 (Moving::Flow(f), Live::Flow { share, on }) => {
                     f.reach(*share)?;
-                    f.wave(&self.gfx, *on && self.lively)?;
+                    f.wave(&self.gfx, *on && lively)?;
                 }
                 (Moving::Columns(c), Live::Columns { values, least, .. }) => {
-                    let v: Vec<_> = values.iter().map(|(v, hot)| (*v, if *hot { t.accent } else { t.light })).collect();
-                    let time = if self.lively && !fresh { Duration::from_millis(600) } else { Duration::ZERO };
+                    let v: Vec<_> = values.iter().map(|(v, hot)| (*v, if *hot { t.warn } else { t.accent })).collect();
+                    // New ones rise from the ground.
+                    let time = if lively { Duration::from_millis(600) } else { Duration::ZERO };
                     c.set(&self.gfx, &v, least * k, time)?;
                 }
                 (Moving::Caret(c), _) => c.place(px(*at, k))?,
+                (Moving::Ring(r), Live::Ring { share, hot, .. }) => r.set(&self.gfx, *share, if *hot { t.warn } else { t.accent }, if lively { Duration::from_millis(700) } else { Duration::ZERO })?,
+                (Moving::Meter(b), Live::Meter { share, hot }) => {
+                    let time = if !lively {
+                        0
+                    } else if fresh {
+                        700
+                    } else {
+                        220
+                    };
+                    b.set(&self.gfx, *share, if *hot { t.warn } else { t.accent }, Duration::from_millis(time))?;
+                }
+                (Moving::Slab(f), Live::Thumb { radius, .. } | Live::Knob { radius, .. }) => {
+                    f.resize((self.size.0 * k, self.size.1 * k))?;
+                    let col = match l {
+                        Live::Knob { on: false, .. } => t.text,
+                        Live::Knob { .. } => t.on_accent,
+                        _ => t.accent,
+                    };
+                    f.color(&self.gfx, col)?;
+                    f.go(px(*at, k), radius * k, self.motion.follow(), Duration::ZERO)?;
+                }
                 _ => {}
             }
         }
         for m in self.movers.split_off(page.live.len().min(self.movers.len())) {
-            self.moving.Children()?.Remove(&m.thing.visual()?)?;
+            let home = if matches!(m.now, Live::Thumb { .. }) { &self.under } else { &self.moving };
+            home.Children()?.Remove(&m.thing.visual()?)?;
         }
         Ok(())
     }
@@ -253,8 +362,67 @@ impl Sheet {
     pub fn zones(&self) -> Vec<Zone> {
         self.slots.iter().flat_map(|s| s.zones.iter().map(move |z| (s, z))).filter_map(|(s, z)| self.seen(s, z)).collect()
     }
+    /// Come in one after the other, those next to the bar first.
+    pub fn enter(&mut self) -> Result<()> {
+        let m = self.motion;
+        if m.reduced {
+            return Ok(());
+        }
+        let k = self.k;
+        let (far, time) = ((14.0 * k).round(), m.content_in());
+        let after = |bottom: f32| m.content_in().mul_f32(1.1 * (1.0 - (bottom / self.size.1.max(1.0)).clamp(0.0, 1.0)));
+        let (window, scrolled) = (self.window, self.scrolled);
+        let places: Vec<Rect> = self.slots.iter().map(|s| self.place(s.at, s.scrolls)).collect();
+        for (s, to) in self.slots.iter_mut().zip(places) {
+            let bottom = match window.filter(|_| s.scrolls) {
+                // What cannot be seen need not come in.
+                Some((w, _)) if s.at.y - scrolled > w.bottom() => continue,
+                Some(_) => s.at.bottom() - scrolled,
+                None => s.at.bottom(),
+            };
+            let (y, wait) = (to.y - EDGE, after(bottom));
+            fade(&s.layer.visual, Some(0.0), 1.0, time, wait)?;
+            go(&s.layer.visual, h!("Offset.Y"), Some(y + far), y, m.panel(), wait)?;
+            s.flown = true;
+        }
+        for v in [&self.under, &self.moving] {
+            fade(v, Some(0.0), 1.0, time.mul_f32(1.6), after(self.size.1 * 0.5))?;
+        }
+        Ok(())
+    }
+    /// Let the icon with that act hop, because something comes of it.
+    pub fn hop(&mut self, act: &Act) -> Result<()> {
+        let time = self.motion.hop();
+        let Some(n) = self.slots.iter().position(|s| s.zones.iter().any(|z| z.act == *act)) else { return Ok(()) };
+        if time.is_zero() || self.motion.reduced {
+            return Ok(());
+        }
+        let (at, k) = (self.place(self.slots[n].at, self.slots[n].scrolls), self.k);
+        let s = &mut self.slots[n];
+        s.flown = true;
+        s.layer.visual.SetCenterPoint(v3(at.w / 2.0 + EDGE, at.h + EDGE))?;
+        play::hop(&s.layer.visual.cast()?, at.y - EDGE, 5.0 * k, time)
+    }
+    /// Icons come a little closer to the pointer.
+    fn approach(&self, z: Option<&Zone>, m: Motion) -> Result<()> {
+        let icon = z.filter(|z| matches!(z.act, Act::App(_) | Act::Tray(_) | Act::Launch(_)) && z.at.w < 140.0);
+        let to = icon.and_then(|z| self.slots.iter().position(|s| s.zones.contains(z)));
+        if self.near.get() == to {
+            return Ok(());
+        }
+        if let Some(s) = self.near.replace(to).and_then(|n| self.slots.get(n)) {
+            scale(&s.layer.visual, None, 1.0, m.follow(), Duration::ZERO)?;
+        }
+        if let Some(s) = to.and_then(|n| self.slots.get(n)).filter(|_| !m.reduced) {
+            let p = px(s.at, self.k);
+            s.layer.visual.SetCenterPoint(v3(p.w / 2.0 + EDGE, p.h / 2.0 + EDGE))?;
+            scale(&s.layer.visual, None, 1.0 + 5.0 / s.at.w, m.bounce(), Duration::ZERO)?;
+        }
+        Ok(())
+    }
     /// Light up a place, or none.
     pub fn light(&self, z: Option<&Zone>, m: Motion) -> Result<()> {
+        self.approach(z, m)?;
         match z.filter(|z| z.glow) {
             Some(z) => self.glow.go(px(z.at, self.k), z.radius * self.k, m.feedback(), Duration::from_millis(90)),
             None => self.glow.hide(Duration::from_millis(120)),

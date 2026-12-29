@@ -7,7 +7,7 @@ use crate::screen::{Screen, View};
 use crate::{place::Room, sample, win};
 use smoothly_compose::Gfx;
 use smoothly_core::rect;
-use smoothly_core::settings::Alerts;
+use smoothly_core::settings::{Alerts, Island};
 use smoothly_motion::{Motion, Speed, Style};
 use smoothly_platform::image::{save_png, Pixels};
 use smoothly_platform::util::{self, hwnd, Monitor};
@@ -31,7 +31,7 @@ struct Shown {
 type Step = (&'static str, fn(&mut Model, &mut Shown), &'static [u64]);
 
 /// What happens, and after how many milliseconds pictures are taken.
-const STEPS: [Step; 18] = [
+const STEPS: [Step; 21] = [
     ("rest", |_, _| {}, &[500]),
     ("start", |_, s| s.panel = Some(Panel::Start), &[30, 90, 180, 600]),
     ("start-to-music", |_, s| s.panel = Some(Panel::Music), &[60, 600]),
@@ -42,7 +42,7 @@ const STEPS: [Step; 18] = [
     ("calendar", |_, s| s.panel = Some(Panel::Calendar), &[700]),
     ("settings", |_, s| s.panel = Some(Panel::Settings), &[90, 700]),
     ("menu-on-panel", |_, s| (s.panel, s.menu) = (Some(Panel::Start), Some(Menu { of: Of::App("Chrome".into()), x: 420.0, bottom: 500.0 })), &[700]),
-    ("menu", |_, s| (s.panel, s.menu) = (None, Some(Menu { of: Of::Bar, x: 700.0, bottom: 640.0 })), &[90, 600]),
+    ("menu", |_, s| (s.panel, s.menu) = (None, Some(Menu { of: Of::Bar(Default::default()), x: 700.0, bottom: 640.0 })), &[90, 600]),
     (
         "note",
         |m, s| {
@@ -55,6 +55,16 @@ const STEPS: [Step; 18] = [
     ("card", |m, _| m.notes.near = true, &[50, 110, 180, 700]),
     ("card-grows", |m, _| m.notes.toasts.push(Toast { id: 4, left: 5000 }), &[90, 600]),
     ("card-closes", |m, _| m.notes.near = false, &[60, 140, 600]),
+    ("joined", |m, _| m.settings.bar.joined = vec![vec![Island::Pill, Island::Performance, Island::Ai]], &[60, 160, 700]),
+    ("joined-card", |m, _| m.notes.near = true, &[90, 700]),
+    (
+        "parted",
+        |m, _| {
+            m.notes.near = false;
+            m.settings.bar.joined.clear();
+        },
+        &[60, 160, 700],
+    ),
     ("volume", |m, _| m.pill.flash = Some(Flash::Volume), &[300]),
     (
         "app-in-front",

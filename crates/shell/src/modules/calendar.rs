@@ -1,6 +1,6 @@
 //! The clock, and behind it the light of the day, the notifications and the month.
-use super::{notes, single, Cx};
-use crate::act::{Act, Panel};
+use super::{notes, single, timer, Cx};
+use crate::act::{Act, Fold, Panel, Tab};
 use crate::icon::Icon;
 use crate::lang::{self, t};
 use crate::ui::{Page, Ui};
@@ -106,18 +106,32 @@ pub fn panel(cx: Cx) -> Page {
         }
         None => (String::new(), String::new()),
     };
-    page.part(rect(10.0, 10.0, 328.0, 118.0), (day, (p * 300.0) as i32, left.clone(), right.clone()), move |ui| sky(ui, day, p as f32, &left, &right));
+    let named = lang::day(today.weekday());
+    let mut name = t(format!("{named}, {} de {}", today.d, lang::month(today.m).to_lowercase()), format!("{named}, {} {}", lang::month(today.m), today.d));
+    if let Some(c) = name.get(..1).map(str::to_uppercase) {
+        name.replace_range(..1, &c);
+    }
+    let mut y = super::title(&mut page, name, Some(Tab::Notices));
+    let timing = m.controls.fold == Some(Fold::Timer);
+    // A low screen has no room for all of it at once.
+    if cx.tall >= if timing { 900.0 } else { 830.0 } {
+        page.part(rect(10.0, y, 328.0, 118.0), (day, (p * 300.0) as i32, left.clone(), right.clone()), move |ui| sky(ui, day, p as f32, &left, &right));
+        y += 130.0;
+    }
 
-    let y = super::heading(&mut page, 140.0, t("Notificaciones", "Notifications"));
+    let top = y;
+    let y = super::heading(&mut page, y, t("Notificaciones", "Notifications"));
     if !m.notes.all.is_empty() {
         let label = t("Borrar todo", "Clear all");
         let w = cx.wide(label, 13.0, 500) + 16.0;
-        page.part(rect(340.0 - w, 138.0, w, 26.0), label, move |ui| {
+        page.part(rect(340.0 - w, top - 2.0, w, 26.0), label, move |ui| {
             ui.text(label, ui.area(), TextStyle::new(13.0, 500, ui.t.dim).center());
             ui.zone(ui.area(), ui.t.r.inner, Act::ClearNotes, label);
         });
     }
-    let y = notes::list(cx, &mut page, y, 200.0);
+    // What is below takes this much, and the bar.
+    let below = 25.0 + 41.0 + 220.0 + 8.0 + if timing { 110.0 } else { 52.0 } + 10.0 + 72.0;
+    let y = notes::list(cx, &mut page, y, (cx.tall - y - below).clamp(110.0, 200.0));
     let y = page.rule(y);
 
     let shown = Date::new(today.y, today.m, 1).add_months(m.calendar.month);
@@ -146,7 +160,7 @@ pub fn panel(cx: Cx) -> Page {
             let a = rect(c * w, 23.0 + r * 33.0, w, 32.0);
             // The row of this week lies on a band. Another month has none, even where it shows these days.
             if i % 7 == 0 && d == week && (shown.y, shown.m) == (today.y, today.m) {
-                ui.p.fill(rect(0.0, a.y, 328.0, 32.0), th.r.card, th.light.alpha(0.07));
+                ui.p.fill(rect(0.0, a.y, 328.0, 32.0), th.r.card, th.text.alpha(0.07));
             }
             let is_today = d == today;
             if is_today {
@@ -162,6 +176,7 @@ pub fn panel(cx: Cx) -> Page {
             ui.text(&d.d.to_string(), a, TextStyle::new(13.0, if is_today { 600 } else { 400 }, col).center());
         }
     });
-    page.h = y + 23.0 + 6.0 * 33.0 - 1.0 + 10.0;
+    let y = y + 23.0 + 6.0 * 33.0 - 1.0 + 8.0;
+    page.h = timer::section(cx, &mut page, y, m.media.now, timing) + 10.0;
     page
 }

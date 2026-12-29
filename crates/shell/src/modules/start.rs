@@ -277,7 +277,7 @@ fn field<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) {
     let chosen = (from != to && !f.composing()).then(|| (wide(&f.before(from)), wide(&f.before(to))));
     page.part(a, (shown.clone(), from, to, f.display_caret()), move |ui| {
         let (a, th) = (ui.area(), ui.t);
-        ui.p.fill(a, th.r.card, th.light.alpha(0.09));
+        ui.p.fill(a, th.r.card, th.text.alpha(0.09));
         ui.p.stroke(a, th.r.card, 1.5, th.accent);
         ui.icon(Icon::Search, rect(14.0, 0.0, 18.0, a.h), 18.0, th.text);
         let words = rect(TEXT_X, 0.0, room, a.h);
@@ -305,14 +305,20 @@ fn hit<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, i: usize, h: &'a Hit) {
         (None, Goal::App(id) | Goal::Open(id) | Goal::Copy(id)) => cx.m.pictures.art(id),
         (None, Goal::Command(_) | Goal::Power(_)) => Art::Tile(Icon::Scene, rgb(0x43474a)),
     };
-    page.part(at, (chosen, art.key(), &h.name, &h.below), move |ui| {
+    let words = |y: f32| rect(at.x + 52.0, at.y + y, at.w - 66.0, 18.0);
+    let long = [cx.pass(page, words(5.0), &h.name, TextStyle::new(13.0, 500, cx.t().text), chosen, None), cx.pass(page, words(23.0), &h.below, TextStyle::new(13.0, 400, cx.t().dim), chosen, None)];
+    page.part(at, (chosen, art.key(), &h.name, &h.below, long), move |ui| {
         let (a, th) = (ui.area(), ui.t);
         if chosen {
             ui.p.fill(a, th.r.card, th.fill);
         }
         ui.art(&art, rect(6.0, 6.0, 34.0, 34.0), th.r.inner);
-        ui.text(&h.name, rect(52.0, 5.0, a.w - 66.0, 18.0), TextStyle::new(13.0, 500, th.text));
-        ui.text(&h.below, rect(52.0, 23.0, a.w - 66.0, 18.0), TextStyle::new(13.0, 400, th.dim));
+        if !long[0] {
+            ui.text(&h.name, rect(52.0, 5.0, a.w - 66.0, 18.0), TextStyle::new(13.0, 500, th.text));
+        }
+        if !long[1] {
+            ui.text(&h.below, rect(52.0, 23.0, a.w - 66.0, 18.0), TextStyle::new(13.0, 400, th.dim));
+        }
         ui.zone(a, th.r.card, Act::Result(i), &h.name);
     });
 }
@@ -326,10 +332,15 @@ fn all<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
     let each = (START - 20.0) / 2.0;
     for (i, (_, app)) in apps.iter().enumerate() {
         let (art, name, id) = (cx.m.pictures.art(&app.id), app.name.as_str(), app.id.clone());
-        page.scrolled(rect(10.0 + (i % 2) as f32 * each, y + (i / 2) as f32 * ROW, each, ROW), (art.key(), name, &app.id), move |ui| {
+        let at = rect(10.0 + (i % 2) as f32 * each, y + (i / 2) as f32 * ROW, each, ROW);
+        let over = cx.over(&Act::Launch(id.clone()));
+        let passes = cx.pass_scrolled(page, rect(at.x + 50.0, at.y, each - 62.0, ROW), name, TextStyle::new(13.0, 400, cx.t().text), over);
+        page.scrolled(at, (art.key(), name, &app.id, passes), move |ui| {
             let a = ui.area();
             ui.art(&art, rect(10.0, 8.0, 28.0, 28.0), ui.t.r.upto(8.0));
-            ui.text(name, rect(50.0, 0.0, a.w - 62.0, a.h), TextStyle::new(13.0, 400, ui.t.text));
+            if !passes {
+                ui.text(name, rect(50.0, 0.0, a.w - 62.0, a.h), TextStyle::new(13.0, 400, ui.t.text));
+            }
             ui.zone(a.inset(1.0, 1.0), ui.t.r.button, Act::Launch(id.clone()), name);
         });
     }
@@ -408,9 +419,15 @@ pub fn panel(cx: Cx) -> Page {
                 let picture = cx.m.pictures.get(&format!("preview:{}", r.path));
                 let key = picture.as_ref().map(|p| std::rc::Rc::as_ptr(p) as usize);
                 let place = r.place();
-                page.part(rect(10.0 + i as f32 * (each + 8.0), y, each, 140.0), (key, r), move |ui| {
+                let x = 10.0 + i as f32 * (each + 8.0);
+                let over = cx.over(&Act::Open(r.path.clone()));
+                let long = [
+                    cx.pass(&mut page, rect(x + 10.0, y + 98.0, each - 20.0, 18.0), &r.name, TextStyle::new(13.0, 500, cx.t().text), over, None),
+                    cx.pass(&mut page, rect(x + 10.0, y + 116.0, each - 20.0, 16.0), &place, TextStyle::new(12.0, 400, cx.t().dim), over, None),
+                ];
+                page.part(rect(x, y, each, 140.0), (key, r, long), move |ui| {
                     let (a, th) = (ui.area(), ui.t);
-                    ui.p.fill(a, th.r.card, th.light.alpha(0.07));
+                    ui.p.fill(a, th.r.card, th.text.alpha(0.07));
                     let pic = rect(6.0, 6.0, a.w - 12.0, 86.0);
                     match &picture {
                         // A picture fills its place. An icon in the middle of a ground is not stretched.
@@ -423,8 +440,12 @@ pub fn panel(cx: Cx) -> Page {
                             }
                         }
                     }
-                    ui.text(&r.name, rect(10.0, 98.0, a.w - 20.0, 18.0), TextStyle::new(13.0, 500, th.text));
-                    ui.text(&place, rect(10.0, 116.0, a.w - 20.0, 16.0), TextStyle::new(12.0, 400, th.dim));
+                    if !long[0] {
+                        ui.text(&r.name, rect(10.0, 98.0, a.w - 20.0, 18.0), TextStyle::new(13.0, 500, th.text));
+                    }
+                    if !long[1] {
+                        ui.text(&place, rect(10.0, 116.0, a.w - 20.0, 16.0), TextStyle::new(12.0, 400, th.dim));
+                    }
                     ui.zone(a, th.r.card, Act::Open(r.path.clone()), &r.name);
                 });
             }
@@ -435,10 +456,15 @@ pub fn panel(cx: Cx) -> Page {
         for (i, id) in tiles.iter().enumerate() {
             let (c, r) = (i % ROW, i / ROW);
             let (art, name, id) = (cx.m.pictures.art(id), cx.m.apps.name(id), id.clone());
-            page.part(rect(10.0 + c as f32 * each, y + r as f32 * 93.0, each, 91.0), (art.key(), name.clone(), id.clone()), move |ui| {
+            let (x, y) = (10.0 + c as f32 * each, y + r as f32 * 93.0);
+            let over = cx.over(&Act::Launch(id.clone()));
+            let passes = cx.pass(&mut page, rect(x + 5.0, y + 65.0, each - 10.0, 17.0), &name, TextStyle::new(12.0, 400, cx.t().text), over, None);
+            page.part(rect(x, y, each, 91.0), (art.key(), name.clone(), id.clone(), passes), move |ui| {
                 let (a, th) = (ui.area(), ui.t);
                 ui.art(&art, rect((a.w - 48.0) / 2.0, 10.0, 48.0, 48.0), th.r.upto(14.0));
-                ui.text(&name, rect(3.0, 65.0, a.w - 6.0, 17.0), TextStyle::new(12.0, 400, th.text).center());
+                if !passes {
+                    ui.text(&name, rect(3.0, 65.0, a.w - 6.0, 17.0), TextStyle::new(12.0, 400, th.text).center());
+                }
                 ui.zone(a, th.r.card, Act::Launch(id.clone()), &name);
             });
         }

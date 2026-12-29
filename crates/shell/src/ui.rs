@@ -30,6 +30,8 @@ pub struct Part<'a> {
     pub key: u64,
     /// It lies in the part of the page that scrolls.
     pub scrolls: bool,
+    /// It lies below the things that glide from one place to another.
+    pub ground: bool,
     pub draw: Box<dyn Fn(&mut Ui) + 'a>,
 }
 
@@ -51,6 +53,45 @@ pub enum Live {
         least: f32,
     },
     Caret,
+    /// A ring that is full to some part, clockwise from the top.
+    Ring {
+        share: f32,
+        hot: bool,
+        width: f32,
+    },
+    /// A flat bar.
+    Meter {
+        share: f32,
+        hot: bool,
+    },
+    /// What marks the one of several that is chosen. It glides from one to the other below their words, but
+    /// never out of the `well` they are in.
+    Thumb {
+        well: Rect,
+        radius: f32,
+    },
+    /// The knob of a switch, which is `well`.
+    Knob {
+        well: Rect,
+        radius: f32,
+        on: bool,
+    },
+}
+impl Live {
+    fn below(&self) -> bool {
+        matches!(self, Live::Thumb { .. })
+    }
+}
+
+/// A line that is too long for its place, and passes by there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Passing {
+    pub at: Rect,
+    pub text: String,
+    pub style: TextStyle,
+    pub scrolls: bool,
+    /// How often. Not there: until it goes.
+    pub laps: Option<i32>,
 }
 
 pub struct Page<'a> {
@@ -58,6 +99,7 @@ pub struct Page<'a> {
     pub h: f32,
     pub parts: Vec<Part<'a>>,
     pub live: Vec<(Rect, Live)>,
+    pub passing: Vec<Passing>,
     /// The window through which scrolling parts are seen, and how high they are together.
     pub scroll: Option<(Rect, f32)>,
     /// Pictures of windows, drawn by Windows itself.
@@ -72,15 +114,19 @@ pub fn key(of: &impl Hash) -> u64 {
 
 impl<'a> Page<'a> {
     pub fn new(w: f32, h: f32) -> Self {
-        Page { w, h, parts: vec![], live: vec![], scroll: None, thumbs: vec![] }
+        Page { w, h, parts: vec![], live: vec![], passing: vec![], scroll: None, thumbs: vec![] }
     }
     /// Something to paint, and all that its look depends on.
     pub fn part(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
-        self.parts.push(Part { at, key: key(&depends), scrolls: false, draw: Box::new(draw) });
+        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: false, draw: Box::new(draw) });
+    }
+    /// The same below what glides.
+    pub fn ground(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
+        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: true, draw: Box::new(draw) });
     }
     /// The same in the scrolling window; `at` is where it would be without scrolling.
     pub fn scrolled(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
-        self.parts.push(Part { at, key: key(&depends), scrolls: true, draw: Box::new(draw) });
+        self.parts.push(Part { at, key: key(&depends), scrolls: true, ground: false, draw: Box::new(draw) });
     }
     /// A line across the panel, with its usual space around it. Returns where things go on.
     pub fn rule(&mut self, y: f32) -> f32 {
@@ -90,7 +136,11 @@ impl<'a> Page<'a> {
     /// All of it at once, with moving things standing still. For pictures of the interface.
     pub fn paint(&self, p: &mut Painter, t: &Theme) {
         let mut zones = vec![];
-        for part in &self.parts {
+        for part in self.parts.iter().filter(|p| p.ground) {
+            p.inner(part.at, |p| (part.draw)(&mut Ui::new(p, t, &mut zones, part.at)));
+        }
+        self.live.iter().filter(|l| l.1.below()).for_each(|(at, l)| Self::still(p, t, *at, l));
+        for part in self.parts.iter().filter(|p| !p.ground) {
             if let (true, Some((view, _))) = (part.scrolls, self.scroll) {
                 p.clip(view);
             }
@@ -99,7 +149,20 @@ impl<'a> Page<'a> {
                 p.unclip();
             }
         }
-        for (at, l) in &self.live {
+        self.live.iter().filter(|l| !l.1.below()).for_each(|(at, l)| Self::still(p, t, *at, l));
+        for w in &self.passing {
+            if let (true, Some((view, _))) = (w.scrolls, self.scroll) {
+                p.clip(view);
+                p.text(&w.text, w.at, w.style);
+                p.unclip();
+            } else {
+                p.text(&w.text, w.at, w.style);
+            }
+        }
+    }
+    /// A moving thing, standing still.
+    fn still(p: &mut Painter, t: &Theme, at: Rect, l: &Live) {
+        {
             match l {
                 Live::Dance { on } => {
                     let step = at.w / live::SWING.len() as f32;
@@ -110,7 +173,7 @@ impl<'a> Page<'a> {
                 }
                 Live::Flow { share, on } => {
                     p.clip(rect(at.x, at.y, at.w * share, at.h));
-                    p.stroke_path(&live::sine((at.w / 24.0) as usize + 2, if *on { 5.0 } else { 0.0 }, 1.0, at.h / 2.0), (at.x, at.y), 1.0, 3.0, t.light);
+                    p.stroke_path(&live::sine((at.w / 24.0) as usize + 2, if *on { 5.0 } else { 0.0 }, 1.0, at.h / 2.0), (at.x, at.y), 1.0, 3.0, t.accent);
                     p.unclip();
                 }
                 Live::Columns { values, gap, radius, least } => {
@@ -118,14 +181,26 @@ impl<'a> Page<'a> {
                         let (x, w) = live::column(i, values.len(), at.w, *gap);
                         let h = (v * at.h).max(*least);
                         p.fill(rect(at.x + x, at.y, w, at.h), *radius, t.fill);
-                        p.fill(rect(at.x + x, at.bottom() - h, w, h), *radius, if *hot { t.accent } else { t.light });
+                        p.fill(rect(at.x + x, at.bottom() - h, w, h), *radius, if *hot { t.warn } else { t.accent });
                     }
                 }
-                Live::Caret => p.fill(*at, 0.0, t.accent),
+                Live::Caret => p.fill(at, 0.0, t.accent),
+                Live::Ring { share, hot, width } => p.ring(at.cx(), at.cy(), (at.w - width) / 2.0, *width, *share, if *hot { t.warn } else { t.accent }, t.text.alpha(TRACK)),
+                Live::Meter { share, hot } => {
+                    p.fill(at, at.h / 2.0, t.fill);
+                    if *share > 0.001 {
+                        p.fill(rect(at.x, at.y, (at.w * share).max(at.h), at.h), at.h / 2.0, if *hot { t.warn } else { t.accent });
+                    }
+                }
+                Live::Thumb { radius, .. } => p.fill(at, *radius, t.accent),
+                Live::Knob { radius, on, .. } => p.fill(at, *radius, if *on { t.on_accent } else { t.text }),
             }
         }
     }
 }
+
+/// How much of the text's colour the empty part of a ring has.
+pub const TRACK: f32 = 0.18;
 
 /// The picture of an app: its own, or a sign on a coloured tile.
 #[derive(Clone)]
@@ -203,7 +278,7 @@ impl<'u, 'a> Ui<'u, 'a> {
     pub fn art(&self, a: &Art, at: Rect, radius: f32) {
         paint_art(self.p, a, at, radius);
     }
-    /// A bar to drag that carries its own label. What the light part covers is written in dark.
+    /// A bar to drag that carries its own label. What the full part covers is written in the ink of the accent.
     pub fn slider(&mut self, a: Rect, s: Slider, act: Act) {
         let r = self.t.r.card.min(a.h / 2.0);
         let big = a.h > 44.0;
@@ -226,8 +301,8 @@ impl<'u, 'a> Ui<'u, 'a> {
         if full.w >= 1.0 {
             let t = self.t;
             self.p.round_clip(full, r, |p| {
-                p.fill(full, 0.0, t.light);
-                paint(p, t, t.on_light);
+                p.fill(full, 0.0, t.accent);
+                paint(p, t, t.on_accent);
             });
         }
         self.drag(a, act, s.label);
@@ -237,19 +312,11 @@ impl<'u, 'a> Ui<'u, 'a> {
         const KNOB: f32 = 14.0;
         let (t, x) = (self.t, (a.w * share.clamp(0.0, 1.0)).clamp(KNOB / 2.0, a.w - KNOB / 2.0));
         let line = rect(a.x, a.cy() - 2.0, a.w, 4.0);
-        let col = if lit { t.light } else { t.faint };
+        let col = if lit { t.accent } else { t.faint };
         self.p.fill(line, t.r.upto(2.0), t.fill);
         self.p.fill(rect(line.x, line.y, x, 4.0), t.r.upto(2.0), col);
         self.p.fill(rect(a.x + x - KNOB / 2.0, a.cy() - KNOB / 2.0, KNOB, KNOB), t.r.pill(KNOB / 2.0), col);
         self.drag(a, act, name);
-    }
-    /// A flat bar with round ends.
-    pub fn meter(&self, a: Rect, share: f32, col: Color) {
-        self.p.fill(a, a.h / 2.0, self.t.fill);
-        let w = a.w * share.clamp(0.0, 1.0);
-        if w > 0.5 {
-            self.p.fill(rect(a.x, a.y, w.max(a.h), a.h), a.h / 2.0, col);
-        }
     }
 }
 

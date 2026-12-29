@@ -1,9 +1,9 @@
 //! How much is left of each AI plan, in plain words, and what the agents are doing.
 use super::{framed, Cx};
-use crate::act::{Act, Panel};
+use crate::act::{Act, Panel, Tab};
 use crate::icon::Icon;
 use crate::lang::{self, t};
-use crate::ui::{Art, Page};
+use crate::ui::{Art, Live, Page};
 use smoothly_compose::TextStyle;
 use smoothly_core::agents::{Agent, Phase};
 use smoothly_core::color::rgb;
@@ -88,11 +88,9 @@ pub fn island(cx: Cx) -> Page {
         page.part(rect(10.0, 10.0, 28.0, 28.0), "none", |ui| ui.icon(Icon::Burst, ui.area(), 18.0, ui.t.dim));
     }
     for (i, s) in all.into_iter().enumerate() {
-        page.part(rect(10.0 + i as f32 * 38.0, 10.0, 28.0, 28.0), (s.left, s.low(), s.name.clone()), move |ui| {
-            let col = if s.low() { ui.t.accent } else { ui.t.light };
-            ui.p.ring(14.0, 14.0, 12.6, 2.5, s.left as f32 / 100.0, col, ui.t.light.alpha(0.18));
-            ui.icon(sign(&s.name), ui.area(), 14.0, ui.t.text);
-        });
+        let at = rect(10.0 + i as f32 * 38.0, 10.0, 28.0, 28.0);
+        page.live.push((at, Live::Ring { share: s.left as f32 / 100.0, hot: s.low(), width: 2.5 }));
+        page.part(at, s.name.clone(), move |ui| ui.icon(sign(&s.name), ui.area(), 14.0, ui.t.text));
     }
     page
 }
@@ -112,7 +110,7 @@ fn until(at: i64, now: i64) -> String {
 pub fn panel(cx: Cx) -> Page {
     const LIMITS: f32 = 175.0;
     let mut page = Page::new(348.0, 0.0);
-    let mut y = 10.0;
+    let mut y = super::title(&mut page, t("Asistentes de IA", "AI assistants").into(), Some(Tab::Islands));
     let away = cx.m.now - cx.m.utc;
     let all = cx.m.ai.told(cx.m.utc);
     for s in all.iter().take(3).cloned() {
@@ -122,9 +120,9 @@ pub fn panel(cx: Cx) -> Page {
         let wide = renews.as_ref().map_or(0.0, |r| cx.wide(&format!("{} {r}", t("Se renueva en", "Starts over in")), 13.0, 400));
         let number = cx.wide(&format!("{} %", s.left), 28.0, 500);
         let empty = s.runs_out.map(lang::span);
+        page.live.push((rect(24.0, y + 86.0, 300.0, 10.0), Live::Meter { share: s.left as f32 / 100.0, hot: s.low() }));
         page.part(rect(10.0, y, 328.0, h), (s.name.clone(), s.left, renews.clone(), empty.clone(), week.clone()), move |ui| {
             let (a, th) = (ui.area(), ui.t);
-            let col = if s.low() { th.accent } else { th.light };
             ui.card(a);
             ui.p.circle(24.0, 24.0, 13.0, th.fill);
             ui.icon(sign(&s.name), rect(11.0, 11.0, 26.0, 26.0), 15.0, th.text);
@@ -135,11 +133,10 @@ pub fn panel(cx: Cx) -> Page {
             ui.text(&format!("{} %", s.left), rect(14.0, 45.0, number + 2.0, 34.0), TextStyle::new(28.0, 500, th.text));
             let left = if s.week.is_some() { t("libre en esta sesión", "left in this session") } else { t("libre", "left") };
             ui.text(left, rect(14.0 + number + 8.0, 54.0, 180.0, 20.0), TextStyle::new(13.0, 400, th.text));
-            ui.meter(rect(14.0, 86.0, a.w - 28.0, 10.0), s.left as f32 / 100.0, col);
             let (icon, text, ink) = match (&empty, s.left) {
-                (_, 0) => (Icon::Clock, t("Agotado por ahora", "Used up for now").to_string(), th.accent),
-                (Some(e), _) => (Icon::Clock, format!("{} {e}", t("A este ritmo se acaba en", "At this pace it is gone in")), th.accent),
-                (None, l) if l <= 10 => (Icon::Clock, t("Queda poco", "Little is left").to_string(), th.accent),
+                (_, 0) => (Icon::Clock, t("Agotado por ahora", "Used up for now").to_string(), th.warn),
+                (Some(e), _) => (Icon::Clock, format!("{} {e}", t("A este ritmo se acaba en", "At this pace it is gone in")), th.warn),
+                (None, l) if l <= 10 => (Icon::Clock, t("Queda poco", "Little is left").to_string(), th.warn),
                 _ => (Icon::Check, t("A este ritmo te alcanza", "At this pace it is enough").to_string(), th.text),
             };
             ui.icon(icon, rect(14.0, 106.0, 16.0, 18.0), 16.0, ink);
@@ -172,13 +169,22 @@ pub fn panel(cx: Cx) -> Page {
         for a in agents {
             let (id, title, phase) = (a.id.clone(), if a.title.is_empty() { a.project.clone() } else { a.title.clone() }, a.phase);
             let below = if a.project.is_empty() || a.project == title { wants(phase).to_string() } else { format!("{}, {}", wants(phase), a.project) };
-            page.part(rect(10.0, y, 328.0, 46.0), (id.clone(), title.clone(), below.clone()), move |ui| {
+            let over = cx.over(&Act::Agent(id.clone()));
+            let words = 328.0 - 52.0 - if phase.waits() { 70.0 } else { 10.0 };
+            let long = [
+                cx.pass(&mut page, rect(62.0, y + 5.0, words, 18.0), &title, TextStyle::new(13.0, 500, cx.t().text), over, None),
+                cx.pass(&mut page, rect(62.0, y + 23.0, words, 18.0), &below, TextStyle::new(13.0, 400, cx.t().dim), over, None),
+            ];
+            page.part(rect(10.0, y, 328.0, 46.0), (id.clone(), title.clone(), below.clone(), long), move |ui| {
                 let th = ui.t;
                 ui.art(&Art::Tile(Icon::Agent, rgb(0x3a4044)), rect(6.0, 6.0, 34.0, 34.0), th.r.inner);
                 let see = phase.waits();
-                let right = if see { 70.0 } else { 10.0 };
-                ui.text(&title, rect(52.0, 5.0, 328.0 - 52.0 - right, 18.0), TextStyle::new(13.0, 500, th.text));
-                ui.text(&below, rect(52.0, 23.0, 328.0 - 52.0 - right, 18.0), TextStyle::new(13.0, 400, if phase == Phase::Failed { th.accent } else { th.dim }));
+                if !long[0] {
+                    ui.text(&title, rect(52.0, 5.0, words, 18.0), TextStyle::new(13.0, 500, th.text));
+                }
+                if !long[1] {
+                    ui.text(&below, rect(52.0, 23.0, words, 18.0), TextStyle::new(13.0, 400, if phase == Phase::Failed { th.warn } else { th.dim }));
+                }
                 if see {
                     let b = rect(328.0 - 6.0 - 52.0, 9.0, 52.0, 28.0);
                     let r = th.r.inner;

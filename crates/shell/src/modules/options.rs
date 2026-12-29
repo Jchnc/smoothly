@@ -1,12 +1,12 @@
 //! The settings, as a panel. Everything takes effect while it is being changed.
 use super::{heading, Cx};
-use crate::act::{Act, Choice, Knob, Switch, Tab};
+use crate::act::{Act, Choice, Knob, Panel, Switch, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
-use crate::ui::{Page, Ui};
+use crate::ui::{Live, Page, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language, Settings};
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language, Pace, Row, Settings, Stat};
 use smoothly_core::{rect, Rect};
 
 #[derive(Default)]
@@ -14,6 +14,8 @@ pub struct Options {
     pub tab: Tab,
     /// Whose islands they are about. Not there: those of the screen the panel is on.
     pub screen: Option<isize>,
+    /// The panel they were opened from. They come out of the same island.
+    pub from: Option<Panel>,
 }
 
 /// Accents that are easy to tell apart and can be read on dark glass.
@@ -75,7 +77,7 @@ impl Knob {
 
 const WIDE: f32 = 440.0;
 /// Every page is as high as the longest one, so the tabs stay under the pointer.
-const TALL: f32 = 402.0;
+const TALL: f32 = 430.0;
 const ROW: f32 = 52.0;
 const STEP: f32 = ROW + 4.0;
 /// The same for those that are half as wide.
@@ -101,53 +103,78 @@ fn row(y: f32) -> Rect {
 }
 type Labels = (&'static str, &'static str);
 
-/// One of a few, side by side in a well. The one that is chosen is light, like the full part of a slider.
-fn well(ui: &mut Ui, at: Rect, all: &[(&'static str, bool, Act)], widths: &[f32]) {
-    let r = ui.t.r.card.min(at.h / 2.0);
-    ui.p.fill(at, r, ui.t.fill);
-    let mut x = at.x + 2.0;
-    for ((label, on, act), w) in all.iter().zip(widths) {
-        let a = rect(x, at.y + 2.0, *w, at.h - 4.0);
-        let r = (r - 2.0).max(ui.t.r.floor.min(r));
-        if *on {
-            ui.p.fill(a, r, ui.t.light);
+/// Several side by side in a well, one of which is chosen. What marks it glides from one to the other.
+struct Tabs {
+    names: Vec<(Option<Icon>, String, bool, Act)>,
+    widths: Vec<f32>,
+}
+impl Tabs {
+    fn even(names: Vec<(Option<Icon>, String, bool, Act)>, w: f32) -> Tabs {
+        let widths = vec![(w - 2.0 * Self::PAD) / names.len().max(1) as f32; names.len()];
+        Tabs { names, widths }
+    }
+    /// Between the well and what is in it.
+    const PAD: f32 = 3.0;
+    /// `on_card`: the well itself is drawn by somebody else.
+    fn lay<'a>(self, page: &mut Page<'a>, t: &smoothly_core::theme::Theme, at: Rect, drawn: bool) {
+        let r = t.r.card.min(at.h / 2.0);
+        let inner = (r - Self::PAD).max(t.r.floor.min(r));
+        if !drawn {
+            page.ground(at, "well", move |ui| ui.p.fill(ui.area(), r, ui.t.fill));
         }
-        ui.text(label, a, TextStyle::new(13.0, 500, if *on { ui.t.on_light } else { ui.t.text }).center());
-        if *on {
-            ui.quiet(a, act.clone(), label);
-        } else {
-            ui.zone(a, r, act.clone(), label);
+        let mut x = at.x + Self::PAD;
+        for ((icon, name, on, act), w) in self.names.into_iter().zip(self.widths) {
+            let a = rect(x, at.y + Self::PAD, w, at.h - 2.0 * Self::PAD);
+            if on {
+                page.live.push((a, Live::Thumb { well: at, radius: inner }));
+            }
+            page.part(a, (icon, name.clone(), on), move |ui| {
+                let (a, th) = (ui.area(), ui.t);
+                let ink = if on { th.on_accent } else { th.text };
+                let sign = if icon.is_some() { 21.0 } else { 0.0 };
+                let wide = ui.p.measure(&name, 13.0, 500).ceil().min(a.w - sign - 8.0);
+                let x = (a.w - wide - sign) / 2.0;
+                if let Some(i) = icon {
+                    ui.icon(i, rect(x, 0.0, 16.0, a.h), 16.0, ink);
+                }
+                ui.text(&name, rect(x + sign, 0.0, wide + 1.0, a.h), TextStyle::new(13.0, 500, ink));
+                if on {
+                    ui.quiet(a, act.clone(), &name);
+                } else {
+                    ui.zone(a, inner, act.clone(), &name);
+                }
+            });
+            x += w;
         }
-        x += w;
     }
 }
+
 fn choice<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, icon: Icon, (title, detail): Labels, all: Vec<(&'static str, bool, Choice)>) -> f32 {
-    let all: Vec<_> = all.into_iter().map(|(l, on, c)| (l, on, Act::Choose(c))).collect();
     let widths: Vec<f32> = all.iter().map(|o| cx.wide(o.0, 13.0, 500) + 24.0).collect();
-    let w = widths.iter().sum::<f32>() + 4.0;
-    page.part(row(y), (title, detail, all.iter().map(|o| (o.0, o.1)).collect::<Vec<_>>()), move |ui| {
+    let w = widths.iter().sum::<f32>() + 2.0 * Tabs::PAD;
+    let at = row(y);
+    let well = rect(at.right() - w - 10.0, at.y + 9.0, w, 34.0);
+    page.ground(at, (title, detail, w as i32), move |ui| {
         words(ui, icon, title, detail, w);
-        well(ui, rect(ui.area().w - w - 10.0, 10.0, w, 32.0), &all, &widths);
+        ui.p.fill(well.offset(-at.x, -at.y), ui.t.r.card.min(well.h / 2.0), ui.t.fill);
     });
+    let names = all.into_iter().map(|(l, on, c)| (None, l.to_string(), on, Act::Choose(c))).collect();
+    Tabs { names, widths }.lay(page, cx.t(), well, true);
     y + STEP
 }
-/// On or off.
-fn toggle(ui: &Ui, right: f32, cy: f32, on: bool) {
-    let th = ui.t;
-    let track = rect(right - 36.0, cy - 10.0, 36.0, 20.0);
-    let r = th.r.pill(10.0);
-    ui.p.fill(track, r, if on { th.accent } else { th.fill });
-    let knob = rect(if on { track.right() - 17.0 } else { track.x + 3.0 }, track.y + 3.0, 14.0, 14.0);
-    ui.p.fill(knob, (r - 3.0).max(0.0), if on { th.on_accent } else { th.text });
-}
 /// A row that is switched on or off, wherever it is clicked.
-fn switch(page: &mut Page, at: Rect, icon: Icon, (title, detail): Labels, on: bool, act: Act) {
+fn switch<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, icon: Icon, (title, detail): Labels, on: bool, act: Act) {
+    let track = rect(at.w - 48.0, at.h / 2.0 - 10.0, 36.0, 20.0);
+    let r = cx.t().r.pill(10.0);
     page.part(at, (icon, title, detail, on), move |ui| {
         let a = ui.area();
         words(ui, icon, title, detail, 46.0);
-        toggle(ui, a.w - 12.0, a.cy(), on);
+        ui.p.fill(track, r, if on { ui.t.accent } else { ui.t.fill });
         ui.zone(a, ui.t.r.card, act.clone(), title);
     });
+    let well = track.offset(at.x, at.y);
+    let knob = rect(if on { well.right() - 17.0 } else { well.x + 3.0 }, well.y + 3.0, 14.0, 14.0);
+    page.live.push((knob, Live::Knob { well, radius: (r - 3.0).max(0.0), on }));
 }
 /// Two of these side by side.
 fn half(i: usize, y: f32) -> Rect {
@@ -174,7 +201,7 @@ fn aside<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, label: &'static str, act: 
     });
 }
 
-fn called(i: Island) -> (Icon, &'static str) {
+pub fn called(i: Island) -> (Icon, &'static str) {
     match i {
         Island::Start => (Icon::Search, t("Inicio", "Start")),
         Island::Apps => (Icon::Apps, "Apps"),
@@ -211,7 +238,6 @@ fn look<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     });
     y += STEP;
     y = knob(page, y, Knob::Radius, s);
-    y = knob(page, y, Knob::Size, s);
     let glass = |l, g| (l, look.glass == g, Choice::Glass(g));
     y = choice(
         cx,
@@ -223,7 +249,7 @@ fn look<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     );
     y = knob(page, y, Knob::Tint, s);
     let feel = |l, f| (l, look.motion == f, Choice::Feel(f));
-    choice(
+    y = choice(
         cx,
         page,
         y,
@@ -231,56 +257,121 @@ fn look<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         (t("Movimiento", "Motion"), t("Cómo se abren las cosas", "How things open")),
         vec![feel(t("Elástico", "Springy"), Feel::Springy), feel(t("Calmado", "Calm"), Feel::Calm)],
     );
+    let pace = |l, p| (l, look.speed == p, Choice::Pace(p));
+    choice(
+        cx,
+        page,
+        y,
+        Icon::Timer,
+        (t("Velocidad", "Speed"), t("De las animaciones", "Of the animations")),
+        vec![pace(t("Suave", "Gentle"), Pace::Relaxed), pace("Normal", Pace::Normal), pace(t("Rápida", "Quick"), Pace::Snappy)],
+    );
 }
 
-fn bar<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+/// The islands in their order, with a link between any two that says whether they share one piece of glass.
+fn order<'a>(page: &mut Page<'a>, y: f32, row: Row, screen: isize) -> f32 {
+    const H: f32 = 48.0;
+    const TOKEN: f32 = 34.0;
+    let n = row.islands.len();
+    let w = WIDE - 20.0;
+    let between = ((w - 14.0 - n as f32 * TOKEN) / n.saturating_sub(1).max(1) as f32).min(26.0);
+    let all = n as f32 * TOKEN + (n as f32 - 1.0) * between;
+    let left = ((w - all) / 2.0).round();
+    let key: Vec<_> = row.blocks(|_| true);
+    page.part(rect(10.0, y, w, H), (key, screen), move |ui| {
+        let (a, th) = (ui.area(), ui.t);
+        ui.card(a);
+        let top = (H - TOKEN) / 2.0;
+        let r = th.r.inner.max(th.r.upto(11.0));
+        let mut x = left;
+        let blocks = row.blocks(|_| true);
+        for (i, b) in blocks.iter().enumerate() {
+            // One ground for all that are one.
+            let wide = b.len() as f32 * TOKEN + (b.len() as f32 - 1.0) * between;
+            ui.p.fill(rect(x, top, wide, TOKEN), r, th.fill);
+            if b.len() > 1 {
+                ui.p.stroke(rect(x, top, wide, TOKEN), r, 1.2, th.accent);
+            }
+            for (n, island) in b.iter().enumerate() {
+                ui.icon(called(*island).0, rect(x, top, TOKEN, TOKEN), 17.0, th.text);
+                x += TOKEN;
+                let next = b.get(n + 1).or_else(|| blocks.get(i + 1).map(|b| &b[0]));
+                let Some(next) = next else { break };
+                let joined = n + 1 < b.len();
+                let link = rect(x, top, between, TOKEN);
+                ui.icon(if joined { Icon::Link } else { Icon::Plus }, link, if joined { 15.0 } else { 12.0 }, if joined { th.accent } else { th.dim });
+                let (from, to) = (called(*island).1, called(*next).1);
+                let name = if joined { t(format!("Separar {from} y {to}"), format!("Part {from} and {to}")) } else { t(format!("Unir {from} y {to}"), format!("Join {from} and {to}")) };
+                ui.zone(link, th.r.upto(8.0), Act::Join(screen, *island, *next), &name);
+                x += between;
+            }
+        }
+    });
+    y + H
+}
+
+fn islands<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let m = &cx.m;
     let screens = &m.controls.screens;
     let which = m.options.screen.unwrap_or(cx.screen);
     if screens.len() > 1 {
-        let all: Vec<_> = screens.iter().map(|s| (s.name.clone(), s.id == which, s.id)).collect();
-        page.part(rect(10.0, y, WIDE - 20.0, 32.0), &all, {
-            let all = all.clone();
-            move |ui| {
-                let (a, th) = (ui.area(), ui.t);
-                let r = th.r.card.min(16.0);
-                ui.p.fill(a, r, th.fill);
-                let w = (a.w - 4.0) / all.len() as f32;
-                for (i, (name, on, id)) in all.iter().enumerate() {
-                    let b = rect(2.0 + i as f32 * w, 2.0, w, 28.0);
-                    if *on {
-                        ui.p.fill(b, (r - 2.0).max(0.0), th.light);
-                    }
-                    ui.text(name, b.inset(6.0, 0.0), TextStyle::new(13.0, 500, if *on { th.on_light } else { th.text }).center());
-                    ui.zone(b, (r - 2.0).max(0.0), Act::SettingsFor(*id), name);
-                }
-            }
-        });
-        y += 42.0;
+        let all = screens.iter().map(|s| (None, s.name.clone(), s.id == which, Act::SettingsFor(s.id))).collect();
+        let at = rect(10.0, y, WIDE - 20.0, 34.0);
+        Tabs::even(all, at.w).lay(page, cx.t(), at, false);
+        y += 44.0;
     }
     let Some(s) = screens.iter().find(|s| s.id == which) else { return };
-    let here = m.settings.islands(&s.device, s.primary);
+    let row = m.settings.row(&s.device, s.primary);
+    let here = row.islands.clone();
     aside(cx, page, y, t("Restablecer", "Reset"), Act::Choose(Choice::UsualBar));
-    y = heading(page, y, t("Islas", "Islands"));
+    y = heading(page, y, t("Cuáles se ven", "Which ones there are"));
     let own = m.settings.custom.is_set().then_some(Island::Custom);
     let mut all: Vec<Island> = Island::ALL.into_iter().chain(own).collect();
     all.sort();
     let n = all.len();
     for (i, island) in all.into_iter().enumerate() {
         let (icon, name) = called(island);
-        switch(page, half(i, y), icon, (name, ""), here.contains(&island), Act::Choose(Choice::Island(island)));
+        switch(cx, page, half(i, y), icon, (name, ""), here.contains(&island), Act::Choose(Choice::Island(island)));
     }
     page.h += (n.div_ceil(2) as f32 - 4.0) * TILE;
-    y += n.div_ceil(2) as f32 * TILE;
-    let hint = t("Para cambiar su orden, arrástralas en la propia barra.", "To change their order, drag them on the bar itself.");
-    page.part(rect(16.0, y, WIDE - 32.0, 18.0), hint, move |ui| ui.text(hint, ui.area(), TextStyle::new(12.0, 400, ui.t.dim)));
-    knob(page, y + 24.0, Knob::Gap, &m.settings);
+    y += n.div_ceil(2) as f32 * TILE + 4.0;
+    // What was pointed at says what it does, in place of the hint.
+    let hint = t("Arrastra una isla para moverla. Déjala quieta sobre otra para unirlas.", "Drag an island to move it. Hold it still over another to join them.");
+    y = heading(page, y, t("Orden y uniones", "Order and joints"));
+    y = order(page, y, row, s.id);
+    page.part(rect(16.0, y + 5.0, WIDE - 32.0, 18.0), hint, move |ui| ui.text(hint, ui.area(), TextStyle::new(12.0, 400, ui.t.dim)));
+}
+
+fn bar<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+    let s = &cx.m.settings;
+    y = knob(page, y, Knob::Size, s);
+    y = knob(page, y, Knob::Gap, s);
+    let name = (t("Nombre de la app activa", "Name of the active app"), t("Al lado de su icono", "Next to its icon"));
+    switch(cx, page, row(y), Icon::Label, name, s.bar.app_name, Act::Choose(Choice::AppName));
+    y += STEP;
+    let marquee = (t("Textos en movimiento", "Moving text"), t("Los que no caben pasan de largo", "What does not fit passes by"));
+    switch(cx, page, row(y), Icon::Motion, marquee, s.look.marquee, Act::Choose(Choice::Marquee));
+    y = heading(page, y + STEP + 8.0, t("Datos en la isla de rendimiento", "Numbers on the performance island"));
+    // All alike, so they are read as one row.
+    let each = (WIDE - 20.0 - 6.0 * 4.0) / 7.0;
+    for (i, stat) in Stat::ALL.into_iter().enumerate() {
+        let on = s.bar.stats.contains(&stat);
+        let name = super::performance::short(stat);
+        page.part(rect(10.0 + i as f32 * (each + 4.0), y, each, 36.0), (name, on), move |ui| {
+            let (a, th) = (ui.area(), ui.t);
+            let r = th.r.card.min(18.0);
+            ui.p.fill(a, r, if on { th.accent } else { th.fill });
+            ui.text(name, a, TextStyle::new(12.0, 600, if on { th.on_accent } else { th.text }).center());
+            ui.zone(a, r, Act::Choose(Choice::Stat(stat)), name);
+        });
+    }
 }
 
 fn notices<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let n = &cx.m.settings.notices;
     let quiet = n.do_not_disturb;
     switch(
+        cx,
         page,
         row(y),
         if quiet { Icon::Moon } else { Icon::Bell },
@@ -330,7 +421,7 @@ fn system<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         (Icon::Volume, t("Teclas volumen", "Volume keys"), s.keys.volume, Choice::VolumeKeys),
     ];
     for (i, (icon, name, on, c)) in all.into_iter().enumerate() {
-        switch(page, half(i, y), icon, (name, ""), on, Act::Choose(c));
+        switch(cx, page, half(i, y), icon, (name, ""), on, Act::Choose(c));
     }
     y += 2.0 * TILE + 10.0;
     let w = (WIDE - 24.0) / 2.0;
@@ -344,38 +435,20 @@ fn system<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
 pub fn panel(cx: Cx) -> Page {
     let mut page = Page::new(WIDE, TALL);
     let tab = cx.m.options.tab;
-    page.part(rect(10.0, 10.0, WIDE - 20.0, 40.0), tab, move |ui| {
-        let (a, th) = (ui.area(), ui.t);
-        ui.p.fill(a, th.r.card, th.fill);
-        let all = [
-            (Tab::Look, Icon::Drop, t("Aspecto", "Look")),
-            (Tab::Bar, Icon::Bar, t("Barra", "Bar")),
-            (Tab::Notices, Icon::Bell, t("Avisos", "Notices")),
-            (Tab::System, Icon::Settings, t("Sistema", "System")),
-        ];
-        let w = (a.w - 6.0) / all.len() as f32;
-        let r = (th.r.card - 3.0).max(th.r.floor);
-        for (i, (which, icon, name)) in all.into_iter().enumerate() {
-            let b = rect(3.0 + i as f32 * w, 3.0, w, 34.0);
-            let on = which == tab;
-            let ink = if on { th.on_light } else { th.text };
-            if on {
-                ui.p.fill(b, r, th.light);
-            }
-            let wide = ui.p.measure(name, 13.0, 500).ceil();
-            let x = b.x + (b.w - wide - 24.0) / 2.0;
-            ui.icon(icon, rect(x, b.y, 17.0, b.h), 17.0, ink);
-            ui.text(name, rect(x + 24.0, b.y, wide + 1.0, b.h), TextStyle::new(13.0, 500, ink));
-            if on {
-                ui.quiet(b, Act::Tab(which), name);
-            } else {
-                ui.zone(b, r, Act::Tab(which), name);
-            }
-        }
-    });
+    let all = [
+        (Tab::Look, Icon::Drop, t("Aspecto", "Look")),
+        (Tab::Islands, Icon::Apps, t("Islas", "Islands")),
+        (Tab::Bar, Icon::Bar, t("Barra", "Bar")),
+        (Tab::Notices, Icon::Bell, t("Avisos", "Notices")),
+        (Tab::System, Icon::Gear, t("Sistema", "System")),
+    ];
+    let names = all.into_iter().map(|(which, icon, name)| (Some(icon), name.to_string(), which == tab, Act::Tab(which))).collect();
+    let at = rect(10.0, 10.0, WIDE - 20.0, 40.0);
+    Tabs::even(names, at.w).lay(&mut page, cx.t(), at, false);
     const TOP: f32 = 60.0;
     match tab {
         Tab::Look => look(cx, &mut page, TOP),
+        Tab::Islands => islands(cx, &mut page, TOP),
         Tab::Bar => bar(cx, &mut page, TOP),
         Tab::Notices => notices(cx, &mut page, TOP),
         Tab::System => system(cx, &mut page, TOP),

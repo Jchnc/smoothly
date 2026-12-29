@@ -1,6 +1,7 @@
-//! One timer, set on a ruler from one minute to an hour.
+//! One timer, below the calendar, set on a ruler from one minute to an hour.
 use super::Cx;
-use crate::act::Act;
+use crate::act::{Act, Fold};
+use crate::icon::Icon;
 use crate::lang::{self, t};
 use crate::ui::Page;
 use smoothly_compose::TextStyle;
@@ -65,34 +66,42 @@ impl Timer {
     }
 }
 
-/// The lower half of the music panel, from `y` on.
-pub fn section<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, now: i64) -> f32 {
+/// A row with the time and its buttons. The ruler unfolds below it.
+pub fn section<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, now: i64, open: bool) -> f32 {
+    const HEAD: f32 = 52.0;
     let timer = &cx.m.timer;
     let secs = timer.seconds(now);
     let run = timer.run;
     let paused = run.is_some_and(|r| r.since.is_none());
-    page.part(rect(16.0, y, 170.0, 54.0), secs, move |ui| {
-        ui.text(t("Temporizador", "Timer"), rect(0.0, 0.0, 170.0, 18.0), TextStyle::new(13.0, 400, ui.t.dim));
-        ui.text(&lang::clock(secs), rect(0.0, 21.0, 170.0, 34.0), TextStyle::new(28.0, 500, ui.t.text));
-    });
+    let h = if open { HEAD + 58.0 } else { HEAD };
+    page.part(rect(10.0, y, 328.0, h), "card", |ui| ui.card(ui.area()));
     let (go, stop, hold) = (t("Empezar", "Start"), t("Cancelar", "Cancel"), if paused { t("Seguir", "Resume") } else { t("Pausar", "Pause") });
-    let wide = |s: &str, w: u16| cx.wide(s, 13.0, w) + 28.0;
-    if run.is_some() {
-        let (a, b) = (wide(hold, 500), wide(stop, 500));
-        page.part(rect(338.0 - a - 6.0 - b, y + 9.0, a + 6.0 + b, 36.0), (hold, stop), move |ui| {
-            ui.button(rect(0.0, 0.0, a, 36.0), hold, false, Act::TimerPause);
-            ui.button(rect(a + 6.0, 0.0, b, 36.0), stop, false, Act::TimerStop);
-        });
-    } else {
-        let w = wide(go, 600) + 8.0;
-        page.part(rect(338.0 - w, y + 9.0, w, 36.0), go, move |ui| ui.button(ui.area(), go, true, Act::TimerStart));
+    let wide = |s: &str, w: u16| cx.wide(s, 13.0, w) + 26.0;
+    let (a, b, c) = (wide(hold, 500), wide(stop, 500), wide(go, 600));
+    let buttons = if run.is_some() { a + 6.0 + b } else { c };
+    page.part(rect(10.0, y, 328.0 - buttons - 14.0, HEAD), (secs, open), move |ui| {
+        let (a, th) = (ui.area(), ui.t);
+        ui.icon(Icon::Timer, rect(14.0, 0.0, 20.0, a.h), 20.0, th.text);
+        ui.text(t("Temporizador", "Timer"), rect(47.0, 9.0, 110.0, 16.0), TextStyle::new(12.0, 400, th.dim));
+        ui.text(&lang::clock(secs), rect(47.0, 25.0, 60.0, 18.0), TextStyle::new(13.0, 600, th.text));
+        ui.icon(if open { Icon::Up } else { Icon::Down }, rect(a.w - 26.0, 0.0, 18.0, a.h), 18.0, th.dim);
+        ui.zone(a, th.r.card, Act::Fold(Fold::Timer), t("Temporizador", "Timer"));
+    });
+    page.part(rect(330.0 - buttons, y + 9.0, buttons, 34.0), (run.is_some(), hold), move |ui| {
+        if run.is_some() {
+            ui.button(rect(0.0, 0.0, a, 34.0), hold, false, Act::TimerPause);
+            ui.button(rect(a + 6.0, 0.0, b, 34.0), stop, false, Act::TimerStop);
+        } else {
+            ui.button(ui.area(), go, true, Act::TimerStart);
+        }
+    });
+    if !open {
+        return y + h;
     }
-    let top = y + 66.0;
     let share = secs as f32 / (MOST * 60) as f32;
     let still = run.is_none();
-    // Two more on each side, so the ends and their numbers are whole.
-    page.part(rect(12.0, top, 324.0, 46.0), ((share * 2000.0) as i32, still), move |ui| {
-        let (x0, w) = (4.0, 316.0);
+    page.part(rect(20.0, y + HEAD + 2.0, 308.0, 46.0), ((share * 2000.0) as i32, still), move |ui| {
+        let (x0, w) = (4.0, 300.0);
         for i in 0..=MOST {
             let x = x0 + w * i as f32 / MOST as f32;
             let h = if i % 15 == 0 {
@@ -120,7 +129,7 @@ pub fn section<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, now: i64) -> f32 {
             ui.drag(rect(x0, 0.0, w, 46.0), Act::TimerMinutes, t("Minutos", "Minutes"));
         }
     });
-    top + 46.0
+    y + h
 }
 
 #[cfg(test)]

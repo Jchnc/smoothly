@@ -50,29 +50,36 @@ impl Studio {
         let bgra = self.gfx.offscreen(w, h, self.scale, |p| {
             p.image(&sharp, rect(0.0, 0.0, ROOM.w, ROOM.h), 0.0, 1.0);
             let cx = Cx { m, fonts: p.shared(), hot: hot.as_ref(), screen: 1, room: ROOM.w, tall: ROOM.h };
-            let bar = place::bar(cx, ROOM, &m.settings.bar.islands);
-            for (i, at, page) in &bar.islands {
-                if *i != Island::Pill {
-                    self.glass(p, &m.theme, *at, m.theme.r.island, page);
+            let bar = place::bar(cx, ROOM, &m.settings.row("", true));
+            for (own, at) in &bar.plates {
+                if own.contains(&Island::Pill) {
+                    self.pill(p, cx, &bar, *at);
+                } else {
+                    self.glass(p, &m.theme, *at, m.theme.r.island, &Page::new(0.0, 0.0));
                 }
             }
-            if let Some(at) = bar.find(Island::Pill) {
-                self.pill(p, cx, at);
+            for (_, at, page) in bar.islands.iter().filter(|i| i.0 != Island::Pill) {
+                p.inner(*at, |p| page.paint(p, &m.theme));
             }
             if let Some(which) = m.panel {
                 let page = modules::panel(cx, which);
-                let at = place::panel(&bar, ROOM, which, (page.w, page.h));
+                let at = place::panel(&bar, ROOM, modules::home(m, which), (page.w, page.h));
                 self.glass(p, &m.theme, at, m.theme.r.panel, &page);
             }
             extra(self, p, cx, &bar);
         })?;
         save_png(&dir.join(format!("{name}.png")), &Pixels { w, h, bgra })
     }
-    fn pill(&self, p: &mut Painter, cx: Cx, at: Rect) {
+    /// The glass that the pill is on, with its card.
+    fn pill(&self, p: &mut Painter, cx: Cx, bar: &place::Bar, whole: Rect) {
+        let Some(at) = bar.find(Island::Pill) else { return };
         let t = &cx.m.theme;
         let (page, card) = (pill::page(cx), modules::notes::card(cx));
-        let Some(card) = card else { return self.glass(p, t, at, t.r.island, &page) };
-        let form = place::form(at, ROOM.gap, t);
+        let Some(card) = card else {
+            self.glass(p, t, whole, t.r.island, &Page::new(0.0, 0.0));
+            return p.inner(at, |p| page.paint(p, t));
+        };
+        let form = place::form(at, whole, ROOM.gap, t);
         let outline = form.outline(Pose { up: card.h + ROOM.gap, out: form.wide }, 0.0);
         let s = look::skin(t);
         for (col, o) in [(Color::BLACK, 0.10), (t.glass, 0.90)] {
@@ -113,7 +120,7 @@ pub fn run(args: &[String]) -> Result<()> {
         m.panel = Some(p);
         s.shot(dir, name, &m, None, nothing)?;
     }
-    for (tab, name) in [(Tab::Bar, "settings-bar"), (Tab::Notices, "settings-notices"), (Tab::System, "settings-system")] {
+    for (tab, name) in [(Tab::Islands, "settings-islands"), (Tab::Bar, "settings-bar"), (Tab::Notices, "settings-notices"), (Tab::System, "settings-system")] {
         m.options.tab = tab;
         s.shot(dir, name, &m, None, nothing)?;
     }
@@ -145,10 +152,34 @@ pub fn run(args: &[String]) -> Result<()> {
     m.start.field.set("noche");
     m.start.look(&m.apps, &m.settings);
     s.shot(dir, "command", &m, None, nothing)?;
-    m.panel = Some(Panel::Music);
+    m.panel = Some(Panel::Calendar);
+    m.controls.fold = Some(Fold::Timer);
+    s.shot(dir, "timer-set", &m, None, nothing)?;
     m.timer.start(0);
     m.media.now = 9 * 60_000;
     s.shot(dir, "timer", &m, None, nothing)?;
+
+    // Islands on one piece of glass, the pill among them.
+    let mut m = make(2);
+    m.settings.bar.joined = vec![vec![Island::Performance, Island::Ai, Island::Pill], vec![Island::Tray, Island::Controls, Island::Clock]];
+    s.shot(dir, "joined", &m, None, nothing)?;
+    m.notes.all = (1..=4).map(|i| sample::note(i, m.utc - 60)).collect();
+    m.notes.toasts = vec![Toast { id: 3, left: 5000 }];
+    m.notes.near = true;
+    s.shot(dir, "joined-card", &m, None, nothing)?;
+    m.notes.near = false;
+    m.notes.toasts.clear();
+    m.settings.bar.app_name = false;
+    m.panel = Some(Panel::Settings);
+    m.options.tab = Tab::Islands;
+    s.shot(dir, "joined-settings", &m, None, nothing)?;
+    // More words than there is room for.
+    m.panel = Some(Panel::Music);
+    if let Some(t) = m.media.track.as_mut() {
+        t.title = "Una canción con un título larguísimo que no cabe en ninguna parte (en directo)".into();
+        t.artist = "Una orquesta con un nombre que tampoco cabe, y varios invitados más".into();
+    }
+    s.shot(dir, "long", &m, None, nothing)?;
 
     let mut m = make(4);
     m.panel = Some(Panel::Controls);

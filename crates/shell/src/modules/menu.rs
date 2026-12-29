@@ -1,11 +1,12 @@
 //! What the right button offers.
 use super::{Cx, Model};
-use crate::act::{Act, Panel};
+use crate::act::{Act, Panel, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::Page;
 use smoothly_compose::TextStyle;
 use smoothly_core::rect;
+use smoothly_core::settings::Island;
 use smoothly_core::theme::ISLAND_PAD;
 use smoothly_platform::util;
 
@@ -14,8 +15,18 @@ pub enum Of {
     App(String),
     /// The Start button: the tools of Windows.
     Start,
-    /// The bar itself.
-    Bar,
+    /// The bar itself, at an island.
+    Bar(Ties),
+}
+/// What the island could share its glass with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ties {
+    pub screen: isize,
+    pub island: Option<Island>,
+    /// Its neighbours on glass of their own, to the left and to the right.
+    pub beside: Vec<Island>,
+    /// It shares its glass already.
+    pub joined: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
@@ -28,7 +39,7 @@ pub struct Menu {
 
 /// The window of Windows that runs what is typed.
 const RUN: &str = "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}";
-const WIDTH: f32 = 260.0;
+const WIDTH: f32 = 272.0;
 const ROW: f32 = 36.0;
 
 fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
@@ -45,13 +56,26 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
             (Icon::Settings, t("Ajustes de Smoothly", "Smoothly settings").into(), Act::Toggle(Panel::Settings)),
         ];
     }
-    let Of::App(id) = of else {
-        return vec![
+    if let Of::Bar(ties) = of {
+        let mut out = vec![];
+        if let Some(own) = ties.island {
+            for i in &ties.beside {
+                let name = super::options::called(*i).1;
+                out.push((Icon::Link, t(format!("Unir con {name}"), format!("Join with {name}")), Act::Join(ties.screen, own, *i)));
+            }
+            if ties.joined {
+                out.push((Icon::Cut, t("Separar esta isla", "Give it its own glass").into(), Act::Split(ties.screen, own)));
+            }
+        }
+        out.extend([
+            (Icon::Apps, t("Organizar islas", "Arrange islands").into(), Act::Settings(Tab::Islands)),
             (Icon::Pulse, t("Administrador de tareas", "Task Manager").into(), Act::TaskManager),
-            (Icon::Settings, t("Ajustes de Smoothly", "Smoothly settings").into(), Act::Toggle(Panel::Settings)),
+            (Icon::Settings, t("Ajustes de Smoothly", "Smoothly settings").into(), Act::Settings(Tab::Look)),
             (Icon::Power, t("Salir de Smoothly", "Quit Smoothly").into(), Act::Quit),
-        ];
-    };
+        ]);
+        return out;
+    }
+    let Of::App(id) = of else { return vec![] };
     let open = m.apps.windows_of(id).len();
     let pinned = m.apps.pins(m.settings.bar.pins.as_ref()).contains(id);
     let mut out = vec![(Icon::Plus, if open > 0 { t("Abrir otra vez", "Open again") } else { t("Abrir", "Open") }.to_string(), Act::Another(id.clone()))];

@@ -1,6 +1,6 @@
 //! Programs that work in the background: a sign on the bar, and all of them behind it.
-use super::{framed, heading, Cx};
-use crate::act::{Act, Panel};
+use super::{framed, title, Cx};
+use crate::act::{Act, Panel, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::{Art, Page};
@@ -67,7 +67,7 @@ fn called(cx: Cx, i: usize) -> String {
 pub fn panel(cx: Cx) -> Page {
     let c = &cx.m.controls;
     let mut page = Page::new(PANEL, 0.0);
-    let y = heading(&mut page, 10.0, t("En segundo plano", "In the background"));
+    let y = title(&mut page, t("Segundo plano", "Background apps").into(), Some(Tab::Islands));
     if c.tray.is_empty() {
         let says = t("Ningún programa ha dejado un icono.", "No program has left an icon.");
         page.part(rect(16.0, y, PANEL - 32.0, 24.0), says, move |ui| ui.text(says, ui.area(), TextStyle::new(13.0, 400, ui.t.dim)));
@@ -82,14 +82,21 @@ pub fn panel(cx: Cx) -> Page {
     for (n, (i, name)) in all.into_iter().enumerate() {
         let art = c.tray_art.get(i).cloned().flatten();
         let at = rect(10.0 + (n % COLUMNS) as f32 * TILE.0, y + (n / COLUMNS) as f32 * TILE.1, TILE.0, TILE.1);
-        page.scrolled(at, (i, art.as_ref().map(|b| Rc::as_ptr(b) as usize), name.clone()), move |ui| {
+        // Two lines are enough for most. The others pass by when they are pointed at.
+        let words = rect(4.0, 45.0, at.w - 8.0, 33.0);
+        let two = cx.fonts.measure(&name, 12.0, 400, Some(words.w)).1 > cx.fonts.measure("X", 12.0, 400, None).1 * 2.0 + 0.5;
+        let line = rect(at.x + words.x, at.y + words.y, words.w, 17.0);
+        let passes = cx.pass_scrolled(&mut page, line, &name, TextStyle::new(12.0, 400, cx.t().text), two && cx.over(&Act::Tray(i)));
+        page.scrolled(at, (i, art.as_ref().map(|b| Rc::as_ptr(b) as usize), name.clone(), passes), move |ui| {
             let a = ui.area();
             let mark = rect(0.0, 14.0, a.w, 24.0);
             match &art {
                 Some(b) => ui.art(&Art::Image(b.clone()), mark.center(24.0, 24.0), 0.0),
                 None => ui.icon(Icon::Apps, mark, 20.0, ui.t.dim),
             }
-            ui.text(&name, rect(4.0, 45.0, a.w - 8.0, 33.0), TextStyle::new(12.0, 400, ui.t.text).center().wrap());
+            if !passes {
+                ui.text(&name, words, TextStyle::new(12.0, 400, ui.t.text).center().wrap());
+            }
             ui.zone(a.inset(1.0, 1.0), ui.t.r.card, Act::Tray(i), &name);
         });
     }

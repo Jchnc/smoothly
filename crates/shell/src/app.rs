@@ -1,6 +1,6 @@
 //! The program itself: it hears what happens, keeps the model up to date and has the screens show it.
 //! One thread does all of this and never waits for anything slow; that is done by the threads in `link`.
-use crate::act::{Act, Panel};
+use crate::act::{Act, Fold, Panel};
 use crate::icon::Icon;
 use crate::install;
 use crate::lang::{self, t};
@@ -10,7 +10,7 @@ use crate::modules::{controls, pill::Flash, start::Recent, Model};
 use crate::screen::{Hit, Id, Screen, View};
 use crate::win::{self, Call, Ev};
 use smoothly_compose::{Bitmap, Gfx};
-use smoothly_core::settings::{Alerts, Feel, Island, Pace, Settings, Stat};
+use smoothly_core::settings::{Alerts, Feel, Island, Pace, Row, Settings, Stat};
 use smoothly_core::store::{self, KeptTimer, Writer};
 use smoothly_core::theme::Theme;
 use smoothly_core::{rect, tasks};
@@ -53,6 +53,10 @@ pub enum Tick {
     Files,
     /// Files have been held over an app for a while.
     Reach,
+    /// An island has been held still over another one.
+    Join,
+    /// See whether the menu of a program in the background is still open.
+    Guest,
     /// Look at the list of windows again.
     Windows,
     /// See whether something is in full screen.
@@ -99,11 +103,23 @@ pub struct Held {
 pub struct Grip {
     pub screen: isize,
     pub island: Island,
+    /// Where the pointer was when it last moved more than a tremble, and whether it is to become one with what is
+    /// under it.
+    pub still: i32,
+    pub on: Option<Island>,
     /// Where it was taken, on the desktop, and how far from its left end in units.
     pub from: i32,
     pub inside: f32,
     /// The order meanwhile, and where its left end is. Not there: it has not been moved yet.
-    pub carried: Option<(Vec<Island>, f32)>,
+    pub carried: Option<(Row, f32)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Guest {
+    pub pid: u32,
+    pub since: Instant,
+    /// Its menu has been seen.
+    pub shown: bool,
 }
 
 pub struct App {
@@ -148,6 +164,8 @@ pub struct App {
     /// When a trial last asked for the icons.
     pub borrowed: Instant,
     pub tray_click: Option<(usize, Instant)>,
+    /// A program that shows the menu of its icon over our panel.
+    pub guest: Option<Guest>,
     agents_at: Option<(u64, SystemTime)>,
     since: Instant,
     pub quit: bool,
@@ -227,6 +245,7 @@ impl App {
             clicked: None,
             borrowed: Instant::now(),
             tray_click: None,
+            guest: None,
             agents_at: None,
             since: Instant::now(),
             quit: false,
@@ -341,7 +360,7 @@ impl App {
                 previews: self.shown.previews.as_ref().filter(|p| p.0 == id).map(|p| p.1.as_str()),
                 switcher: self.shown.switcher == Some(id),
                 menu: self.shown.menu.as_ref().filter(|p| p.0 == id).map(|p| &p.1),
-                carried: self.grip.as_ref().filter(|g| g.screen == id).and_then(|g| g.carried.as_ref().map(|c| (c.0.as_slice(), g.island, c.1))),
+                carried: self.grip.as_ref().filter(|g| g.screen == id).and_then(|g| g.carried.as_ref().map(|c| (&c.0, g.island, g.on.is_none().then_some(c.1)))),
             };
             failed |= s.update(v).is_err();
         }
@@ -638,8 +657,8 @@ impl App {
     }
     fn activated(&mut self) {
         let front = wins::foreground();
-        // While a panel has the keyboard, the app it was opened over is still the one in use.
-        if self.ours(front) {
+        // While a panel has the keyboard, or a menu over it, the app it was opened over is still the one in use.
+        if self.ours(front) || self.guest.is_some() {
             return;
         }
         let a = &mut self.m.apps;
@@ -701,7 +720,7 @@ impl App {
                     self.shown.menu = None;
                     self.dirty = true;
                 }
-                if !on && panel {
+                if !on && panel && self.guest.is_none() {
                     self.close(false);
                 }
             }
@@ -752,11 +771,51 @@ impl App {
             e => self.input(e),
         }
     }
+    /// A program was asked for the menu of its icon. The panel waits behind it.
+    fn attend(&mut self) {
+        let Some(mut g) = self.guest else { return };
+        let Some((screen, Panel::Tray)) = self.shown.panel else { return self.guest = None };
+        let front = wins::foreground();
+        // The desktop and the taskbar are windows without a button too, but no menus.
+        let known = |h| self.m.apps.owner.contains_key(&h) || self.ours(h) || wins::of_desktop(h);
+        let waited = g.since.elapsed().as_millis();
+        // Some leave the drawing to a process they have started.
+        let pid = wins::pid_of(front);
+        let its = pid == g.pid || !known(front) && smoothly_platform::stats::parent(pid) == Some(g.pid);
+        let elsewhere = !self.ours(front) && !its;
+        // Some take seconds to come up with their menu.
+        let patience = if elsewhere { 250 } else { 4000 };
+        if its && wins::menu_of(pid, known) {
+            if !std::mem::replace(&mut g.shown, true) {
+                // Many show a window of their own, which would lie behind the panel.
+                win::raise(front);
+            }
+        } else if g.shown || waited > patience {
+            self.guest = None;
+            self.activated();
+            if self.ours(front) {
+                return;
+            }
+            // Closed without going anywhere else: back to the panel.
+            let left_alone = its && !self.m.apps.owner.contains_key(&front);
+            let on_panel = self.over.is_some_and(|o| o.0 == screen);
+            match self.screen(screen).filter(|_| left_alone || on_panel) {
+                Some(s) => win::focus(s.input),
+                None => self.close(false),
+            }
+            return;
+        }
+        self.guest = Some(g);
+        self.after(Tick::Guest, 120);
+    }
     fn shell(&mut self, code: u32, h: isize) {
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         /// The title or the icon of a window is another one.
         const REDRAW: u32 = 6;
-        if ACTIVATED.contains(&code) {
+        if ACTIVATED.contains(&code) && self.guest.is_some() {
+            // Nothing of ours goes above its menu.
+            self.activated();
+        } else if ACTIVATED.contains(&code) {
             self.activated();
             let front = wins::foreground();
             // A panel that never got the keyboard does not hear that it has gone elsewhere.
@@ -944,7 +1003,7 @@ impl App {
                     self.say(Icon::Timer, crate::lang::t("Se acabó el tiempo", "Time is up"));
                     audio::chime();
                 }
-                let looks = self.shown.panel.is_some_and(|p| p.1 == Panel::Music);
+                let looks = self.shown.panel.is_some_and(|p| matches!(p.1, Panel::Music | Panel::Calendar));
                 if run || self.m.media.playing() {
                     self.dirty = true;
                     self.after(Tick::Second, if run || looks { 1000 } else { 5000 });
@@ -955,7 +1014,7 @@ impl App {
                 let top = self.shown.panel.is_some_and(|p| p.1 == Panel::Performance);
                 if self.visible && (shows || top) {
                     let on = |s| shows && self.m.settings.bar.stats.contains(&s);
-                    let _ = self.to.stats.send(link::Wish { top, vram: top || on(Stat::Vram), disks: on(Stat::Disk) });
+                    let _ = self.to.stats.send(link::Wish { top, vram: top || on(Stat::Vram), disks: top || on(Stat::Disk) });
                 }
                 self.after(Tick::Stats, if self.visible { 2000 } else { 30_000 });
             }
@@ -1012,6 +1071,8 @@ impl App {
                 }
             }
             Tick::Reach => self.reach(),
+            Tick::Join => self.fuse(),
+            Tick::Guest => self.attend(),
             Tick::Custom => {
                 let s = &self.m.settings;
                 let shows = self.visible && self.screens.iter().any(|x| s.islands(&x.m.name, x.m.primary).contains(&Island::Custom));
@@ -1085,6 +1146,7 @@ impl App {
     }
     pub fn open(&mut self, p: Panel, screen: isize) {
         self.end_switch();
+        self.guest = None;
         match self.shown.panel {
             Some((_, old)) => self.closed(old),
             None => self.remember(),
@@ -1120,6 +1182,7 @@ impl App {
             }
             Panel::Calendar => {
                 self.m.calendar.month = 0;
+                self.m.controls.fold = self.m.timer.run.is_some().then_some(Fold::Timer);
                 self.m.notes.toasts.clear();
                 (self.m.notes.near, self.m.notes.seen) = (false, true);
             }
@@ -1194,6 +1257,7 @@ impl App {
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
         self.close_menu(back);
+        self.guest = None;
         let Some((_, p)) = self.shown.panel.take() else { return };
         self.closed(p);
         self.focus = None;

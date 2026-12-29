@@ -1,9 +1,9 @@
 //! Processor, graphics card and memory.
 use super::{single, Cx};
-use crate::act::{Act, Choice, Panel};
+use crate::act::{Act, Choice, Panel, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
-use crate::ui::{Live, Page};
+use crate::ui::{Live, Page, Ui};
 use smoothly_compose::{Painter, Path, TextStyle};
 use smoothly_core::color::{rgb, vivid, Color};
 use smoothly_core::settings::Stat;
@@ -97,7 +97,7 @@ fn rate(bytes: f64) -> String {
         k => format!("{:.0} MB/s", k / 1000.0),
     }
 }
-fn short(s: Stat) -> &'static str {
+pub fn short(s: Stat) -> &'static str {
     match s {
         Stat::Cpu => "CPU",
         Stat::Gpu => "GPU",
@@ -109,14 +109,8 @@ fn short(s: Stat) -> &'static str {
     }
 }
 /// A column that is full to some per cent.
-fn column<'a>(page: &mut Page<'a>, x: f32, percent: u32) {
-    let fill = (percent as f32 / 100.0 * 24.0).round();
-    page.part(rect(x + 3.0, 12.0, 14.0, 24.0), (fill as i32, hot(percent)), move |ui| {
-        ui.p.fill(ui.area(), ui.t.r.upto(4.0), ui.t.fill.alpha(0.16));
-        let t = ui.t;
-        let col = if hot(percent) { t.accent } else { t.light };
-        ui.p.round_clip(rect(0.0, 0.0, 14.0, 24.0), t.r.upto(4.0), |p| p.fill(rect(0.0, 24.0 - fill, 14.0, fill), 1.0, col));
-    });
+fn column(page: &mut Page, x: f32, percent: u32) {
+    page.live.push((rect(x + 3.0, 12.0, 14.0, 24.0), Live::Columns { values: vec![(percent as f32 / 100.0, hot(percent))], gap: 0.0, radius: 4.0, least: 3.0 }));
 }
 
 pub fn island(cx: Cx) -> Page {
@@ -142,7 +136,7 @@ pub fn island(cx: Cx) -> Page {
                 let gpu = m.graphics();
                 let past: Vec<f32> = m.last(7).into_iter().map(lift).collect();
                 page.part(rect(x, 12.0, 20.0, 24.0), past.iter().map(|v| (v * 24.0) as i32).collect::<Vec<_>>(), move |ui| {
-                    let col = if hot(gpu) { ui.t.accent } else { ui.t.light };
+                    let col = if hot(gpu) { ui.t.warn } else { ui.t.accent };
                     line(ui.p, rect(1.0, 2.0, 18.0, 20.0), &past, 1.8, col, 0.22);
                 });
                 percent(gpu)
@@ -160,7 +154,7 @@ pub fn island(cx: Cx) -> Page {
                 let icon = if s == Stat::Heat { Icon::Heat } else { Icon::Disk };
                 let busy = m.stats.disks.iter().map(|d| d.busy).fold(0.0, f32::max);
                 let alarm = if s == Stat::Heat { m.gpu.heat.is_some_and(|h| h >= 85.0) } else { busy >= 0.85 };
-                page.part(rect(x, 12.0, 20.0, 24.0), (icon, alarm), move |ui| ui.icon(icon, ui.area(), 20.0, if alarm { ui.t.accent } else { ui.t.text }));
+                page.part(rect(x, 12.0, 20.0, 24.0), (icon, alarm), move |ui| ui.icon(icon, ui.area(), 20.0, if alarm { ui.t.warn } else { ui.t.accent }));
                 match s {
                     Stat::Heat => m.gpu.heat.map_or("—".into(), |h| format!("{} °C", h.round())),
                     _ => percent((busy * 100.0).round() as u32),
@@ -171,7 +165,7 @@ pub fn island(cx: Cx) -> Page {
                 page.part(rect(x, 8.0, RATES, 32.0), (down.clone(), up.clone()), move |ui| {
                     for (i, (sign, v)) in [("↓", &down), ("↑", &up)].into_iter().enumerate() {
                         let y = i as f32 * 16.0;
-                        ui.text(sign, rect(0.0, y, 12.0, 16.0), TextStyle::new(12.0, 500, ui.t.dim));
+                        ui.text(sign, rect(0.0, y, 12.0, 16.0), TextStyle::new(12.0, 600, ui.t.accent));
                         ui.text(v, rect(12.0, y, RATES - 12.0, 16.0), TextStyle::new(12.0, 500, ui.t.text).right());
                     }
                 });
@@ -187,34 +181,6 @@ pub fn island(cx: Cx) -> Page {
     }
     page
 }
-/// What the island is to show: lit when it does.
-fn choose<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
-    let mut y = super::heading(page, y, t("Mostrar en la isla", "Show on the island"));
-    let mut x = 10.0;
-    for s in Stat::ALL {
-        let name = match s {
-            Stat::Heat => t("Temperatura", "Temperature"),
-            Stat::Disk => t("Disco", "Disk"),
-            Stat::Network => t("Red", "Network"),
-            s => short(s),
-        };
-        let on = cx.m.settings.bar.stats.contains(&s);
-        let w = cx.wide(name, 13.0, 500) + 26.0;
-        if x + w > page.w - 10.0 {
-            (x, y) = (10.0, y + 38.0);
-        }
-        page.part(rect(x, y, w, 32.0), (name, on), move |ui| {
-            let (a, th) = (ui.area(), ui.t);
-            let r = th.r.card.min(16.0);
-            ui.p.fill(a, r, if on { th.light } else { th.fill });
-            ui.text(name, a, TextStyle::new(13.0, 500, if on { th.on_light } else { th.text }).center());
-            ui.zone(a, r, Act::Choose(Choice::Stat(s)), name);
-        });
-        x += w + 6.0;
-    }
-    y + 32.0
-}
-
 pub fn gigabytes(bytes: u64) -> f64 {
     bytes as f64 / (1u64 << 30) as f64
 }
@@ -251,69 +217,109 @@ fn shares(cx: Cx) -> Vec<Share> {
     out
 }
 
+/// The corner of a card that says whether its number is on the bar too, and changes that.
+fn pin(ui: &mut Ui, s: Stat, on: bool) {
+    let th = ui.t;
+    let a = rect(ui.area().w - 36.0, 8.0, 28.0, 28.0);
+    let r = th.r.inner.min(14.0);
+    if on {
+        ui.p.fill(a, r, th.accent);
+    }
+    ui.icon(Icon::Pin, a, 16.0, if on { th.on_accent } else { th.dim });
+    let name = if on { t("Quitar de la barra", "Take off the bar") } else { t("Mostrar en la barra", "Show on the bar") };
+    ui.zone(a, r, Act::Choose(Choice::Stat(s)), name);
+}
+
+/// Each number has a card of its own, all made alike: its name, what it is about, its value, and its pin.
 pub fn panel(cx: Cx) -> Page {
+    const W: f32 = 328.0;
+    const LEFT: f32 = 14.0;
     let m = &cx.m.performance;
     let mut page = Page::new(348.0, 0.0);
+    let on = |s: Stat| cx.m.settings.bar.stats.contains(&s);
     let n = m.stats.threads.len().max(1);
-    let (cpu, gpu) = (m.cpu(), m.graphics());
-    let big = |s: String, hot: bool| move |ui: &mut crate::ui::Ui| ui.text(&s, ui.area(), TextStyle::new(28.0, 500, if hot { ui.t.accent } else { ui.t.text }).right());
-
-    page.part(rect(10.0, 10.0, 328.0, 154.0), n, move |ui| {
+    let percent = |v: u32| format!("{v} %");
+    // Its name, what it is about, and the value in large at the other end.
+    let head = move |ui: &mut Ui, s: Stat, on: bool, name: &str, about: &str, value: &str, warm: bool| {
+        let th = ui.t;
         ui.card(ui.area());
-        ui.text(t("Procesador", "Processor"), rect(14.0, 12.0, 200.0, 18.0), TextStyle::new(13.0, 500, ui.t.text));
-        ui.text(&format!("{n} {}", t("hilos, ahora mismo", "threads, right now")), rect(14.0, 30.0, 200.0, 18.0), TextStyle::new(13.0, 400, ui.t.dim));
-    });
-    page.part(rect(214.0, 22.0, 110.0, 36.0), cpu, big(format!("{cpu} %"), hot(cpu)));
+        ui.text(name, rect(LEFT, 10.0, 180.0, 18.0), TextStyle::new(13.0, 600, th.text));
+        ui.text(about, rect(LEFT, 28.0, 180.0, 18.0), TextStyle::new(13.0, 400, th.dim));
+        ui.text(value, rect(W - 144.0, 8.0, 100.0, 34.0), TextStyle::new(26.0, 500, if warm { th.warn } else { th.text }).right());
+        pin(ui, s, on);
+    };
+    let mut y = super::title(&mut page, t("Rendimiento", "Performance").into(), Some(Tab::Bar));
+
+    let (cpu, shown) = (m.cpu(), on(Stat::Cpu));
+    page.part(rect(10.0, y, W, 130.0), (n, cpu, shown), move |ui| head(ui, Stat::Cpu, shown, t("Procesador", "Processor"), &format!("{n} {}", t("hilos", "threads")), &percent(cpu), hot(cpu)));
     let bars = m.stats.threads.iter().map(|v| (*v, *v >= 0.85)).collect::<Vec<_>>();
     let gap = if n > 24 { 2.0 } else { 4.0 };
-    page.live.push((rect(24.0, 73.0, 300.0, 78.0), Live::Columns { values: bars, gap, radius: cx.t().r.floor, least: 3.0 }));
+    page.live.push((rect(10.0 + LEFT, y + 58.0, W - 2.0 * LEFT, 58.0), Live::Columns { values: bars, gap, radius: cx.t().r.floor, least: 3.0 }));
+    y += 138.0;
 
+    let (gpu, shown) = (m.graphics(), on(Stat::Gpu));
     let past: Vec<f32> = m.last(PAST).into_iter().map(lift).collect();
-    let heat = m.gpu.heat.map(|h| format!("{} °C", h.round()));
-    let memory = m.gpu.memory.map(|(used, all)| format!("{:.1} {} {:.0} GB", gigabytes(used), t("de", "of"), gigabytes(all)));
-    let below = heat.into_iter().chain(memory).collect::<Vec<_>>().join(" · ");
-    let below = if below.is_empty() { t("ahora mismo", "right now").into() } else { below };
-    page.part(rect(10.0, 172.0, 328.0, 96.0), (past.iter().map(|v| (v * 200.0) as i32).collect::<Vec<_>>(), below.clone(), hot(gpu)), move |ui| {
-        let (a, th) = (ui.area(), ui.t);
-        ui.card(a);
-        let past = &past;
-        ui.p.round_clip(a.inset(1.0, 1.0), th.r.card - 1.0, |p| line(p, rect(1.0, 52.0, a.w - 2.0, 38.0), past, 1.6, if hot(gpu) { th.accent } else { th.light }, 0.18));
-        ui.text(t("Gráfica", "Graphics"), rect(14.0, 12.0, 200.0, 18.0), TextStyle::new(13.0, 500, th.text));
-        ui.text(&below, rect(14.0, 30.0, 200.0, 18.0), TextStyle::new(13.0, 400, th.dim));
+    page.part(rect(10.0, y, W, 94.0), (past.iter().map(|v| (v * 200.0) as i32).collect::<Vec<_>>(), gpu, shown), move |ui| {
+        head(ui, Stat::Gpu, shown, t("Gráfica", "Graphics"), t("Último minuto", "Last minute"), &percent(gpu), hot(gpu));
+        let (a, th, past) = (ui.area(), ui.t, &past);
+        ui.p.round_clip(a.inset(1.0, 1.0), th.r.card - 1.0, |p| line(p, rect(1.0, 54.0, a.w - 2.0, 34.0), past, 1.6, if hot(gpu) { th.warn } else { th.accent }, 0.2));
     });
-    page.part(rect(214.0, 184.0, 110.0, 36.0), gpu, big(format!("{gpu} %"), hot(gpu)));
+    y += 102.0;
 
-    let y = page.rule(268.0);
-    let y0 = super::heading(&mut page, y, t("Memoria", "Memory"));
-    let used = format!("{:.1} {} {:.1} GB", gigabytes(m.stats.mem_used), t("de", "of"), gigabytes(m.stats.mem_total));
-    page.part(rect(180.0, y, 152.0, 22.0), used.clone(), move |ui| ui.text(&used, ui.area(), TextStyle::new(13.0, 500, ui.t.text).right()));
+    let heat = m.gpu.heat;
+    let memory = m.gpu.memory.map(|(used, all)| format!("{:.1} {} {:.0} GB", gigabytes(used), t("de", "of"), gigabytes(all)));
+    let busy = m.stats.disks.iter().map(|d| d.busy).fold(0.0, f32::max);
+    let small = [
+        (Stat::Heat, t("Temperatura", "Temperature"), heat.map_or("—".into(), |h| format!("{} °C", h.round())), heat.is_some_and(|h| h >= 85.0)),
+        (Stat::Vram, t("Memoria gráfica", "Video memory"), memory.unwrap_or("—".into()), false),
+        (Stat::Disk, t("Disco", "Disk"), percent((busy * 100.0).round() as u32), busy >= 0.85),
+        (Stat::Network, t("Red", "Network"), format!("↓ {}   ↑ {}", rate(m.stats.down), rate(m.stats.up)), false),
+    ];
+    for (i, (s, name, value, warm)) in small.into_iter().enumerate() {
+        const EACH: f32 = (W - 8.0) / 2.0;
+        let at = rect(10.0 + (i % 2) as f32 * (EACH + 8.0), y + (i / 2) as f32 * 70.0, EACH, 62.0);
+        let shown = on(s);
+        page.part(at, (name, value.clone(), warm, shown), move |ui| {
+            let (a, th) = (ui.area(), ui.t);
+            ui.card(a);
+            ui.text(name, rect(LEFT, 12.0, a.w - LEFT - 38.0, 18.0), TextStyle::new(13.0, 600, th.text));
+            let size = if s == Stat::Network { 12.0 } else { 13.0 };
+            ui.text(&value, rect(LEFT, 35.0, a.w - LEFT - 6.0, 18.0), TextStyle::new(size, 400, if warm { th.warn } else { th.dim }));
+            pin(ui, s, shown);
+        });
+    }
+    y += 140.0;
+
+    let (used, shown) = (m.memory(), on(Stat::Ram));
     let all = shares(cx);
     let total = m.stats.mem_total.max(1) as f32;
     let seen: Vec<_> = all.iter().map(|s| (s.name.clone(), (s.bytes >> 26) as u32, s.color.hex())).collect();
-    let parts = all.clone();
-    page.part(rect(10.0, y0, 328.0, 28.0), seen.clone(), move |ui| {
-        let (a, r) = (ui.area(), ui.t.r.inner);
-        let room = a.w - 3.0 * (parts.len() as f32 - 1.0);
-        ui.p.round_clip(a, r, |p| {
-            let mut x = 0.0;
-            for s in &parts {
+    let about = format!("{:.1} {} {:.1} GB", gigabytes(m.stats.mem_used), t("de", "of"), gigabytes(m.stats.mem_total));
+    page.part(rect(10.0, y, W, 162.0), (seen, used, shown, about.clone()), move |ui| {
+        head(ui, Stat::Ram, shown, t("Memoria", "Memory"), &about, &percent(used), hot(used));
+        let r = ui.t.r.upto(6.0);
+        let strip = rect(LEFT, 56.0, W - 2.0 * LEFT, 18.0);
+        let room = strip.w - 2.0 * (all.len() as f32 - 1.0);
+        ui.p.round_clip(strip, r, |p| {
+            let mut x = strip.x;
+            for s in &all {
                 let w = s.bytes as f32 / total * room;
-                p.fill(rect(x, 0.0, w, a.h), 3.0f32.min(r), s.color);
-                x += w + 3.0;
+                p.fill(rect(x, strip.y, w, strip.h), 2.0f32.min(r), s.color);
+                x += w + 2.0;
             }
         });
+        const COLUMN: f32 = (W - 2.0 * LEFT - 18.0) / 2.0;
+        for (i, s) in all.iter().enumerate() {
+            let a = rect(LEFT + (i % 2) as f32 * (COLUMN + 18.0), 84.0 + (i / 2) as f32 * 23.0, COLUMN, 18.0);
+            ui.p.fill(rect(a.x, a.y + 5.0, 8.0, 8.0), ui.t.r.upto(3.0), s.color);
+            ui.text(&s.name, rect(a.x + 16.0, a.y, a.w - 16.0 - 52.0, 18.0), TextStyle::new(12.0, 400, ui.t.text));
+            ui.text(&format!("{:.1} GB", gigabytes(s.bytes)), rect(a.right() - 50.0, a.y, 50.0, 18.0), TextStyle::new(12.0, 400, ui.t.dim).right());
+        }
     });
-    for (i, s) in all.into_iter().enumerate() {
-        let (c, r) = (i % 2, i / 2);
-        page.part(rect(16.0 + c as f32 * 167.0, y0 + 39.0 + r as f32 * 25.0, 149.0, 18.0), &seen[i], move |ui| {
-            ui.p.fill(rect(0.0, 4.5, 9.0, 9.0), ui.t.r.upto(3.0), s.color);
-            let gb = format!("{:.1} GB", gigabytes(s.bytes));
-            ui.text(&s.name, rect(17.0, 0.0, 149.0 - 17.0 - 52.0, 18.0), TextStyle::new(13.0, 400, ui.t.text));
-            ui.text(&gb, rect(89.0, 0.0, 60.0, 18.0), TextStyle::new(13.0, 400, ui.t.dim).right());
-        });
-    }
-    let y = page.rule(y0 + 39.0 + 3.0 * 25.0 - 7.0);
-    page.h = choose(cx, &mut page, y) + 10.0;
+    y += 170.0;
+    let hint = t("El pin muestra ese dato en la barra", "The pin shows that number on the bar");
+    page.part(rect(16.0, y, 316.0, 18.0), hint, move |ui| ui.text(hint, ui.area(), TextStyle::new(12.0, 400, ui.t.dim).center()));
+    page.h = y + 27.0;
     page
 }
 

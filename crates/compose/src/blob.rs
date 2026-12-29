@@ -2,8 +2,9 @@
 //! two hollow curves. The outline is worked out here for every step of the way and handed over as
 //! key frames, so it goes on moving when the program is busy.
 use crate::gfx::Gfx;
-use crate::glass::{put, span, Backdrop, GlassStyle, Skin};
+use crate::glass::{put, scale, span, Backdrop, GlassStyle, Skin};
 use crate::path::Path;
+use smoothly_motion::Spring;
 use smoothly_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,8 +19,10 @@ use windows_numerics::{Vector2, Vector3};
 /// The measures that do not change while it moves. Pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Form {
-    /// The pill at rest.
+    /// Where the card grows out of the glass.
     pub pill: Rect,
+    /// All of the glass at rest: the pill, and what shares the glass with it on either side.
+    pub bar: Rect,
     /// How far the open card reaches past the pill on each side.
     pub wide: f32,
     /// Between the pill and the card.
@@ -40,6 +43,9 @@ impl Form {
     pub fn outline(&self, p: Pose, inset: f32) -> Path {
         let (up, out) = (p.up.max(0.0), p.out.clamp(0.0, self.wide * 1.2));
         let (left, right, bottom) = (self.pill.x + inset, self.pill.right() - inset, self.pill.bottom() - inset);
+        // The ends of the glass. Where it goes on beside the pill, it has a corner of its own there.
+        let (start, end) = (self.bar.x + inset, self.bar.right() - inset);
+        let shelf = self.pill.y + inset;
         let top = self.pill.y - up + inset;
         let r0 = (self.pill_radius - inset).max(0.0);
         let share = if self.wide > 0.0 { (out / self.wide).min(1.0) } else { 0.0 };
@@ -49,25 +55,48 @@ impl Form {
         let fillet = (self.gap + inset * 2.0).min(out / 2.0).min(bottom - r0 - sill).max(0.0);
         let rb = rt.min(out - fillet).min(sill - top - rt).max(0.0);
         let (l, r) = (left - out, right + out);
-        Path::new()
-            .move_to(l + rt, top)
-            .line_to(r - rt, top)
-            .quarter(r, top + rt, true)
-            .line_to(r, sill - rb)
-            .quarter(r - rb, sill, true)
-            .line_to(right + fillet, sill)
-            .quarter(right, sill + fillet, false)
-            .line_to(right, bottom - r0)
-            .quarter(right - r0, bottom, true)
-            .line_to(left + r0, bottom)
-            .quarter(left, bottom - r0, true)
-            .line_to(left, sill + fillet)
-            .quarter(left - fillet, sill, false)
-            .line_to(l + rb, sill)
-            .quarter(l, sill - rb, true)
-            .line_to(l, top + rt)
-            .quarter(l + rt, top, true)
-            .close()
+        // Next to more glass the card has nothing to stand on until it is there: it starts out flat.
+        let (more_left, more_right) = (start < left, end > right);
+        let least = |more: bool, q: f32| if more { q.min(up / 2.0) } else { q };
+        let (tl, tr) = (least(more_left, rt), least(more_right, rt));
+        // One side of the way down, from the card to the bottom: where the neck ends, its hollow foot, and the corner of the shelf.
+        let foot = |more: bool| if more { (self.gap + inset * 2.0).min((shelf - sill).max(0.0)) } else { 0.0 };
+        // Both hollows of the neck share the gap.
+        let (fl, fr) = (foot(more_left) / 2.0, foot(more_right) / 2.0);
+        let (hl, hr) = (if more_left { fillet.min(fl) } else { fillet }, if more_right { fillet.min(fr) } else { fillet });
+        let down = |p: Path| {
+            let p = p.line_to(right + hr, sill).quarter(right, sill + hr, false);
+            if more_right {
+                p.line_to(right, shelf - fr).quarter(right + fr, shelf, false).line_to(end - r0, shelf).quarter(end, shelf + r0, true)
+            } else {
+                let y = sill + hr;
+                p.line_to(right, y).quarter(right, y, false).line_to(right, y).quarter(right, y, true)
+            }
+        };
+        let up_again = |p: Path| {
+            let p = if more_left {
+                p.line_to(start, shelf + r0).quarter(start + r0, shelf, true).line_to(left - fl, shelf).quarter(left, shelf - fl, false)
+            } else {
+                let y = sill + hl;
+                p.line_to(left, y).quarter(left, y, true).line_to(left, y).quarter(left, y, false)
+            };
+            p.line_to(left, sill + hl).quarter(left - hl, sill, false)
+        };
+        let p = Path::new().move_to(l + tl, top).line_to(r - tr, top).quarter(r, top + tr, true).line_to(r, sill - rb).quarter(r - rb, sill, true);
+        let p = down(p).line_to(end, bottom - r0).quarter(end - r0, bottom, true).line_to(start + r0, bottom).quarter(start, bottom - r0, true);
+        up_again(p).line_to(l + rb, sill).quarter(l, sill - rb, true).line_to(l, top + tl).quarter(l + tl, top, true).close()
+    }
+    fn shadow_boxes(&self, p: Pose) -> [(Rect, f32); 2] {
+        let card = self.card(p);
+        [(self.bar, 1.0), (if card.h > 1.0 { card } else { self.bar }, (card.h / (self.pill.h * 1.2)).min(1.0))]
+    }
+    /// So far on the way to another one.
+    fn toward(&self, to: &Form, t: f32) -> Form {
+        let mix = |a: Rect, b: Rect| rect(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.w + (b.w - a.w) * t, a.h + (b.h - a.h) * t);
+        // The ends never get closer than the pill between them.
+        let (pill, bar) = (mix(self.pill, to.pill), mix(self.bar, to.bar));
+        let (x, right) = (bar.x.min(pill.x), bar.right().max(pill.right()));
+        Form { pill, bar: rect(x, bar.y, right - x, bar.h), ..*to }
     }
     fn card(&self, p: Pose) -> Rect {
         let h = (p.up - self.gap).max(0.0);
@@ -157,6 +186,8 @@ pub struct Blob {
     form: Cell<Form>,
     way: RefCell<(Vec<Moment>, Instant, f32)>,
     height: Cell<f32>,
+    /// The backdrop is a picture of the whole window.
+    whole: Cell<bool>,
     shadow: Cell<(f32, f32)>,
 }
 
@@ -202,6 +233,7 @@ impl Blob {
             form: Cell::new(form),
             way: RefCell::new((vec![Moment::default()], Instant::now(), 1.0)),
             height: Cell::new(0.0),
+            whole: Cell::new(false),
             shadow: Cell::new((0.0, 0.0)),
         };
         b.jump(Moment::default())?;
@@ -210,10 +242,42 @@ impl Blob {
     pub fn form(&self) -> Form {
         self.form.get()
     }
-    pub fn reform(&self, form: Form) -> Result<()> {
-        if self.form.replace(form) != form {
-            let h = self.height.get();
-            self.jump(Moment { up: h, out: if h > 0.0 { form.wide } else { 0.0 }, ..Default::default() })?;
+    /// Take on other measures. With a spring the outline flows there from `from`, which has them as they are seen now.
+    pub fn reform(&self, form: Form, from: Option<(Form, Spring)>) -> Result<()> {
+        if self.form.replace(form) == form {
+            return Ok(());
+        }
+        let h = self.height.get();
+        let m = Moment { up: h, out: if h > 0.0 { form.wide } else { 0.0 }, ..Default::default() };
+        self.place_ground()?;
+        self.jump(m)?;
+        let Some((from, spring)) = from.filter(|(f, _)| *f != form) else { return Ok(()) };
+        let time = spring.settle(0.004);
+        let n = (time / FRAME).ceil().max(2.0) as usize;
+        let c = &self.gfx.compositor;
+        let linear = c.CreateLinearEasingFunction()?;
+        let way: Vec<(f32, Form)> = (0..=n).map(|i| (i as f32 / n as f32, from.toward(&form, if i == n { 1.0 } else { spring.sample(0.0, 0.0, 1.0, i as f32 * FRAME).0 }))).collect();
+        for (g, inset) in [(&self.outline, 0.0), (&self.edge, 0.5)] {
+            let a = c.CreatePathKeyFrameAnimation()?;
+            for (t, f) in &way {
+                a.InsertKeyFrameWithEasingFunction(*t, &composed(&self.gfx, &f.outline(m.pose(), inset))?, &linear)?;
+            }
+            a.SetDuration(span(Duration::from_secs_f32(n as f32 * FRAME)))?;
+            g.StartAnimation(h!("Path"), &a)?;
+        }
+        let (reach, drop) = self.shadow.get();
+        for (i, v) in self.shadows.iter().enumerate() {
+            let (at, size) = (c.CreateVector3KeyFrameAnimation()?, c.CreateVector2KeyFrameAnimation()?);
+            for (t, f) in &way {
+                let r = f.shadow_boxes(m.pose())[i].0;
+                at.InsertKeyFrameWithEasingFunction(*t, Vector3 { X: r.x - reach, Y: r.y - reach + drop, Z: 0.0 }, &linear)?;
+                size.InsertKeyFrameWithEasingFunction(*t, Vector2 { X: r.w + reach * 2.0, Y: r.h + reach * 2.0 }, &linear)?;
+            }
+            for a in [&at.cast::<KeyFrameAnimation>()?, &size.cast()?] {
+                a.SetDuration(span(Duration::from_secs_f32(n as f32 * FRAME)))?;
+            }
+            v.StartAnimation(h!("Offset"), &at)?;
+            v.StartAnimation(h!("Size"), &size)?;
         }
         Ok(())
     }
@@ -230,23 +294,45 @@ impl Blob {
             v.SetBrush(s.shadow())?;
         }
         self.shadow.set(s.reach());
+        self.whole.set(matches!(s.backdrop, Backdrop::Wallpaper(_)));
+        self.place_ground()?;
+        self.jump(self.now())
+    }
+    /// The blur and the tint fill all the room there may ever be.
+    fn place_ground(&self) -> Result<()> {
         let all = self.room();
-        let (at, size) = match s.backdrop {
+        let (at, size) = if self.whole.get() {
             // It is drawn as if the sprite were the whole window.
-            Backdrop::Wallpaper(_) => (Vector3::default(), self.rim.Size()?),
-            _ => (Vector3 { X: all.x, Y: all.y, Z: 0.0 }, Vector2 { X: all.w, Y: all.h }),
+            (Vector3::default(), self.rim.Size()?)
+        } else {
+            (Vector3 { X: all.x, Y: all.y, Z: 0.0 }, Vector2 { X: all.w, Y: all.h })
         };
         self.backdrop.SetOffset(at)?;
         self.backdrop.SetSize(size)?;
         self.tint.SetOffset(Vector3 { X: all.x, Y: all.y, Z: 0.0 })?;
-        self.tint.SetSize(Vector2 { X: all.w, Y: all.h })?;
-        self.jump(self.now())
+        self.tint.SetSize(Vector2 { X: all.w, Y: all.h })
+    }
+    /// Swell and settle again, because something has become part of it.
+    pub fn throb(&self, on: Option<Spring>) -> Result<()> {
+        let r = self.form.get().bar;
+        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
+        scale(&self.root, Some(1.03), 1.0, on, Duration::ZERO)
+    }
+    /// Give way a little under the finger.
+    pub fn press(&self, down: bool, on: Option<Spring>) -> Result<()> {
+        let r = self.form.get().bar;
+        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
+        scale(&self.root, None, if down { 0.965 } else { 1.0 }, on, Duration::ZERO)
     }
     /// All the room it may ever take.
     fn room(&self) -> Rect {
         let f = self.form.get();
         let up = f.pill.w * 2.6;
-        rect(f.pill.x - f.wide * 1.2, f.pill.y - up, f.pill.w + f.wide * 2.4, f.pill.h + up)
+        // A spring goes a little too far, and other islands come and go.
+        let spare = f.pill.h;
+        let left = (f.pill.x - f.wide * 1.2).min(f.bar.x - spare);
+        let right = (f.pill.right() + f.wide * 1.2).max(f.bar.right() + spare);
+        rect(left, f.pill.y - up, right - left, f.pill.h + up)
     }
     fn now(&self) -> Moment {
         let way = self.way.borrow();
@@ -268,11 +354,6 @@ impl Blob {
     pub fn open(&self) -> bool {
         self.height.get() > 0.0
     }
-    fn shadow_boxes(&self, p: Pose) -> [(Rect, f32); 2] {
-        let f = self.form.get();
-        let card = f.card(p);
-        [(f.pill, 1.0), (if card.h > 1.0 { card } else { f.pill }, (card.h / (f.pill.h * 1.2)).min(1.0))]
-    }
     fn jump(&self, m: Moment) -> Result<()> {
         *self.way.borrow_mut() = (vec![m], Instant::now(), 1.0);
         let f = self.form.get();
@@ -289,7 +370,7 @@ impl Blob {
             g.StartAnimation(h!("Path"), &a)?;
         }
         let (reach, drop) = self.shadow.get();
-        for (v, (r, a)) in self.shadows.iter().zip(self.shadow_boxes(m.pose())) {
+        for (v, (r, a)) in self.shadows.iter().zip(f.shadow_boxes(m.pose())) {
             let (at, size) = (c.CreateVector3KeyFrameAnimation()?, c.CreateVector2KeyFrameAnimation()?);
             for t in [0.0, 1.0] {
                 at.InsertKeyFrame(t, Vector3 { X: r.x - reach, Y: r.y - reach + drop, Z: 0.0 })?;
@@ -331,7 +412,7 @@ impl Blob {
         for (n, v) in self.shadows.iter().enumerate() {
             let (at, size, fade) = (c.CreateVector3KeyFrameAnimation()?, c.CreateVector2KeyFrameAnimation()?, c.CreateScalarKeyFrameAnimation()?);
             for (i, m) in way.iter().enumerate() {
-                let (r, a) = self.shadow_boxes(m.pose())[n];
+                let (r, a) = f.shadow_boxes(m.pose())[n];
                 let t = i as f32 / last;
                 at.InsertKeyFrameWithEasingFunction(t, Vector3 { X: r.x - reach, Y: r.y - reach + drop, Z: 0.0 }, &linear)?;
                 size.InsertKeyFrameWithEasingFunction(t, Vector2 { X: r.w + reach * 2.0, Y: r.h + reach * 2.0 }, &linear)?;
@@ -354,7 +435,7 @@ mod tests {
     use super::*;
     use crate::path::Step;
 
-    const FORM: Form = Form { pill: rect(76.0, 256.0, 248.0, 48.0), wide: 76.0, gap: 8.0, pill_radius: 24.0, card_radius: 24.0 };
+    const FORM: Form = Form { pill: rect(76.0, 256.0, 248.0, 48.0), bar: rect(76.0, 256.0, 248.0, 48.0), wide: 76.0, gap: 8.0, pill_radius: 24.0, card_radius: 24.0 };
 
     fn shape(p: &Path) -> Vec<std::mem::Discriminant<Step>> {
         p.steps.iter().map(std::mem::discriminant).collect()
@@ -372,6 +453,24 @@ mod tests {
                     let b = o.bounds();
                     let want = rect(f.pill.x - p.out, f.pill.y - p.up, f.pill.w + 2.0 * p.out, f.pill.h + p.up);
                     assert!((b.x - want.x).abs() < 0.01 && (b.y - want.y).abs() < 0.01 && (b.w - want.w).abs() < 0.01 && (b.h - want.h).abs() < 0.01, "{p:?} {b:?} {want:?}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn with_more_glass_beside_it_the_ends_stay_where_they_are() {
+        let rest = shape(&FORM.outline(Pose::default(), 0.0));
+        for bar in [rect(76.0, 256.0, 448.0, 48.0), rect(20.0, 256.0, 304.0, 48.0), rect(20.0, 256.0, 504.0, 48.0)] {
+            let f = Form { bar, ..FORM };
+            assert_eq!(f.outline(Pose::default(), 0.0).bounds(), bar);
+            for up in 0..40 {
+                for out in 0..20 {
+                    let p = Pose { up: up as f32 * 6.0, out: out as f32 * 4.0 };
+                    let o = f.outline(p, 0.0);
+                    assert_eq!(shape(&o), rest);
+                    let (b, c) = (o.bounds(), rect(f.pill.x - p.out, f.pill.y - p.up, f.pill.w + 2.0 * p.out, 1.0));
+                    let (x, right) = (bar.x.min(c.x), bar.right().max(c.right()));
+                    assert!((b.x - x).abs() < 0.01 && (b.right() - right).abs() < 0.01 && (b.y - c.y).abs() < 0.01 && (b.bottom() - bar.bottom()).abs() < 0.01, "{p:?} {b:?}");
                 }
             }
         }

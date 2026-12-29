@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language, Stat};
+use smoothly_core::settings::{Alerts, Feel, GlassKind, Island, Language, Pace, Stat};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,17 +35,19 @@ pub enum PowerAct {
     ShutDown,
 }
 
-/// What unfolds under the volume.
+/// What unfolds in a panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fold {
     Outputs,
     Mixer,
+    Timer,
 }
 /// The pages of the settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
     #[default]
     Look,
+    Islands,
     Bar,
     Notices,
     System,
@@ -65,6 +67,10 @@ pub enum Choice {
     Accent(u32),
     Glass(GlassKind),
     Feel(Feel),
+    Pace(Pace),
+    /// Whether the app in front has its name on the bar.
+    AppName,
+    Marquee,
     Alerts(Alerts),
     H24(bool),
     Language(Language),
@@ -139,6 +145,12 @@ pub enum Act {
     Turn(Knob),
     Choose(Choice),
     Tab(Tab),
+    /// Open the settings on this page.
+    Settings(Tab),
+    /// Make one piece of glass of two neighbours on a screen, or two of one.
+    Join(isize, Island, Island),
+    /// Give an island glass of its own.
+    Split(isize, Island),
     /// Whose islands the settings are about.
     SettingsFor(isize),
     EditSettings,

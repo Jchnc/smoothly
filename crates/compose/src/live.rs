@@ -210,6 +210,91 @@ impl Columns {
     }
 }
 
+/// Move one number of a shape there in some time, or at once.
+fn glide(o: &impl Interface, name: &HSTRING, to: f32, time: Duration) -> Result<()> {
+    if time.is_zero() {
+        return put(o, name, to);
+    }
+    let o: CompositionObject = o.cast()?;
+    let c = o.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(v2(0.3, 0.8), v2(0.3, 1.0))?)?;
+    a.SetDuration(span(time))?;
+    o.StartAnimation(name, &a)
+}
+
+/// A ring that is full to some part, and turns to another one.
+pub struct Ring {
+    pub visual: ShapeVisual,
+    arc: CompositionEllipseGeometry,
+    line: CompositionSpriteShape,
+}
+impl Ring {
+    pub fn new(gfx: &Gfx, r: Rect, width: f32, track: Color) -> Result<Ring> {
+        let c = &gfx.compositor;
+        let visual = c.CreateShapeVisual()?;
+        visual.SetOffset(v3(r.x, r.y))?;
+        visual.SetSize(v2(r.w, r.h))?;
+        let make = |col: Option<Color>| -> Result<_> {
+            let g = c.CreateEllipseGeometry()?;
+            let q = (r.w - width) / 2.0;
+            g.SetRadius(v2(q, q))?;
+            let s = c.CreateSpriteShapeWithGeometry(&g)?;
+            s.SetStrokeThickness(width)?;
+            if let Some(col) = col {
+                s.SetStrokeBrush(&brush(gfx, col)?)?;
+            }
+            s.SetOffset(v2(r.w / 2.0, r.h / 2.0))?;
+            visual.Shapes()?.Append(&s)?;
+            Ok((g, s))
+        };
+        make(Some(track))?;
+        let (arc, line) = make(None)?;
+        line.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+        line.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+        // It begins at the top.
+        line.SetRotationAngleInDegrees(-90.0)?;
+        arc.SetTrimEnd(0.0)?;
+        Ok(Ring { visual, arc, line })
+    }
+    pub fn set(&self, gfx: &Gfx, share: f32, col: Color, time: Duration) -> Result<()> {
+        // Round ends would show a dot even for nothing.
+        self.line.SetStrokeBrush(&brush(gfx, if share <= 0.001 { col.alpha(0.0) } else { col })?)?;
+        glide(&self.arc, h!("TrimEnd"), share.clamp(0.0, 1.0), time)
+    }
+}
+
+/// A flat bar with round ends that fills up.
+pub struct Meter {
+    pub visual: ShapeVisual,
+    full: CompositionRoundedRectangleGeometry,
+    shape: CompositionSpriteShape,
+    size: (f32, f32),
+}
+impl Meter {
+    pub fn new(gfx: &Gfx, r: Rect, track: Color) -> Result<Meter> {
+        let c = &gfx.compositor;
+        let visual = c.CreateShapeVisual()?;
+        visual.SetOffset(v3(r.x, r.y))?;
+        visual.SetSize(v2(r.w, r.h))?;
+        let make = |w: f32| -> Result<_> {
+            let g = c.CreateRoundedRectangleGeometry()?;
+            g.SetCornerRadius(v2(r.h / 2.0, r.h / 2.0))?;
+            g.SetSize(v2(w, r.h))?;
+            let s = c.CreateSpriteShapeWithGeometry(&g)?;
+            visual.Shapes()?.Append(&s)?;
+            Ok((g, s))
+        };
+        make(r.w)?.1.SetFillBrush(&brush(gfx, track)?)?;
+        let (full, shape) = make(r.h)?;
+        Ok(Meter { visual, full, shape, size: (r.w, r.h) })
+    }
+    pub fn set(&self, gfx: &Gfx, share: f32, col: Color, time: Duration) -> Result<()> {
+        self.shape.SetFillBrush(&brush(gfx, if share <= 0.001 { col.alpha(0.0) } else { col })?)?;
+        glide(&self.full, h!("Size.X"), (self.size.0 * share.clamp(0.0, 1.0)).max(self.size.1), time)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

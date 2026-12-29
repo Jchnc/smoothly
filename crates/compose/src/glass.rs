@@ -417,6 +417,12 @@ impl Glass {
         self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
         scale(&self.root, None, if down { 0.955 } else { 1.0 }, on, Duration::ZERO)
     }
+    /// Swell and settle again, because something has become part of it.
+    pub fn throb(&self, on: Option<Spring>) -> Result<()> {
+        let r = self.target().rect;
+        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
+        scale(&self.root, Some(1.045), 1.0, on, Duration::ZERO)
+    }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
         if self.lifted.replace(dy) == dy {
@@ -495,6 +501,21 @@ pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: 
             put(props, name, target)
         }
     }
+}
+
+/// The same for a number of a visual, such as where it is.
+pub fn steer(v: &impl Interface, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
+    let from = a.value(now);
+    let speed = a.go(now, target, spring);
+    let v: Visual = v.cast()?;
+    let Some(s) = spring.filter(|_| !a.settled(now)) else { return put(&v, name, target) };
+    let x = v.Compositor()?.CreateSpringScalarAnimation()?;
+    x.SetDampingRatio(s.zeta)?;
+    x.SetPeriod(span(s.period()))?;
+    x.SetInitialValue(&single(from)?)?;
+    x.SetInitialVelocity(speed)?;
+    x.SetFinalValue(&single(target)?)?;
+    v.StartAnimation(name, &x)
 }
 
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {

@@ -91,7 +91,8 @@ impl Apps {
 /// Where each app has its button, from the left edge of the island.
 pub fn places(cx: Cx) -> Vec<(Task, Rect)> {
     let apps = &cx.m.apps;
-    let wide = |t: &Task| if apps.is_active(t) { 50.0 + cx.fonts.measure(&apps.short(&t.id), 13.0, 500, None).0.ceil().min(NAME) } else { BUTTON };
+    let named = cx.m.settings.bar.app_name;
+    let wide = |t: &Task| if named && apps.is_active(t) { 50.0 + cx.fonts.measure(&apps.short(&t.id), 13.0, 500, None).0.ceil().min(NAME) } else { BUTTON };
     let mut all: Vec<(&Task, f32)> = apps.tasks.iter().map(|t| (t, wide(t))).collect();
     fit(&mut all, cx.room - SIDES, |t| (apps.is_active(t), !t.windows.is_empty()));
     let mut x = ISLAND_PAD;
@@ -124,14 +125,18 @@ pub fn island(cx: Cx) -> Page {
         let name = cx.m.apps.short(&task.id);
         let (active, running) = (cx.m.apps.is_active(&task), !task.windows.is_empty());
         let several = task.windows.len() > 1;
-        page.part(at, (task.id.clone(), art.key(), name.clone(), active, running, several), move |ui| {
+        let named = active && cx.m.settings.bar.app_name;
+        let words = rect(at.x + 38.0, at.y, at.w - 48.0, at.h);
+        // Twice is enough to read it. Something that never rests at the edge of one's sight is tiring.
+        let passes = cx.pass(&mut page, words, &name, TextStyle::new(13.0, 500, cx.t().text), named, Some(2));
+        page.part(at, (task.id.clone(), art.key(), name.clone(), active, running, (several, named, passes)), move |ui| {
             let (a, t) = (ui.area(), ui.t);
             if active {
                 ui.p.fill(a, t.r.button, t.fill);
             }
             let mark = rect(7.0, 7.0, 22.0, 22.0);
             ui.art(&art, mark, t.r.icon);
-            if active {
+            if named && !passes {
                 ui.text(&name, rect(38.0, 0.0, a.w - 48.0, a.h), TextStyle::new(13.0, 500, t.text));
             }
             if running {
@@ -164,7 +169,9 @@ pub fn window_card<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, hwnd: isize, c
     let title = if w.title.is_empty() { apps.name(&id) } else { w.title.clone() };
     let minimized = w.minimized;
     page.thumbs.push((hwnd, picture(at)));
-    page.part(at, (title.clone(), art.key(), closable, chosen, minimized), move |ui| {
+    let words = rect(35.0, 114.0, at.w - 35.0 - if closable { 38.0 } else { 9.0 }, 24.0);
+    let passes = cx.pass(page, words.offset(at.x, at.y), &title, TextStyle::new(13.0, 400, cx.t().text), chosen || cx.over(&Act::Window(hwnd)), None);
+    page.part(at, (title.clone(), art.key(), closable, chosen, minimized, passes), move |ui| {
         let (a, t) = (ui.area(), ui.t);
         if chosen {
             ui.p.fill(a, t.r.card, t.fill);
@@ -175,8 +182,9 @@ pub fn window_card<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, hwnd: isize, c
         ui.p.fill(pic, t.r.inner, t.card);
         ui.art(&art, pic.center(32.0, 32.0), t.r.inner);
         ui.art(&art, rect(9.0, 117.0, 18.0, 18.0), t.r.upto(5.0));
-        let right = if closable { 38.0 } else { 9.0 };
-        ui.text(&title, rect(35.0, 114.0, a.w - 35.0 - right, 24.0), TextStyle::new(13.0, 400, t.text));
+        if !passes {
+            ui.text(&title, words, TextStyle::new(13.0, 400, t.text));
+        }
         ui.zone(a, t.r.card, Act::Window(hwnd), &title);
         if closable {
             let x = rect(a.w - 34.0, 112.0, 28.0, 28.0);

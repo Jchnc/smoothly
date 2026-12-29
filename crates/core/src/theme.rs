@@ -60,9 +60,6 @@ pub struct Theme {
     pub faint: Color,
     pub accent: Color,
     pub on_accent: Color,
-    /// Opaque light parts, such as the full side of a slider, and what is written on them.
-    pub light: Color,
-    pub on_light: Color,
     /// Wells that cards are.
     pub card: Color,
     pub card_line: Color,
@@ -75,13 +72,18 @@ pub struct Theme {
     pub rule: Color,
     pub glass: Color,
     pub solid: Color,
+    /// What needs attention. Never close to the accent, which only says that something is on.
     pub warn: Color,
+    pub on_warn: Color,
 }
 
 impl Theme {
     pub fn new(radius: f32, accent: Color, tint: f32) -> Self {
         let dark = rgb(0x1c1700);
         let on_accent = if accent.contrast(dark) >= accent.contrast(Color::WHITE) { dark } else { Color::WHITE };
+        let far = |c: Color| (c.r - accent.r).abs() + (c.g - accent.g).abs() + (c.b - accent.b).abs();
+        // The first that cannot be taken for the accent.
+        let warn = [0xff7a6b, 0xff5c7a].map(rgb).into_iter().find(|c| far(*c) > 0.45).unwrap_or(rgb(0xffc53d));
         let white = |a| Color::WHITE.alpha(a);
         Theme {
             r: Radii::new(radius),
@@ -90,8 +92,6 @@ impl Theme {
             faint: rgb(0x838a8a),
             accent,
             on_accent,
-            light: rgb(0xf3f2ef),
-            on_light: rgb(0x161818),
             card: Color::BLACK.alpha(0.24),
             card_line: white(0.05),
             fill: white(0.12),
@@ -101,12 +101,13 @@ impl Theme {
             rule: white(0.09),
             glass: rgb(0x121618).alpha(tint.clamp(0.3, 0.95)),
             solid: rgb(0x1b1f21),
-            warn: accent,
+            warn,
+            on_warn: dark,
         }
     }
 }
 
-/// Whether a value needs attention: the only reason besides being active to use the accent.
+/// Whether a value needs attention.
 pub fn hot(percent: u32) -> bool {
     percent >= 85
 }
@@ -144,6 +145,15 @@ mod tests {
         assert!(t.dim.contrast(t.solid) > 7.0);
         assert!(t.faint.contrast(t.solid) > 4.0);
         assert!(t.on_accent.contrast(t.accent) > 7.0);
-        assert!(t.on_light.contrast(t.light) > 12.0);
+        assert!(t.on_warn.contrast(t.warn) > 6.0);
+        assert!(t.warn.contrast(t.solid) > 6.0);
+    }
+    #[test]
+    fn a_warning_is_told_from_the_accent() {
+        for a in [0xfacc15, 0xfb923c, 0xf87171, 0xf472b6, 0xc084fc, 0x818cf8, 0x38bdf8, 0x34d399, 0xf3f2ef] {
+            let t = Theme::new(24.0, rgb(a), 0.7);
+            let d = (t.warn.r - t.accent.r).abs() + (t.warn.g - t.accent.g).abs() + (t.warn.b - t.accent.b).abs();
+            assert!(d > 0.3, "{a:x} {d}");
+        }
     }
 }

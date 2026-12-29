@@ -62,6 +62,9 @@ impl Frame {
         f.color(gfx, col)?;
         Ok(f)
     }
+    pub fn resize(&self, area: (f32, f32)) -> Result<()> {
+        self.visual.SetSize(v2(area.0, area.1))
+    }
     pub fn color(&self, gfx: &Gfx, col: Color) -> Result<()> {
         let b = gfx.compositor.CreateColorBrushWithColor(ui_color(col))?;
         if self.line > 0.0 {
@@ -175,11 +178,12 @@ impl Wave {
 /// A line of text too long for its place, passing by with soft edges.
 pub struct Marquee {
     pub visual: SpriteVisual,
-    _text: Layer,
+    text: Layer,
     _mask: Layer,
 }
 impl Marquee {
-    pub fn new(gfx: &Rc<Gfx>, r: Rect, scale: f32, text: &str, style: TextStyle) -> Result<Marquee> {
+    /// `laps`: how often they pass before they come to rest. Not there: for as long as they can be seen.
+    pub fn new(gfx: &Rc<Gfx>, r: Rect, scale: f32, text: &str, style: TextStyle, laps: Option<i32>) -> Result<Marquee> {
         let c = &gfx.compositor;
         // The edge on the left lies before the text, so its first letter is whole at rest.
         const SOFT: f32 = 8.0;
@@ -206,14 +210,22 @@ impl Marquee {
         // Rest, pass by, rest again.
         let a = c.CreateScalarKeyFrameAnimation()?;
         let linear = c.CreateLinearEasingFunction()?;
-        let (rest, go) = (3.0, one / 32.0);
+        let (rest, go) = (if laps.is_some() { 1.6 } else { 1.1 }, one / 38.0);
         a.InsertKeyFrame(0.0, 0.0)?;
         a.InsertKeyFrame(rest / (rest + go), 0.0)?;
         a.InsertKeyFrameWithEasingFunction(1.0, -(one * scale).round(), &linear)?;
         a.SetDuration(span(Duration::from_secs_f32(rest + go)))?;
-        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        match laps {
+            // The last lap ends where the first one begins.
+            Some(n) => a.SetIterationCount(n)?,
+            None => a.SetIterationBehavior(AnimationIterationBehavior::Forever)?,
+        }
         line.brush().StartAnimation(h!("Offset.X"), &a)?;
-        Ok(Marquee { visual, _text: line, _mask: mask })
+        Ok(Marquee { visual, text: line, _mask: mask })
+    }
+    /// Stay at the beginning.
+    pub fn rest(&self) -> Result<()> {
+        put(self.text.brush(), h!("Offset.X"), 0.0)
     }
 }
 

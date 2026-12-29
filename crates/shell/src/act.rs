@@ -29,6 +29,8 @@ pub enum PowerAct {
     Ask,
     Cancel,
     Sleep,
+    Hibernate,
+    SignOut,
     Restart,
     ShutDown,
 }
@@ -98,10 +100,13 @@ pub enum Act {
     Admin(String),
     CloseApp(String),
     TaskManager,
+    /// With the rights of an administrator, or without.
+    Terminal(bool),
     Quit,
     // Search.
     Field,
     Result(usize),
+    AllApps,
     // Music and timer.
     Play,
     Next,

@@ -1,6 +1,6 @@
 //! Start: what to go on with, the apps, and one field that searches, calculates and opens.
 use super::{apps::Apps, pages, Cx};
-use crate::act::{Act, Panel};
+use crate::act::{Act, Panel, PowerAct};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::{Art, Live, Page};
@@ -42,6 +42,7 @@ pub enum Goal {
     /// The result of a calculation, to be copied.
     Copy(String),
     Command(Command),
+    Power(PowerAct),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -49,6 +50,30 @@ pub struct Hit {
     pub below: String,
     pub goal: Goal,
     pub icon: Option<Icon>,
+}
+
+/// What the computer can do with itself, in Spanish and in English. Both are understood.
+const POWER: [(PowerAct, Icon, &str, &str); 6] = [
+    (PowerAct::Lock, Icon::Lock, "Bloquear", "Lock"),
+    (PowerAct::Sleep, Icon::Moon, "Suspender", "Sleep"),
+    (PowerAct::Hibernate, Icon::Moon, "Hibernar", "Hibernate"),
+    (PowerAct::SignOut, Icon::Power, "Cerrar sesión", "Sign out"),
+    (PowerAct::Restart, Icon::Power, "Reiniciar", "Restart"),
+    (PowerAct::ShutDown, Icon::Power, "Apagar", "Shut down"),
+];
+/// Whether it closes what is open.
+pub fn asks_first(p: PowerAct) -> bool {
+    matches!(p, PowerAct::SignOut | PowerAct::Restart | PowerAct::ShutDown)
+}
+const THIS_PC: &str = "shell:MyComputerFolder";
+const SETTINGS: &str = "ms-settings:";
+/// Whether the foot says what it is while the pointer is on it.
+pub fn is_told(a: &Act) -> bool {
+    match a {
+        Act::Open(what) => what == THIS_PC || what == SETTINGS,
+        Act::TaskManager | Act::Power(PowerAct::Lock | PowerAct::Ask) => true,
+        _ => false,
+    }
 }
 
 /// What a command does, in words.
@@ -82,10 +107,31 @@ pub struct Start {
     /// How this PC writes numbers: decimals with a comma, thousands with points.
     pub comma: bool,
     pub points: bool,
+    /// All apps instead of those used most.
+    pub all: bool,
+    /// The foot asks how to leave.
+    pub asks: bool,
+    pub hibernates: bool,
+    /// What the pointer is on in the foot.
+    pub said: Option<String>,
 }
 impl Default for Start {
     fn default() -> Self {
-        Start { field: TextBox::new(""), hits: vec![], at: 0, recent: vec![], files: vec![], used: vec![], habits: Default::default(), comma: false, points: false }
+        Start {
+            field: TextBox::new(""),
+            hits: vec![],
+            at: 0,
+            recent: vec![],
+            files: vec![],
+            used: vec![],
+            habits: Default::default(),
+            comma: false,
+            points: false,
+            all: false,
+            asks: false,
+            hibernates: false,
+            said: None,
+        }
     }
 }
 
@@ -146,6 +192,12 @@ impl Start {
         for (s, name, page) in pages::find(q) {
             // An app of the same name is meant first.
             found.push((s - 20, Hit { name: name.into(), below: t("Configuración de Windows", "Windows settings").into(), goal: Goal::Open(page), icon: Some(Icon::Settings) }));
+        }
+        for (p, icon, es, en) in POWER.into_iter().filter(|p| self.hibernates || p.0 != PowerAct::Hibernate) {
+            if let Some(s) = search::score_exact(q, es).max(search::score_exact(q, en)) {
+                let below = if asks_first(p) { t("Este equipo, pregunta antes", "This PC, asks first") } else { t("Este equipo", "This PC") };
+                found.push((s - 20, Hit { name: t(es, en).into(), below: below.into(), goal: Goal::Power(p), icon: Some(icon) }));
+            }
         }
         found.sort_by_key(|f| std::cmp::Reverse(f.0));
         let mut out: Vec<Hit> = vec![];
@@ -251,7 +303,7 @@ fn hit<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, i: usize, h: &'a Hit) {
     let art = match (&h.icon, &h.goal) {
         (Some(i), _) => Art::Tile(*i, rgb(0x43474a)),
         (None, Goal::App(id) | Goal::Open(id) | Goal::Copy(id)) => cx.m.pictures.art(id),
-        (None, Goal::Command(_)) => Art::Tile(Icon::Scene, rgb(0x43474a)),
+        (None, Goal::Command(_) | Goal::Power(_)) => Art::Tile(Icon::Scene, rgb(0x43474a)),
     };
     page.part(at, (chosen, art.key(), &h.name, &h.below), move |ui| {
         let (a, th) = (ui.area(), ui.t);
@@ -263,6 +315,75 @@ fn hit<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, i: usize, h: &'a Hit) {
         ui.text(&h.below, rect(52.0, 23.0, a.w - 66.0, 18.0), TextStyle::new(13.0, 400, th.dim));
         ui.zone(a, th.r.card, Act::Result(i), &h.name);
     });
+}
+
+/// Every app by its name, in two columns.
+fn all<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
+    const ROW: f32 = 44.0;
+    let y = super::heading(page, y, t("Todas las apps", "All apps"));
+    let mut apps: Vec<_> = cx.m.apps.installed.iter().map(|a| (search::plain(&a.name), a)).collect();
+    apps.sort_by(|a, b| a.0.cmp(&b.0));
+    let each = (START - 20.0) / 2.0;
+    for (i, (_, app)) in apps.iter().enumerate() {
+        let (art, name, id) = (cx.m.pictures.art(&app.id), app.name.as_str(), app.id.clone());
+        page.scrolled(rect(10.0 + (i % 2) as f32 * each, y + (i / 2) as f32 * ROW, each, ROW), (art.key(), name), move |ui| {
+            let a = ui.area();
+            ui.art(&art, rect(10.0, 8.0, 28.0, 28.0), ui.t.r.upto(8.0));
+            ui.text(name, rect(50.0, 0.0, a.w - 62.0, a.h), TextStyle::new(13.0, 400, ui.t.text));
+            ui.zone(a.inset(1.0, 1.0), ui.t.r.button, Act::Launch(id.clone()), name);
+        });
+    }
+    let inner = apps.len().div_ceil(2) as f32 * ROW;
+    // On a low screen fewer are seen at once.
+    let seen = inner.min(9.0 * ROW).min((cx.tall - 260.0).max(3.0 * ROW));
+    page.scroll = Some((rect(10.0, y, START - 20.0, seen), inner));
+    y + seen + 10.0
+}
+
+/// What Windows has at hand, and how to leave.
+fn foot<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) {
+    let m = &cx.m.start;
+    let (left, w, h) = (10.0, START - 20.0, 36.0);
+    let close = rect(left + w - h, y, h, h);
+    if m.asks {
+        let ways: Vec<_> = POWER.iter().filter(|p| p.0 != PowerAct::Lock && (m.hibernates || p.0 != PowerAct::Hibernate)).map(|p| (p.0, t(p.2, p.3))).collect();
+        // Longer words get more room.
+        let wide: Vec<f32> = ways.iter().map(|p| cx.wide(p.1, 13.0, 600)).collect();
+        let spare = (w - h - ways.len() as f32 * 6.0 - wide.iter().sum::<f32>()) / ways.len() as f32;
+        let mut x = left;
+        for ((act, name), wide) in ways.into_iter().zip(wide) {
+            page.part(rect(x, y, wide + spare, h), name, move |ui| ui.button(ui.area(), name, false, Act::Power(act)));
+            x += wide + spare + 6.0;
+        }
+        return page.part(close, "x", |ui| ui.round(Icon::Close, ui.area(), 18.0, Act::Power(PowerAct::Cancel), t("Cancelar", "Cancel")));
+    }
+    let (icon, label) = if m.all { (Icon::Left, t("Volver", "Back")) } else { (Icon::Apps, t("Todas las apps", "All apps")) };
+    let chip = 38.0 + cx.wide(label, 13.0, 500) + 14.0;
+    // While something is looked for there is nothing it could change.
+    if m.hits.is_empty() {
+        page.part(rect(left, y, chip, h), label, move |ui| {
+            let a = ui.area();
+            ui.p.fill(a, ui.t.r.pill(h / 2.0), ui.t.fill);
+            ui.icon(icon, rect(12.0, 0.0, 18.0, h), 18.0, ui.t.text);
+            ui.text(label, rect(38.0, 0.0, a.w - 46.0, h), TextStyle::new(13.0, 500, ui.t.text));
+            ui.zone(a, ui.t.r.pill(h / 2.0), Act::AllApps, label);
+        });
+    }
+    let at_hand = [
+        (Icon::Disk, Act::Open(THIS_PC.into()), t("Este equipo", "This PC")),
+        (Icon::Gear, Act::Open(SETTINGS.into()), t("Configuración de Windows", "Windows settings")),
+        (Icon::Pulse, Act::TaskManager, t("Administrador de tareas", "Task Manager")),
+        (Icon::Lock, Act::Power(PowerAct::Lock), t("Bloquear", "Lock")),
+        (Icon::Power, Act::Power(PowerAct::Ask), t("Apagar o reiniciar", "Shut down or restart")),
+    ];
+    let mut x = left + w - at_hand.len() as f32 * 40.0 + 4.0;
+    if let Some(said) = &m.said {
+        page.part(rect(left + chip + 8.0, y, x - left - chip - 16.0, h), said, move |ui| ui.text(said, ui.area(), TextStyle::new(12.0, 400, ui.t.dim).right()));
+    }
+    for (icon, act, name) in at_hand {
+        page.part(rect(x, y, h, h), icon, move |ui| ui.round(icon, ui.area(), 18.0, act.clone(), name));
+        x += 40.0;
+    }
 }
 
 pub fn panel(cx: Cx) -> Page {
@@ -277,6 +398,8 @@ pub fn panel(cx: Cx) -> Page {
             y += 48.0;
         }
         y += 10.0;
+    } else if m.all {
+        y = all(cx, &mut page, y);
     } else {
         if !m.recent.is_empty() {
             y = super::heading(&mut page, y, t("Seguir con", "Continue with"));
@@ -324,7 +447,9 @@ pub fn panel(cx: Cx) -> Page {
         }
     }
     field(cx, &mut page, y);
-    page.h = y + FIELD + 10.0;
+    y += FIELD + 10.0;
+    foot(cx, &mut page, y);
+    page.h = y + 46.0;
     page
 }
 
@@ -349,6 +474,18 @@ mod tests {
         s.field.set("  ");
         s.look(&apps(), &Settings::default());
         assert!(s.hits.is_empty());
+    }
+    #[test]
+    fn leaving_is_found_in_both_languages() {
+        let mut s = Start::default();
+        for (typed, p) in [("apagar", PowerAct::ShutDown), ("restart", PowerAct::Restart), ("cerrar ses", PowerAct::SignOut), ("bloq", PowerAct::Lock)] {
+            s.field.set(typed);
+            s.look(&apps(), &Settings::default());
+            assert_eq!(s.hits[0].goal, Goal::Power(p));
+        }
+        s.field.set("hibernar");
+        s.look(&apps(), &Settings::default());
+        assert!(!s.hits.iter().any(|h| matches!(h.goal, Goal::Power(_))));
     }
     #[test]
     fn it_calculates_and_opens_addresses() {

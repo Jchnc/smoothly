@@ -373,6 +373,13 @@ pub fn system(name: &str) -> String {
     unsafe { GetSystemDirectoryW(Some(&mut b)) };
     format!("{}\\{name}", text(&b))
 }
+/// Windows Terminal, or PowerShell where there is none.
+pub fn terminal(admin: bool) -> bool {
+    let new = std::env::var("LOCALAPPDATA").map(|d| format!(r"{d}\Microsoft\WindowsApps\wt.exe")).unwrap_or_default();
+    // It is a kind of link that does not say where it leads, so asking whether it exists is no good.
+    let there = std::fs::symlink_metadata(&new).is_ok();
+    there && run(&new, "", admin) || run(&system(r"WindowsPowerShell\v1.0\powershell.exe"), "", admin)
+}
 /// Explorer is the one that lies elsewhere.
 pub fn explorer() -> String {
     let mut b = [0u16; 260];

@@ -1,6 +1,6 @@
 //! Sound, screens, switches and what runs in the background.
 use super::{single, Cx};
-use crate::act::{Act, Fold, Panel, PowerAct, Switch};
+use crate::act::{Act, Fold, Panel, Switch};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::{Art, Page, Slider};
@@ -44,8 +44,6 @@ pub struct Controls {
     pub tray_of: Vec<String>,
     /// What is unfolded under the volume.
     pub fold: Option<Fold>,
-    /// Asking what kind of off.
-    pub power: bool,
 }
 
 /// Programs with a sound of their own by name, so that none moves away under the pointer, and the sounds of Windows last.
@@ -377,27 +375,17 @@ pub fn panel(cx: Cx) -> Page {
         });
     }
     y = page.rule(y + 70.0);
-    if m.power {
-        let w = (328.0 - 36.0 - 3.0 * 6.0) / 3.0;
-        for (i, (act, name)) in [(PowerAct::Sleep, t("Suspender", "Sleep")), (PowerAct::Restart, t("Reiniciar", "Restart")), (PowerAct::ShutDown, t("Apagar", "Shut down"))].into_iter().enumerate() {
-            page.part(rect(10.0 + i as f32 * (w + 6.0), y, w, 36.0), name, move |ui| ui.button(ui.area(), name, false, Act::Power(act)));
-        }
-        page.part(rect(302.0, y, 36.0, 36.0), "x", |ui| ui.round(Icon::Close, ui.area(), 18.0, Act::Power(PowerAct::Cancel), t("Cancelar", "Cancel")));
-    } else {
-        let (icon, online, wireless, name) = (net_icon(&m.net), m.net.online, m.net.wireless, m.net.name.clone());
-        page.part(rect(10.0, y, 204.0, 36.0), (icon, name.clone()), move |ui| {
-            let text = match (online, wireless) {
-                (false, _) => t("Sin conexión", "Not connected").to_string(),
-                (_, true) => name.clone(),
-                _ => t("Ethernet conectada", "Ethernet connected").to_string(),
-            };
-            ui.icon(icon, rect(6.0, 9.0, 18.0, 18.0), 18.0, ui.t.text);
-            ui.text(&text, rect(34.0, 0.0, 168.0, 36.0), TextStyle::new(13.0, 400, ui.t.text));
-        });
-        page.part(rect(222.0, y, 36.0, 36.0), "settings", |ui| ui.round(Icon::Settings, ui.area(), 18.0, Act::Toggle(Panel::Settings), t("Ajustes", "Settings")));
-        page.part(rect(262.0, y, 36.0, 36.0), "lock", |ui| ui.round(Icon::Lock, ui.area(), 18.0, Act::Power(PowerAct::Lock), t("Bloquear", "Lock")));
-        page.part(rect(302.0, y, 36.0, 36.0), "power", |ui| ui.round(Icon::Power, ui.area(), 18.0, Act::Power(PowerAct::Ask), t("Apagar", "Power")));
-    }
+    let (icon, online, wireless, name) = (net_icon(&m.net), m.net.online, m.net.wireless, m.net.name.clone());
+    page.part(rect(10.0, y, 284.0, 36.0), (icon, name.clone()), move |ui| {
+        let text = match (online, wireless) {
+            (false, _) => t("Sin conexión", "Not connected").to_string(),
+            (_, true) => name.clone(),
+            _ => t("Ethernet conectada", "Ethernet connected").to_string(),
+        };
+        ui.icon(icon, rect(6.0, 9.0, 18.0, 18.0), 18.0, ui.t.text);
+        ui.text(&text, rect(34.0, 0.0, 248.0, 36.0), TextStyle::new(13.0, 400, ui.t.text));
+    });
+    page.part(rect(302.0, y, 36.0, 36.0), "settings", |ui| ui.round(Icon::Settings, ui.area(), 18.0, Act::Toggle(Panel::Settings), t("Ajustes", "Settings")));
     page.h = y + 46.0;
     page
 }

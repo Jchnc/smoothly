@@ -8,7 +8,7 @@ use crate::install;
 use crate::lang::t;
 use crate::modules::menu::{Menu, Of};
 use crate::modules::switcher::Switcher;
-use crate::modules::{pill, start::Goal};
+use crate::modules::{pill, start, start::Goal};
 use crate::place;
 use crate::screen::Id;
 use crate::win::{self, Button, Cursor, Ev, Ime};
@@ -133,6 +133,10 @@ impl App {
             self.dirty |= note(&self.hover) || note(&hit);
             for s in &self.screens {
                 let _ = s.light(hit.as_ref().filter(|h| h.0 == s.m.id).map(|h| &h.1), self.motion);
+            }
+            let said = hit.as_ref().filter(|h| start::is_told(&h.1.zone.act)).map(|h| h.1.zone.name.clone());
+            if self.m.start.said != said {
+                (self.m.start.said, self.dirty) = (said, true);
             }
             self.hover = hit;
             if self.hover.is_some() {
@@ -267,10 +271,11 @@ impl App {
                 _ => return,
             },
             Some(Act::Tray(i)) => return self.tray(*i, tray::Click::Right, (x, y)),
+            _ if id == Id::Island(Island::Start) => Of::Start,
             _ if matches!(id, Id::Island(_)) => Of::Bar,
             _ => return,
         };
-        let Some((x, bottom)) = self.screen(screen).map(|s| s.menu_at(id, zone.as_ref().filter(|_| matches!(of, Of::App(_))), x, y)) else { return };
+        let Some((x, bottom)) = self.screen(screen).map(|s| s.menu_at(id, zone.as_ref().filter(|_| of != Of::Bar), x, y)) else { return };
         self.open_menu(screen, Menu { of, x, bottom });
     }
     fn press(&mut self, h: isize, b: Button, x: i32, y: i32) {
@@ -555,6 +560,14 @@ impl App {
                 self.after(Tick::Windows, 300);
             }
             Act::TaskManager => self.open_file(util::system("Taskmgr.exe")),
+            Act::Terminal(admin) => {
+                self.close(false);
+                wins::let_forward();
+                util::thread("launch", move || {
+                    util::terminal(admin);
+                });
+            }
+            Act::AllApps => self.m.start.all ^= true,
             Act::Quit => self.quit = true,
             Act::Result(i) => {
                 self.m.start.at = i;
@@ -748,8 +761,8 @@ impl App {
     }
     fn power(&mut self, p: PowerAct) {
         match p {
-            PowerAct::Ask => return self.m.controls.power = true,
-            PowerAct::Cancel => return self.m.controls.power = false,
+            PowerAct::Ask => return self.m.start.asks = true,
+            PowerAct::Cancel => return self.m.start.asks = false,
             _ => {}
         }
         self.close(true);
@@ -757,6 +770,8 @@ impl App {
         util::thread("power", move || match p {
             PowerAct::Lock => session::lock(),
             PowerAct::Sleep => session::sleep(),
+            PowerAct::Hibernate => session::hibernate(),
+            PowerAct::SignOut => session::sign_out(),
             PowerAct::Restart => session::restart(false),
             PowerAct::ShutDown => session::shut_down(),
             PowerAct::Ask | PowerAct::Cancel => {}
@@ -824,6 +839,13 @@ impl App {
                 self.act(Act::Launch(id), 0);
             }
             Goal::Open(f) => self.act(Act::Open(f), 0),
+            // Nothing that closes programs happens from a word and Enter alone.
+            Goal::Power(p) if start::asks_first(p) => {
+                self.m.start.clear();
+                self.typed();
+                self.m.start.asks = true;
+            }
+            Goal::Power(p) => self.power(p),
             Goal::Command(c) => {
                 // What it opens is to have the keyboard, not what was there before.
                 self.close(!c.parsed().iter().any(|s| matches!(s, Step::Open(_) | Step::Run(..))));
@@ -843,10 +865,20 @@ impl App {
         match k {
             VK_ESCAPE if id == Id::Menu => return self.close_menu(true),
             VK_ESCAPE => {
-                // First what was typed goes, then the panel.
-                if self.typing() && !self.m.start.field.is_empty() {
-                    self.m.start.clear();
-                    return self.typed();
+                // First what was typed goes, then what was opened in the panel, then the panel.
+                if self.typing() {
+                    let s = &mut self.m.start;
+                    if !s.field.is_empty() {
+                        s.clear();
+                        return self.typed();
+                    }
+                    if s.asks || s.all {
+                        // The question is the later of the two.
+                        s.all &= s.asks;
+                        s.asks = false;
+                        (self.focus, self.dirty) = (None, true);
+                        return;
+                    }
                 }
                 return self.close(true);
             }

@@ -152,12 +152,12 @@ Base elegida: islas de vidrio oscuro con acento amarillo ([design/islas.html](de
 
 | Isla | Abre |
 |---|---|
-| Inicio | Aplicaciones que no están en la barra, recientes y búsqueda |
+| Inicio | Aplicaciones que no están en la barra, recientes, búsqueda, todas las apps y apagado |
 | Apps | Las ventanas de cada app |
 | Pieza central | Lo que muestra: música y temporizador, volumen o agente |
 | CPU, GPU y RAM | Rendimiento |
 | Aros de IA | Límites y agentes |
-| Red y sonido | Controles, bandeja y apagado |
+| Red y sonido | Controles |
 | Fecha y hora | Notificaciones y calendario |
 
 1. **Una isla, un panel. Una función, un lugar.** Un solo panel abierto a la vez, alineado con su isla.

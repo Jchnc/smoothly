@@ -173,6 +173,7 @@ impl App {
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
         let mut m = Model::new(Settings::parse(&written));
+        m.start.hibernates = util::session::can_hibernate();
         m.start.habits = store::load(&file(HABITS));
         (m.start.comma, m.start.points) = (util::decimal_comma(), util::thousand_points());
         (m.now, m.utc) = (util::local_now(), util::now());
@@ -1096,10 +1097,11 @@ impl App {
         match p {
             Panel::Start => {
                 self.m.start.clear();
+                (self.m.start.all, self.m.start.asks, self.m.start.said) = (false, false, None);
                 link::recent(&self.link);
             }
             Panel::Controls => {
-                (self.m.controls.power, self.m.controls.fold) = (false, None);
+                self.m.controls.fold = None;
                 self.m.controls.night = night::get();
                 for c in [audio::Cmd::Watch(true), audio::Cmd::WatchMicrophones(true), audio::Cmd::Refresh] {
                     let _ = self.to.audio.send(c);

@@ -127,6 +127,14 @@ pub fn run(args: &[String]) -> Result<()> {
         s.shot(dir, name, &m, None, nothing)?;
     }
     m.panel = Some(Panel::Start);
+    m.start.asks = true;
+    s.shot(dir, "start-power", &m, None, nothing)?;
+    (m.start.asks, m.start.all, m.start.said) = (false, true, Some("Este equipo".into()));
+    s.shot(dir, "start-all", &m, None, nothing)?;
+    (m.start.all, m.start.said) = (false, None);
+    m.start.field.set("apagar");
+    m.start.look(&m.apps, &m.settings);
+    s.shot(dir, "search-power", &m, None, nothing)?;
     m.start.field.set("ca");
     m.start.look(&m.apps, &m.settings);
     s.shot(dir, "search", &m, None, nothing)?;
@@ -144,7 +152,6 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let mut m = make(4);
     m.panel = Some(Panel::Controls);
-    m.controls.power = true;
     s.shot(dir, "controls-many", &m, None, nothing)?;
     let mut m = make(1);
     m.panel = Some(Panel::Controls);

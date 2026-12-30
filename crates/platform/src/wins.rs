@@ -118,18 +118,33 @@ fn process_aumid(pid: u32) -> Option<String> {
         r.is_ok().then(|| text(&b))
     }
 }
-fn owner_of(h: HWND) -> Owner {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        // Store apps live inside a frame that belongs to someone else.
-        if class(h) == "ApplicationFrameWindow" {
-            if let Ok(c) = FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), None) {
-                GetWindowThreadProcessId(c, Some(&mut pid));
-            }
+/// The process of the app in a window.
+pub fn process_in(h: isize) -> u32 {
+    let h = hwnd(h);
+    // Store apps live inside a frame that belongs to someone else.
+    if class(h) == "ApplicationFrameWindow" {
+        if let Ok(c) = unsafe { FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), None) } {
+            return pid(c);
         }
-        Owner { aumid: window_aumid(h).or_else(|| process_aumid(pid)).unwrap_or_default(), exe: process_path(pid).unwrap_or_default(), pid }
     }
+    pid(h)
+}
+fn owner_of(h: HWND) -> Owner {
+    let pid = process_in(id(h));
+    Owner { aumid: window_aumid(h).or_else(|| process_aumid(pid)).unwrap_or_default(), exe: process_path(pid).unwrap_or_default(), pid }
+}
+/// A window somebody can be led to, also one that keeps off the taskbar or is on another virtual desktop.
+pub fn reachable(h: isize) -> bool {
+    let w = hwnd(h);
+    !title(h).is_empty() && (on_taskbar(w).is_some_and(|aside| aside != Some(Aside::ClickThrough)) || elsewhere(w))
+}
+/// On another virtual desktop. Windows hides those, and also Store apps that sleep.
+fn elsewhere(h: HWND) -> bool {
+    let ex = WINDOW_EX_STYLE(unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32);
+    let mut by = 0u32;
+    let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut by as *mut _ as _, 4) };
+    let part = !ex.contains(WS_EX_APPWINDOW) && (ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE) || unsafe { GetWindow(h, GW_OWNER) }.is_ok_and(|o| !o.is_invalid()));
+    by == DWM_CLOAKED_SHELL && !part && unsafe { IsWindowVisible(h) }.as_bool() && !matches!(class(h).as_str(), "ApplicationFrameWindow" | "Windows.UI.Core.CoreWindow")
 }
 
 impl Lister {

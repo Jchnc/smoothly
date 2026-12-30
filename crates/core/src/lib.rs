@@ -29,6 +29,7 @@ pub mod toast;
 pub mod update;
 pub mod usage;
 pub mod valve;
+pub mod who;
 
 pub use smoothly_shapes::{color, geom, rect, Edge, Rect};
 

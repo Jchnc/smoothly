@@ -22,9 +22,10 @@ use smoothly_core::settings::{flip, Dock, Island, Look, Row, Turns};
 use smoothly_core::tasks;
 use smoothly_platform::keys::{self, Key};
 use smoothly_platform::util::{self, session};
-use smoothly_platform::{agents, apps, audio, clipboard, keyboard, media, net, night, notify, tabs, taskbar, tray, wins};
+use smoothly_platform::who::{self, Playing, Way};
+use smoothly_platform::{agents, apps, audio, clipboard, keyboard, media, net, night, notify, taskbar, tray, wins};
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -547,10 +548,13 @@ impl App {
             self.dirty |= n != 0;
             return;
         }
-        if id == Id::Island(Island::Pill) && (self.m.settings.volume.wheel == Turns::Playing) != util::down(VK_CONTROL) {
+        // The panel of the music is as good a place for it as its island. The slider there is that of the whole PC.
+        let music = id == Id::Island(Island::Pill) || id == Id::Panel && self.shown.panel.is_some_and(|p| p.1 == Panel::Music);
+        let of_player = self.m.settings.volume.wheel == Turns::Playing && on != Some(Act::Volume);
+        if music && of_player != util::down(VK_CONTROL) {
             return self.volume_of_player(steps);
         }
-        if matches!(id, Id::Island(Island::Controls | Island::Pill)) || on == Some(Act::Volume) {
+        if music || id == Id::Island(Island::Controls) || on == Some(Act::Volume) {
             return self.volume(steps);
         }
         if let Some(Act::Brightness(one)) = on {
@@ -594,34 +598,61 @@ impl App {
     /// The programs that may be behind a name in the media controls.
     pub fn programs_of(&self, app: &str) -> Vec<String> {
         let a = &self.m.apps;
+        if app.is_empty() {
+            return vec![];
+        }
         let installed = a.installed.iter().filter(|i| i.id == app).map(|i| &i.target);
         let open = a.windows.iter().filter(|w| w.aumid == app || a.owner.get(&w.hwnd).is_some_and(|o| o == app)).map(|w| &w.exe);
         installed.chain(open).filter(|e| !e.is_empty()).cloned().collect()
     }
     /// Go to the window that plays, and to the tab in it if that is a browser.
     fn show_player(&mut self) {
-        let Some((app, title, artist)) = self.m.media.track.as_ref().map(|t| (t.app.clone(), t.title.clone(), t.artist.clone())) else { return };
-        let exes = self.programs_of(&app);
-        let maker = audio::maker(&app, &exes, &self.m.controls.sound.sessions);
-        let a = &self.m.apps;
-        // Some give a name to Windows that says nothing. Then it is the program that makes the sound.
-        let own: Vec<isize> = a.windows.iter().filter(|w| w.aumid == app || a.owner.get(&w.hwnd).is_some_and(|o| *o == app)).map(|w| w.hwnd).collect();
-        let by_program = || a.windows.iter().filter(|w| maker.is_some_and(|m| w.exe.eq_ignore_ascii_case(m))).map(|w| w.hwnd).collect();
-        let all = tasks::by_use(&if own.is_empty() { by_program() } else { own }, &a.recent);
-        let installed = a.installed.iter().any(|i| i.id == app);
+        /// A program that was started anew may need so long to bring its window back.
+        const BACK: Duration = Duration::from_millis(2500);
+        let Some(track) = &self.m.media.track else { return };
+        let (app, title, artist) = (track.app.clone(), track.title.clone(), track.artist.clone());
+        let installed = self.m.apps.installed.iter().find(|i| i.id == app).map(|i| i.id.clone());
+        let playing = Playing { exes: self.programs_of(&app), recent: self.m.apps.recent.clone(), app, title, artist, installed };
         self.close(false);
-        match all.first().copied() {
-            Some(last) => self.link.job("tab", move |link| link.send(Msg::Source(tabs::turn_to(&all, &title, &artist).unwrap_or(last)))),
-            // It plays on without a window, as some do. Starting it brings that back.
-            None if installed => self.launch(app),
+        wins::let_forward();
+        self.link.job("player", move |link| {
+            let mut way = who::way_to(&playing);
+            if let Way::Start { what: Some(what), .. } = &way {
+                apps::launch(what, false);
+                let until = Instant::now() + BACK;
+                while matches!(way, Way::Start { .. }) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(150));
+                    way = who::way_to(&playing);
+                }
+            }
+            link.send(Msg::Player(way));
+        });
+    }
+    /// Where a player was found.
+    pub fn go_to_player(&mut self, way: Way) {
+        let process = match way {
+            Way::Window(h) => return wins::activate(h),
+            Way::Start { process, .. } => process,
+            Way::Nowhere => 0,
+        };
+        // It has an icon next to the clock, and that is how it would be opened by hand.
+        let exe = util::process_path(process).unwrap_or_default();
+        let its = |i: &&tray::Icon| i.answers() && (tray::owner_pid(i) == process || !exe.is_empty() && util::process_path(tray::owner_pid(i)).is_some_and(|e| e.eq_ignore_ascii_case(&exe)));
+        match self.m.controls.tray.iter().filter(|_| process != 0).find(its) {
+            Some(icon) => {
+                let (x, y) = util::cursor();
+                wins::let_forward();
+                tray::click(icon, tray::Click::Left, x, y, RECT { left: x, top: y, right: x + 1, bottom: y + 1 });
+            }
             None => self.say(Icon::Music, t("No tiene ninguna ventana", "It has no window")),
         }
     }
     /// Only what plays gets louder or softer. The answer says which program it was, see `Msg::Sound`.
     fn volume_of_player(&mut self, by: i32) {
-        let Some(app) = self.m.media.track.as_ref().filter(|t| t.playing).map(|t| t.app.clone()) else { return self.volume(by) };
+        // Not everything that makes a sound tells Windows what it plays.
+        let (app, only) = self.m.media.track.as_ref().map_or_else(Default::default, |t| (t.app.clone(), t.playing));
         let exes = self.programs_of(&app);
-        let _ = self.to.audio.send(audio::Cmd::App { app, exes, by });
+        let _ = self.to.audio.send(audio::Cmd::App { app, exes, by, only });
     }
     /// One program got louder or softer.
     pub fn show_volume_of(&mut self, exe: String, volume: f32) {

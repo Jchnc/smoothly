@@ -1315,7 +1315,7 @@ impl App {
             Msg::Words(s) => self.words(s),
             Msg::Code(s) => self.code(s),
             Msg::Filmed(n, f) => self.filmed(n, f),
-            Msg::Source(h) => wins::activate(h),
+            Msg::Player(way) => return self.go_to_player(way),
             Msg::Key(k) => return self.key_of_windows(k),
             // One may still be on its way when nobody listens any more.
             Msg::Beat(v) => return self.screens.iter().filter(|_| self.hears.is_some()).for_each(|s| s.beat(v)),
@@ -1343,6 +1343,8 @@ impl App {
                 self.m.controls.sound = s;
                 match turned {
                     Some(Some((exe, volume))) => self.show_volume_of(exe, volume),
+                    // It plays, but not here: on a speaker or a phone that it only controls.
+                    Some(None) if self.m.media.playing() => self.say(Icon::Music, t("Lo que suena no usa el sonido de este PC", "What plays does not use the sound of this PC")),
                     Some(None) => self.show_volume(),
                     None => {}
                 }

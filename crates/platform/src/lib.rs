@@ -32,6 +32,7 @@ pub mod tray;
 pub mod util;
 pub mod vpn;
 pub mod wallpaper;
+pub mod who;
 pub mod wins;
 
 use std::sync::Arc;

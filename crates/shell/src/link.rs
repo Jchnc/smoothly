@@ -62,8 +62,8 @@ pub enum Msg {
     Code(Option<String>),
     /// Which film it was, by its number, and what became of it.
     Filmed(u32, Option<os::film::Made>),
-    /// The window that plays.
-    Source(isize),
+    /// Where what plays is.
+    Player(os::who::Way),
     /// How far a new version has come, and whether somebody asked for it.
     Update(smoothly_core::update::State, bool),
     /// Something nobody waits for.

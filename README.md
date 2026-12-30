@@ -91,7 +91,7 @@ program that looks for Wi-Fi networks. Smoothly uses it for nothing else, and wo
   Windows prefers the cable for as long as one is plugged in.
 - An island for the language of the keyboard is there from the start if you type with more than one. Otherwise add it in
   *Settings → Islands*. Turn the wheel over it to change to the next one.
-- The wheel over the music changes the volume of the whole PC, or only of the app that plays: *Settings → Effects → Volume*.
+- The wheel over the music, or over its panel, changes the volume of the whole PC, or only of the app that plays: *Settings → Effects → Volume*.
   Ctrl does the other one. Windows knows apps and not tabs, so a video in a browser takes the whole browser with it.
 - With SteelSeries Sonar the volume is that of your headphones, and not of the output Sonar puts in front of them. If it
   picks the wrong one, choose it in the same place.

@@ -67,6 +67,22 @@ const STAGGER: Duration = Duration::from_millis(22);
 const JOURNEY: Duration = Duration::from_millis(1600);
 /// Pictures of windows wait until the glass under them has all but arrived.
 const NEARLY: Duration = Duration::from_millis(30);
+/// Then they come this fast.
+const APPEAR: Duration = Duration::from_millis(80);
+/// How closely they follow the glass when it moves.
+const FRAME: Duration = Duration::from_millis(8);
+/// The glass sets out only when all there is to do is done, and they never stick out of it.
+const LATE: Duration = Duration::from_millis(20);
+
+/// Pictures of windows on a glass, in pixels of the screen.
+#[derive(Default)]
+struct Pictures {
+    list: Vec<(isize, Rect)>,
+    /// The glass has just come.
+    opens: bool,
+    /// It is on its way to another place, with everything on it.
+    glides: bool,
+}
 
 struct Surface {
     glass: Glass,
@@ -254,6 +270,8 @@ pub struct Screen {
     thumbs: Thumbs,
     thumbs_for: Vec<(isize, Rect)>,
     thumbs_radius: f32,
+    /// They come only when the glass under them has all but arrived.
+    thumbs_wait: bool,
     /// How much of the screen the window takes that draws: so many pixels from the edge of the bar, or all of it.
     shown: Option<i32>,
     boxes: Vec<(i32, i32, i32, i32, i32)>,
@@ -335,6 +353,7 @@ impl Screen {
             thumbs: Thumbs::new(show),
             thumbs_for: vec![],
             thumbs_radius: 0.0,
+            thumbs_wait: false,
             shown: None,
             boxes: vec![],
             bounds: (0, 0, 1, 1),
@@ -544,8 +563,9 @@ impl Screen {
         }
         self.bar(cx, &bar, motion, v.motion)?;
         self.panel(cx, &bar, v.panel, v.motion)?;
-        self.previews(cx, &bar, v.previews, v.motion)?;
-        self.switcher(cx, v.switcher, v.motion)?;
+        // Told of both at once: pictures that are taken away and come back blink.
+        let (previews, switcher) = (self.previews(cx, &bar, v.previews, v.motion)?, self.switcher(cx, v.switcher, v.motion)?);
+        self.pictures(if v.switcher { switcher } else { previews }, cx, v.motion);
         self.menu(cx, &bar, v.menu, v.motion)?;
         self.input_boxes(cx);
         self.fresh = false;
@@ -945,38 +965,46 @@ impl Screen {
         s.unfold(k, at, t.r.panel, motion.panel())
     }
 
-    /// Glass that comes for a moment, out of what it belongs to: that is the second place.
-    fn floating(stage: &Stage, parent: &ContainerVisual, slot: &mut Option<Surface>, cx: Cx, made: Option<(Page, Rect, Rect)>, radius: f32, motion: Motion) -> Result<Vec<(isize, Rect)>> {
+    /// Glass that comes for a moment, out of what it belongs to: that is the second place. `glides`: when it changes, what is
+    /// on it goes along.
+    #[allow(clippy::too_many_arguments)]
+    fn floating(stage: &Stage, parent: &ContainerVisual, slot: &mut Option<Surface>, cx: Cx, made: Option<(Page, Rect, Rect)>, radius: f32, glides: bool, motion: Motion) -> Result<Pictures> {
         let small = cx.t().r.island;
         let Some((page, at, seed)) = made else {
             if let Some(s) = slot.as_ref().filter(|s| s.glass.visible()) {
                 s.glass.move_to(Shape { rect: px(s.seed, s.k), radius: small * s.k }, motion.retreat())?;
                 s.glass.fade_out(motion.popover())?;
             }
-            return Ok(vec![]);
+            return Ok(Pictures::default());
         };
         if slot.is_none() {
             *slot = Some(Surface::new(stage, parent, cx.m, cx.edge)?);
         }
-        let Some(s) = slot else { return Ok(vec![]) };
+        let Some(s) = slot else { return Ok(Pictures::default()) };
         s.sheet.motion = motion;
         s.sheet.update(&page, cx.t(), stage.k)?;
         let there = s.glass.visible();
         s.seed = seed;
-        if there {
+        if there && glides {
             s.go(stage.k, at, radius, motion.follow())?;
+        } else if there {
+            s.unfold(stage.k, at, radius, motion.follow())?;
         } else {
             s.sheet.light(None, motion)?;
-            s.sheet.enter()?;
+            // Pictures of windows are there at once, and so is what belongs to them.
+            if page.thumbs.is_empty() {
+                s.sheet.enter()?;
+            }
             if !s.glass.leaving() {
                 s.glass.move_to(Shape { rect: px(seed, stage.k), radius: small * stage.k }, None)?;
             }
             s.glass.fade_in(motion.content_out())?;
             s.unfold(stage.k, at, radius, motion.panel())?;
         }
-        Ok(page.thumbs.iter().map(|(h, r)| (*h, px(r.offset(at.x, at.y), stage.k))).collect())
+        let list = page.thumbs.iter().map(|(h, r)| (*h, px(r.offset(at.x, at.y), stage.k))).collect();
+        Ok(Pictures { list, opens: !there, glides: there && glides })
     }
-    fn previews(&mut self, cx: Cx, bar: &Bar, app: Option<&str>, motion: Motion) -> Result<()> {
+    fn previews(&mut self, cx: Cx, bar: &Bar, app: Option<&str>, motion: Motion) -> Result<Pictures> {
         let room = &self.room;
         let all = app.filter(|a| *a == jobs::ALL).and_then(|_| bar.find(Island::Bubble)).map(|b| {
             let (page, b) = (jobs::card(cx), room.flat(b));
@@ -990,11 +1018,9 @@ impl Screen {
             let at = place::above(bar, b.cx(), (page.w, page.h));
             (page, at, place::bud(room, at, b.cx(), b.w))
         });
-        let list = Self::floating(&self.stage, &self.panels, &mut self.previews, cx, all.or(made), cx.t().r.panel, motion)?;
-        self.pictures(list, cx);
-        Ok(())
+        Self::floating(&self.stage, &self.panels, &mut self.previews, cx, all.or(made), cx.t().r.panel, true, motion)
     }
-    fn switcher(&mut self, cx: Cx, open: bool, motion: Motion) -> Result<()> {
+    fn switcher(&mut self, cx: Cx, open: bool, motion: Motion) -> Result<Pictures> {
         let made = open.then(|| {
             let page = switcher::page(cx, self.room.w, self.room.h);
             let at = rect(((self.room.w - page.w) / 2.0).round(), ((self.room.h - page.h) / 2.0).round(), page.w, page.h);
@@ -1002,11 +1028,7 @@ impl Screen {
             let seed = at.center(at.w * 0.6, at.h * 0.6);
             (page, at, seed)
         });
-        let list = Self::floating(&self.stage, &self.panels, &mut self.switcher, cx, made, cx.t().r.panel, motion)?;
-        if open {
-            self.pictures(list, cx);
-        }
-        Ok(())
+        Self::floating(&self.stage, &self.panels, &mut self.switcher, cx, made, cx.t().r.panel, false, motion)
     }
     fn menu(&mut self, cx: Cx, bar: &Bar, menu: Option<&Menu>, motion: Motion) -> Result<()> {
         if menu.is_some() && self.menu.is_none() {
@@ -1026,18 +1048,41 @@ impl Screen {
             let at = place::menu(bar, m, (page.w, page.h));
             (page, at, place::bud(&self.room, at, m.x, BAR))
         });
-        Self::floating(&self.stage, &self.panels, &mut self.menu, cx, made, cx.t().r.island, motion)?;
+        Self::floating(&self.stage, &self.panels, &mut self.menu, cx, made, cx.t().r.island, true, motion)?;
         Ok(())
     }
-    fn pictures(&mut self, list: Vec<(isize, Rect)>, cx: Cx) {
+    /// Pictures of windows are drawn by Windows, above the glass. They come, grow and go exactly as it does.
+    fn pictures(&mut self, new: Pictures, cx: Cx, motion: Motion) {
         self.thumbs_radius = cx.t().r.inner * self.k;
-        if self.thumbs_for != list {
+        if self.thumbs_for == new.list {
+            return;
+        }
+        let lively = self.thumbs.lively();
+        let before = std::mem::replace(&mut self.thumbs_for, new.list);
+        let gone = self.thumbs_for.is_empty();
+        self.thumbs_wait = !gone && (new.glides || !lively);
+        if self.thumbs_wait || !lively {
             // Those that go do so before the glass under them.
-            if list.is_empty() || !self.thumbs.any(&list) {
+            if gone || !self.thumbs.any(&self.thumbs_for) {
                 self.thumbs.clear();
             }
-            self.thumbs_for = list;
+            return;
         }
+        if new.opens && !before.is_empty() {
+            self.thumbs.clear();
+        }
+        let under = [&self.switcher, &self.previews].into_iter().flatten().find(|s| if gone { s.glass.leaving() } else { s.glass.visible() });
+        let Some(s) = under else { return self.thumbs.clear() };
+        let path = s.glass.path(Instant::now(), FRAME, LATE);
+        self.thumbs.within(&path, FRAME, cx.t().r.panel * self.k);
+        if gone {
+            self.thumbs.fade(0.0, motion.popover());
+            return self.thumbs.commit();
+        }
+        if new.opens {
+            self.thumbs.fade(1.0, motion.content_out());
+        }
+        self.thumbs.show(&self.thumbs_for, self.thumbs_radius);
     }
 
     /// Where that glass is in the units of the screen.
@@ -1260,10 +1305,20 @@ impl Screen {
             }
         }
         if self.thumbs_for.is_empty() {
-            self.thumbs.clear();
+            // They fade together with the glass.
+            if ![&self.previews, &self.switcher].into_iter().flatten().any(|s| s.glass.leaving()) {
+                self.thumbs.clear();
+            }
+        } else if !self.thumbs_wait {
+            // Nothing to do, unless the graphics were reset.
+            if !self.thumbs.shows(&self.thumbs_for) {
+                self.thumbs.show(&self.thumbs_for, self.thumbs_radius);
+            }
         } else if !self.thumbs.shows(&self.thumbs_for) {
             let left = [&self.previews, &self.switcher].into_iter().flatten().filter(|s| s.glass.visible()).map(|s| s.glass.left(now)).max().unwrap_or_default();
             if left <= NEARLY {
+                self.thumbs.within(&[], FRAME, 0.0);
+                self.thumbs.fade(1.0, APPEAR);
                 self.thumbs.show(&self.thumbs_for, self.thumbs_radius);
             } else {
                 soon(now + left - NEARLY);

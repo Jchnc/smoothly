@@ -367,6 +367,20 @@ impl Glass {
         let (ax, ay) = self.anchor.get();
         Shape { rect: rect(px - w * ax, py - h * ay, w, h), radius: r }
     }
+    /// What it will cover for certain, one place for every `step` until it stands still, for somebody who follows it by
+    /// another clock: it may be behind by up to `late`.
+    pub fn path(&self, now: Instant, step: Duration, late: Duration) -> Vec<Rect> {
+        let steps = ((self.left(now) + late).as_secs_f32() / step.as_secs_f32()).ceil() as u32;
+        let at = |i: u32| {
+            let t = now + step * i;
+            let (a, b) = (self.shape(t).rect, self.shape(t.checked_sub(late).unwrap_or(t)).rect);
+            let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+            rect(x, y, a.right().min(b.right()) - x, a.bottom().min(b.bottom()) - y)
+        };
+        let mut path: Vec<Rect> = (0..steps).map(at).collect();
+        path.push(self.target().rect);
+        path
+    }
     pub fn target(&self) -> Shape {
         let v = self.values.borrow();
         let [px, py, w, h, r] = [0, 1, 2, 3, 4].map(|i| v[i].target());

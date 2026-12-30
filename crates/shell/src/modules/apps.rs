@@ -197,10 +197,12 @@ pub fn window_card<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, hwnd: isize, c
             ui.p.fill(a, t.r.card, t.fill);
             ui.p.stroke(a, t.r.card, 2.0, t.accent);
         }
-        // Shows where the picture is not, or not yet.
         let pic = picture(a);
         ui.p.fill(pic, t.r.inner, t.card);
-        ui.art(&art, pic.center(32.0, 32.0), t.r.inner);
+        // Only where there may be no picture. Elsewhere it would shine through while that comes and goes.
+        if minimized {
+            ui.art(&art, pic.center(32.0, 32.0), t.r.inner);
+        }
         ui.art(&art, rect(9.0, 117.0, 18.0, 18.0), t.r.upto(5.0));
         if !passes {
             ui.text(&title, words, TextStyle::new(13.0, 400, t.text));

@@ -1,6 +1,7 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
 use smoothly_shapes::{rect, Rect};
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -19,9 +20,15 @@ fn shared() -> Option<Shared> {
     }
 }
 
+/// Large enough to hide nothing.
+const EVERYWHERE: Rect = Rect { x: -1e5, y: -1e5, w: 2e5, h: 2e5 };
+
 struct Tree {
     dev: IDCompositionDesktopDevice,
     host: IDCompositionVisual2,
+    /// What all pictures are seen through: how clearly, and how much of them.
+    veil: IDCompositionEffectGroup,
+    frame: IDCompositionRectangleClip,
     _target: IDCompositionTarget,
 }
 
@@ -33,9 +40,44 @@ impl Tree {
                 let _target = dev.CreateTargetForHwnd(win, true)?;
                 let host = dev.CreateVisual()?;
                 _target.SetRoot(&host)?;
-                Ok(Tree { dev, host, _target })
+                let (veil, frame) = (dev.CreateEffectGroup()?, dev.CreateRectangleClip()?);
+                host.SetEffect(&veil)?;
+                let tree = Tree { dev, host, veil, frame, _target };
+                tree.shape(&[EVERYWHERE], Duration::ZERO, 0.0)?;
+                Ok(tree)
             })()
             .ok()
+        }
+    }
+    /// A number that goes through these values, one every `step`.
+    fn way(&self, values: &[f32], step: Duration) -> Result<IDCompositionAnimation> {
+        unsafe {
+            let a = self.dev.CreateAnimation()?;
+            let step = step.as_secs_f64().max(0.001);
+            for (i, v) in values.windows(2).enumerate() {
+                a.AddCubic(i as f64 * step, v[0], (v[1] - v[0]) / step as f32, 0.0, 0.0)?;
+            }
+            a.End((values.len() - 1).max(1) as f64 * step, values.last().copied().unwrap_or_default())?;
+            Ok(a)
+        }
+    }
+    fn shape(&self, path: &[Rect], step: Duration, radius: f32) -> Result<()> {
+        let way = |f: fn(&Rect) -> f32| self.way(&path.iter().map(f).collect::<Vec<_>>(), step);
+        let f = &self.frame;
+        unsafe {
+            if let [r] = path {
+                f.SetLeft2(r.x)?;
+                f.SetTop2(r.y)?;
+                f.SetRight2(r.right())?;
+                f.SetBottom2(r.bottom())?;
+            } else {
+                f.SetLeft(&way(|r| r.x)?)?;
+                f.SetTop(&way(|r| r.y)?)?;
+                f.SetRight(&way(|r| r.right())?)?;
+                f.SetBottom(&way(|r| r.bottom())?)?;
+            }
+            round(f, radius)?;
+            self.host.SetClip(f)
         }
     }
     fn valid(&self) -> bool {
@@ -54,6 +96,32 @@ pub struct Thumbs {
     shown: Vec<Pic>,
     /// The last list applied on the current tree, including windows DWM refused to register.
     wanted: Vec<(isize, Rect)>,
+    fade: Fade,
+}
+
+/// How clearly the pictures are seen, over time.
+#[derive(Clone, Copy)]
+struct Fade {
+    from: f32,
+    to: f32,
+    start: Instant,
+    time: Duration,
+}
+impl Fade {
+    fn still(at: f32) -> Fade {
+        Fade { from: at, to: at, start: Instant::now(), time: Duration::ZERO }
+    }
+    fn value(&self, now: Instant) -> f32 {
+        let gone = now.saturating_duration_since(self.start);
+        if gone >= self.time {
+            return self.to;
+        }
+        self.part(gone.as_secs_f32() / self.time.as_secs_f32())
+    }
+    /// After that share of the time. Fast at first and slower later, as the glass does it.
+    fn part(&self, t: f32) -> f32 {
+        self.from + (self.to - self.from) * (1.0 - (1.0 - t).powi(5))
+    }
 }
 
 struct Pic {
@@ -92,7 +160,7 @@ fn settled(tree_valid: bool, wanted: &[(isize, Rect)], list: &[(isize, Rect)]) -
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![], wanted: vec![] }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], wanted: vec![], fade: Fade::still(0.0) }
     }
     /// Whether the composition device, if created, is still valid.
     pub fn healthy(&self) -> bool {
@@ -115,6 +183,34 @@ impl Thumbs {
     pub fn recover(&mut self) {
         self.clear();
         self.tree = None;
+    }
+    /// Whether they can come and go together with the glass under them. Not without rounded corners: Windows then draws
+    /// them all by itself.
+    pub fn lively(&mut self) -> bool {
+        shared().is_some() && self.tree().is_some()
+    }
+    /// Only what lies within the glass can be seen, and that is on its way: a place for every `step`. Without any, all of
+    /// them can be seen. It counts from the next `show` or `fade`, as do those from the next `show`.
+    pub fn within(&mut self, path: &[Rect], step: Duration, radius: f32) {
+        if let Some(t) = self.tree() {
+            let _ = if path.is_empty() { t.shape(&[EVERYWHERE], step, 0.0) } else { t.shape(path, step, radius) };
+        }
+    }
+    /// Come in or go, from however clearly they are seen now.
+    pub fn fade(&mut self, to: f32, time: Duration) {
+        let now = Instant::now();
+        self.fade = Fade { from: self.fade.value(now), to, start: now, time };
+        const STEPS: u32 = 8;
+        let way: Vec<f32> = (0..=STEPS).map(|i| self.fade.part(i as f32 / STEPS as f32)).collect();
+        if let Some(t) = self.tree() {
+            let _ = unsafe { t.way(&way, time / STEPS).and_then(|a| t.veil.SetOpacity(&a)) };
+        }
+    }
+    /// Let what was asked for happen, where there is no `show` to come.
+    pub fn commit(&mut self) {
+        if self.tree.as_ref().is_some_and(|t| unsafe { t.dev.Commit() }.is_err()) {
+            self.recover();
+        }
     }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
     pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
@@ -167,6 +263,7 @@ impl Thumbs {
     }
     pub fn clear(&mut self) {
         self.wanted.clear();
+        self.fade = Fade::still(0.0);
         if self.shown.is_empty() {
             if !self.healthy() {
                 self.tree = None;
@@ -259,6 +356,18 @@ impl Pic {
     }
 }
 
+fn round(clip: &IDCompositionRectangleClip, radius: f32) -> Result<()> {
+    unsafe {
+        clip.SetTopLeftRadiusX2(radius)?;
+        clip.SetTopLeftRadiusY2(radius)?;
+        clip.SetTopRightRadiusX2(radius)?;
+        clip.SetTopRightRadiusY2(radius)?;
+        clip.SetBottomLeftRadiusX2(radius)?;
+        clip.SetBottomLeftRadiusY2(radius)?;
+        clip.SetBottomRightRadiusX2(radius)?;
+        clip.SetBottomRightRadiusY2(radius)
+    }
+}
 fn place(t: &Tree, v: &IUnknown, at: Rect, radius: f32) -> Result<IDCompositionVisual2> {
     unsafe {
         let v: IDCompositionVisual2 = v.cast()?;
@@ -267,14 +376,7 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, radius: f32) -> Result<IDCompositionV
         clip.SetTop2(0.0)?;
         clip.SetRight2(at.w)?;
         clip.SetBottom2(at.h)?;
-        clip.SetTopLeftRadiusX2(radius)?;
-        clip.SetTopLeftRadiusY2(radius)?;
-        clip.SetTopRightRadiusX2(radius)?;
-        clip.SetTopRightRadiusY2(radius)?;
-        clip.SetBottomLeftRadiusX2(radius)?;
-        clip.SetBottomLeftRadiusY2(radius)?;
-        clip.SetBottomRightRadiusX2(radius)?;
-        clip.SetBottomRightRadiusY2(radius)?;
+        round(&clip, radius)?;
         let page = t.dev.CreateVisual()?;
         page.SetTransform2(&Matrix3x2::translation(at.x, at.y))?;
         page.SetClip(&clip)?;

@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "smoothly-compose"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "smoothly-motion",
  "smoothly-shapes",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "smoothly-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -207,11 +207,11 @@ dependencies = [
 
 [[package]]
 name = "smoothly-motion"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "smoothly-platform"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "qrcodegen",
  "rqrr",
@@ -224,14 +224,14 @@ dependencies = [
 
 [[package]]
 name = "smoothly-shapes"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "smoothly-shell"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "smoothly-compose",
  "smoothly-core",

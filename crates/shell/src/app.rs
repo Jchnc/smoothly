@@ -72,8 +72,8 @@ pub enum Tick {
     Networks,
     /// See whether the menu of a program in the background is still open.
     Guest,
-    /// See whether the Start menu of Windows is open by now, to put ours in its place.
-    Instead,
+    /// Give the keyboard back to whom it was taken from for a shortcut.
+    HandBack,
     /// Look at the list of windows again.
     Windows,
     /// See whether something is in full screen.
@@ -192,8 +192,8 @@ pub struct App {
     pub before: isize,
     /// Who was in front last, apart from us and the Start menu of Windows.
     front: isize,
-    /// Until when the Start menu of Windows gives way to ours, should it open.
-    instead: Option<Instant>,
+    /// Windows says that a game has the screen to itself.
+    alone: bool,
     pub hover: Option<(isize, Hit)>,
     /// Which glass the pointer is on.
     pub over: Option<(isize, Id)>,
@@ -334,7 +334,7 @@ impl App {
             game: false,
             before: 0,
             front: 0,
-            instead: None,
+            alone: false,
             hover: None,
             over: None,
             pointer: None,
@@ -683,15 +683,18 @@ impl App {
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && k.win, Relaxed);
         keys::NOTES.store(on && k.win, Relaxed);
-        keys::ALT_TAB.store(on && k.alt_tab, Relaxed);
+        // Nothing can be shown over a game that has the screen to itself.
+        let alt_tab = !self.run.trial && !self.alone && k.alt_tab;
+        keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && k.volume, Relaxed);
         // Only for those who have the tools: some of these mean something to Windows.
         let tools = on && self.m.settings.tools.keys && self.screens.iter().any(|s| self.m.settings.islands(&s.m.name, s.m.primary).contains(&Island::Tools));
         keys::TOOLS.store(tools, Relaxed);
         let typing = on && self.tells_language();
         keys::LANGUAGE.store(if typing { 2 } else { 0 }, Relaxed);
-        if win_only || on && (k.win || k.alt_tab || k.volume || tools || typing) {
+        if win_only || alt_tab || on && (k.win || k.volume || tools || typing) {
             keys::start(self.link.post(Msg::Key));
+            keys::look_again();
         } else {
             keys::stop();
         }
@@ -779,7 +782,7 @@ impl App {
     }
     /// See what the window in front is typed into with.
     pub fn look_at_keyboard(&self) {
-        let front = wins::foreground();
+        let front = self.front();
         if front != 0 && !self.ours(front) && self.tells_language() {
             let _ = self.to.keyboard.send(keyboard::Ask::Look(front));
         }
@@ -1090,7 +1093,7 @@ impl App {
         self.screens.iter().any(|s| s.input == h)
     }
     fn activated(&mut self) {
-        let front = wins::foreground();
+        let front = self.front();
         // While a panel has the keyboard, or a menu over it, the app it was opened over is still the one in use.
         if self.ours(front) || self.guest.is_some() {
             return;
@@ -1107,7 +1110,8 @@ impl App {
     }
     /// Step aside on screens where something covers everything.
     fn look_around(&mut self) {
-        let front = wins::foreground();
+        self.look_front();
+        let front = self.front();
         let behind = wins::behind_desktop();
         let sight = |w: &&wins::Win| !w.minimized && !behind.contains(&w.hwnd);
         let all = &self.m.apps.windows;
@@ -1123,8 +1127,9 @@ impl App {
             let exe = all.iter().find(|w| w.hwnd == front).map(|w| w.exe.to_lowercase()).unwrap_or_default();
             wins::fullscreen(front).is_some() && (exe.contains(r"\steamapps\common\") || wins::listed_game(&exe)) || wins::game_running()
         };
-        if game != self.game {
-            self.game = game;
+        let alone = game && wins::game_running();
+        if (game, alone) != (self.game, self.alone) {
+            (self.game, self.alone) = (game, alone);
             self.take_keys();
         }
         if covered != self.covered {
@@ -1249,34 +1254,30 @@ impl App {
             None => self.close(false),
         }
     }
-    /// The keys of a program that runs as administrator do not reach us, so over one of those Win opens the Start menu of
-    /// Windows. Ours takes its place.
-    fn watch_start(&mut self) {
-        /// It has the keyboard a moment before it is open. In time for a slow computer too.
-        const OPENS: Duration = Duration::from_millis(400);
-        let front = wins::foreground();
-        if front == 0 || self.ours(front) {
-            return;
-        }
-        if !wins::start_host(front) {
-            (self.front, self.instead) = (front, None);
-            return;
-        }
-        if self.run.trial || !self.m.settings.keys.win || self.instead.is_some() || !wins::hides_keys(self.front) {
-            return;
-        }
-        self.instead = Some(Instant::now() + OPENS);
-        self.start_instead();
-    }
-    fn start_instead(&mut self) {
-        let Some(until) = self.instead else { return };
-        if wins::start_open() {
-            self.open(Panel::Start, self.here());
-        } else if Instant::now() < until {
-            self.after(Tick::Instead, 10);
+    /// Who is in front, apart from the window that holds the keyboard for a moment, see `keys`.
+    pub fn front(&self) -> isize {
+        let h = wins::foreground();
+        if h == 0 || h == keys::holder() {
+            self.front
         } else {
-            // It was the search, which is no menu.
-            self.instead = None;
+            h
+        }
+    }
+    /// Remember who came to the front, and whether the keys reach us there.
+    fn look_front(&mut self) {
+        let h = self.front();
+        if h != self.front && !self.ours(h) && !wins::start_host(h) {
+            self.front = h;
+            if !self.run.trial {
+                keys::over(if wins::hides_keys(h) { h } else { 0 });
+            }
+        }
+    }
+    /// The keyboard was taken from somebody for a shortcut, and nothing came of it that wants it.
+    fn hand_back(&mut self) {
+        let h = wins::foreground();
+        if h != 0 && h == keys::holder() && self.shown.panel.is_none() && self.shown.switcher.is_none() && self.m.switcher.windows.is_empty() {
+            wins::front(self.front);
         }
     }
     fn shell(&mut self, code: u32, h: isize) {
@@ -1287,9 +1288,9 @@ impl App {
             // Nothing of ours goes above its menu.
             self.activated();
         } else if ACTIVATED.contains(&code) {
-            self.watch_start();
+            self.look_front();
             self.activated();
-            let front = wins::foreground();
+            let front = self.front();
             // A panel that never got the keyboard does not hear that it has gone elsewhere.
             if front != self.before && !self.ours(front) {
                 if self.shown.menu.take().is_some() {
@@ -1434,7 +1435,7 @@ impl App {
             }
             Msg::Windows(wins::Change::List) => return self.after(Tick::Windows, 60),
             Msg::Windows(wins::Change::Foreground) => {
-                self.watch_start();
+                self.look_front();
                 self.activated();
                 return self.after(Tick::Look, 60);
             }
@@ -1646,7 +1647,7 @@ impl App {
                 }
             }
             Tick::Guest => self.attend(),
-            Tick::Instead => self.start_instead(),
+            Tick::HandBack => self.hand_back(),
             Tick::Custom => {
                 let s = &self.m.settings;
                 let shows = self.visible && self.screens.iter().any(|x| s.islands(&x.m.name, x.m.primary).contains(&Island::Custom));
@@ -1746,7 +1747,6 @@ impl App {
     }
     pub fn open(&mut self, p: Panel, screen: isize) {
         let _right = wins::leave_start();
-        self.instead = None;
         self.end_switch();
         self.guest = None;
         match self.shown.panel {
@@ -1838,10 +1838,10 @@ impl App {
     }
     /// Whose keyboard it is, to give it back later.
     pub fn remember(&mut self) {
-        let front = wins::foreground();
+        let front = self.front();
         if !self.ours(front) {
             // Just after Start of Windows has closed nobody may be in front yet.
-            self.before = if front == 0 || wins::start_host(front) { self.front } else { front };
+            self.before = if wins::start_host(front) { self.front } else { front };
         }
     }
     pub fn open_menu(&mut self, screen: isize, menu: Menu) {
@@ -1902,6 +1902,7 @@ impl App {
             self.dirty = true;
             self.after(Tick::Look, 0);
         }
+        self.after(Tick::HandBack, 200);
     }
 }
 

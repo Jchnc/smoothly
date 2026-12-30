@@ -1,10 +1,19 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
-use crate::Post;
+//!
+//! Over a program that runs as administrator the hook hears nothing. But Windows still tells whoever has registered a key
+//! that it goes down, whatever is in front, and lets them come forward. So Win is registered there, and with it a window
+//! nobody sees takes the keyboard for as long as the key is held: the hook hears the rest, and Windows does not open its
+//! Start. If it becomes a shortcut of Windows after all, the program gets the keyboard back before that key arrives.
+use crate::explorer::Ear;
+use crate::util::{hwnd, id};
+use crate::{wins, Post};
 use smoothly_core::settings::Tool;
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -55,6 +64,10 @@ pub static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
+/// The window in front if it belongs to a program whose keys do not reach us, else 0.
+static OVER: AtomicIsize = AtomicIsize::new(0);
+/// The window that takes the keyboard from it, while there is one.
+static HOLDS: AtomicIsize = AtomicIsize::new(0);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
@@ -148,7 +161,29 @@ struct Held {
     ctrl: bool,
 }
 
+fn held(v: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(v.0 as i32) < 0 }
+}
+impl Held {
+    fn now() -> Held {
+        Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) }
+    }
+}
+
 impl Machine {
+    /// Win went down where the hook could not see it. Nobody says whether by hand, so any release counts.
+    fn win_began(&mut self, vk: u16, h: Held, now: u32) {
+        *self = Self { win: true, win_async: true, win_at: now, with: h.alt || h.shift || h.ctrl, alt: h.alt, held_alt: h.alt, shift: h.shift, shift_async: true, shift_at: now, ..Self::default() };
+        self.down[vk as usize & 255] = true;
+        self.down[VK_LCONTROL.0 as usize] = h.ctrl;
+        self.down[VK_LSHIFT.0 as usize] = h.shift;
+    }
+    /// Alt+Tab was pressed where the hook could not see it.
+    fn switch_began(&mut self, back: bool, now: u32) {
+        *self = Self { alt: true, held_alt: true, alt_kept: true, shift: back, shift_async: true, shift_at: now, ..Self::default() };
+        self.down[VK_LMENU.0 as usize] = true;
+        self.down[VK_LSHIFT.0 as usize] = back;
+    }
     /// Some releases never arrive: after Win+L they go to the lock screen, and a program
     /// running as administrator keeps its keys to itself. Without this the letters typed next
     /// would be taken for shortcuts.
@@ -467,13 +502,12 @@ unsafe fn pressed(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     switching: SWITCHING.load(Relaxed),
                     deaf: false,
                 };
-                let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                 let vk = k.vkCode as u16;
                 let v = VIRTUAL_KEY(vk);
                 if v == VK_SNAPSHOT || down && v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN)) {
                     SNIP.store(GetTickCount64(), Relaxed);
                 }
-                let h = Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) };
+                let h = Held::now();
                 let language = LANGUAGE.load(Relaxed);
                 if language > 0 && may_change_language(vk, down, h, language > 1) {
                     STATE.with_borrow(|(_, post)| post.iter().for_each(|p| p(Key::Language)));
@@ -512,6 +546,7 @@ unsafe fn pressed(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         }
                     });
                 }
+                hand_back(vk, down, &v);
                 if v.swallow {
                     return LRESULT(1);
                 }
@@ -535,13 +570,24 @@ pub fn start(post: Post<Key>) {
         THREAD.store(own, Relaxed);
         let _ = tx.send(());
         let mut m = MSG::default();
+        let mut above = Above::default();
+        above.look();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            if m.hwnd.is_invalid() && m.message == RENEW {
-                if let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) {
-                    let _ = UnhookWindowsHookEx(std::mem::replace(&mut h, new));
+            match (m.hwnd.is_invalid(), m.message) {
+                (true, RENEW) => {
+                    if let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) {
+                        let _ = UnhookWindowsHookEx(std::mem::replace(&mut h, new));
+                    }
+                }
+                (true, LOOK) => above.look(),
+                (true, WM_HOTKEY) => crate::util::shield((), || win_pressed((m.lParam.0 >> 16) as u16)),
+                (false, SWITCH) => crate::util::shield((), || switch_pressed(m.wParam.0 != 0)),
+                _ => {
+                    DispatchMessageW(&m);
                 }
             }
         }
+        drop(above);
         let _ = UnhookWindowsHookEx(h);
         // Another one may have taken over already.
         let _ = THREAD.compare_exchange(own, 0, Relaxed, Relaxed);
@@ -549,6 +595,163 @@ pub fn start(post: Post<Key>) {
     let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
 }
 const RENEW: u32 = WM_APP + 1;
+const LOOK: u32 = WM_APP + 2;
+/// Explorer was asked for Alt+Tab; `wparam`: backwards. It and the class are written down in `explorer/explorer.rs` too.
+const SWITCH: u32 = WM_APP + 0x51;
+const HOLDER: PCWSTR = w!("SmoothlyKeys");
+
+/// What is needed over a program that runs as administrator, and only there.
+#[derive(Default)]
+struct Above {
+    window: Option<HWND>,
+    win: bool,
+    ear: Option<Ear>,
+}
+/// Win by itself, and with what is often held in a game anyway.
+const WINS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 6] =
+    [(11, HOT_KEY_MODIFIERS(0), VK_LWIN), (12, HOT_KEY_MODIFIERS(0), VK_RWIN), (13, MOD_SHIFT, VK_LWIN), (14, MOD_SHIFT, VK_RWIN), (15, MOD_CONTROL, VK_LWIN), (16, MOD_CONTROL, VK_RWIN)];
+impl Above {
+    fn look(&mut self) {
+        let over = OVER.load(Relaxed) != 0;
+        let (win, switch) = (over && (WIN.load(Relaxed) || WIN_ONLY.load(Relaxed)), over && ALT_TAB.load(Relaxed));
+        if (win || switch) && self.window.is_none() {
+            self.window = unsafe { make_holder() }.ok();
+            HOLDS.store(self.window.map_or(0, id), Relaxed);
+        }
+        let there = self.window.is_some();
+        if (win && there) != self.win {
+            self.win = win && there;
+            for (id, with, key) in WINS {
+                unsafe {
+                    let _ = if self.win { RegisterHotKey(None, id, MOD_WIN | MOD_NOREPEAT | with, key.0 as u32) } else { UnregisterHotKey(None, id) };
+                }
+            }
+        }
+        if (switch && there) != self.ear.is_some() {
+            self.ear = (switch && there).then(Ear::new).flatten();
+        }
+    }
+}
+impl Drop for Above {
+    fn drop(&mut self) {
+        OVER.store(0, Relaxed);
+        self.look();
+        HOLDS.store(0, Relaxed);
+        if let Some(w) = self.window {
+            let _ = unsafe { DestroyWindow(w) };
+        }
+    }
+}
+/// It has to be there for Windows to give it the keyboard, but nowhere anybody could see it.
+unsafe fn make_holder() -> Result<HWND> {
+    unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        // It may be there from an earlier thread.
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: HOLDER, ..Default::default() });
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT, HOLDER, None, WS_POPUP, -32000, -32000, 1, 1, None, None, Some(hi.into()), None)?;
+        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        Ok(h)
+    }
+}
+
+thread_local! {
+    /// Whom the keyboard was taken from, until somebody has it again.
+    static FROM: Cell<isize> = const { Cell::new(0) };
+}
+/// Take the keyboard from a program that hides its keys.
+fn take() -> bool {
+    let (from, to) = (wins::foreground(), HOLDS.load(Relaxed));
+    // Anywhere else the hook has heard the key itself.
+    if to == 0 || from != OVER.load(Relaxed) {
+        return false;
+    }
+    let _ = unsafe { SetForegroundWindow(hwnd(to)) };
+    let taken = wins::foreground() == to;
+    FROM.set(if taken { from } else { 0 });
+    taken
+}
+fn tell(k: Key) {
+    STATE.with_borrow(|(_, post)| post.iter().for_each(|p| p(k)));
+}
+fn win_pressed(vk: u16) {
+    if !take() {
+        return;
+    }
+    let h = Held::now();
+    if h.win {
+        STATE.with_borrow_mut(|(m, _)| m.win_began(vk, h, unsafe { windows::Win32::System::SystemInformation::GetTickCount() }));
+    } else {
+        // Gone again already.
+        FROM.set(0);
+        tell(Key::Win);
+    }
+}
+fn switch_pressed(back: bool) {
+    if !take() {
+        // Explorer has given the key away already. Without the keyboard there is nothing to choose with, so go straight on.
+        tell(Key::Switch(back));
+        return tell(Key::SwitchDone);
+    }
+    STATE.with_borrow_mut(|(m, _)| m.switch_began(back, unsafe { windows::Win32::System::SystemInformation::GetTickCount() }));
+    FROM.set(0);
+    SWITCHING.store(true, Relaxed);
+    tell(Key::Switch(back));
+    if !held(VK_MENU) {
+        STATE.with_borrow_mut(|(m, _)| *m = Machine::default());
+        SWITCHING.store(false, Relaxed);
+        tell(Key::SwitchDone);
+    }
+}
+/// Win was held over a program that hides its keys. As soon as it is clear that nothing of ours comes of it, that program has
+/// the keyboard back: what Windows does with the key is meant for its window.
+fn hand_back(vk: u16, down: bool, v: &Verdict) {
+    let from = FROM.get();
+    if from == 0 {
+        return;
+    }
+    if wins::foreground() != HOLDS.load(Relaxed) {
+        return FROM.set(0);
+    }
+    let key = VIRTUAL_KEY(vk);
+    let win = matches!(key, VK_LWIN | VK_RWIN);
+    let modifier = matches!(key, VK_LSHIFT | VK_RSHIFT | VK_SHIFT | VK_LCONTROL | VK_RCONTROL | VK_CONTROL | VK_LMENU | VK_RMENU | VK_MENU);
+    if win == down || modifier {
+        return;
+    }
+    if v.key.is_some() {
+        // The shell answers, and says who comes next.
+        return FROM.set(0);
+    }
+    if win || !v.swallow {
+        FROM.set(0);
+        let _ = unsafe { SetForegroundWindow(hwnd(from)) };
+        if !win {
+            // From here on the hook is deaf again.
+            STATE.with_borrow_mut(|(m, _)| *m = Machine::default());
+        }
+    }
+}
+
+/// Say who is in front, if it is a program whose keys do not reach us, or else 0.
+pub fn over(h: isize) {
+    if OVER.swap(h, Relaxed) != h {
+        look_again();
+    }
+}
+/// What the keys mean has changed.
+pub fn look_again() {
+    let t = THREAD.load(Relaxed);
+    if t != 0 {
+        let _ = unsafe { PostThreadMessageW(t, LOOK, WPARAM(0), LPARAM(0)) };
+    }
+}
+/// The window that has the keyboard while Win is held over such a program. It is nobody's place to be.
+pub fn holder() -> isize {
+    HOLDS.load(Relaxed)
+}
 /// Put the hook in place again. Windows takes away one that once took too long, as it may after sleep, and tells nobody.
 pub fn renew() {
     let t = THREAD.load(Relaxed);
@@ -591,6 +794,34 @@ mod tests {
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (LWIN, true), (LWIN, false)]);
         assert_eq!(v[2], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
         assert!(v.iter().all(|v| !v.swallow));
+    }
+    #[test]
+    fn win_that_began_out_of_sight_opens_start() {
+        let only = Held { win: true, alt: false, shift: false, ctrl: false };
+        let mut m = Machine::default();
+        m.win_began(LWIN, only, 0);
+        // It repeats while it is held.
+        let v = run(&mut m, &ALL, &[(LWIN, true), (LWIN, false)]);
+        assert_eq!((&v[0], &v[1]), (&Verdict::default(), &Verdict { swallow: false, mask: true, key: Some(Key::Win) }));
+        // A shortcut of Windows stays one, and one of ours is ours.
+        m.win_began(LWIN, only, 0);
+        assert!(run(&mut m, &ALL, &[(VK_E.0, true), (VK_E.0, false), (LWIN, false)]).iter().all(|v| *v == Verdict::default()));
+        m.win_began(LWIN, only, 0);
+        assert_eq!(run(&mut m, &ALL, &[(VK_N.0, true)])[0].key, Some(Key::Notifications));
+        // With something held for a game neither Start opens.
+        let game = On { win_only: true, win: false, clips: false, notes: false, ..ALL };
+        m.win_began(LWIN, Held { shift: true, ..only }, 0);
+        assert_eq!(run(&mut m, &game, &[(LWIN, false)])[0], Verdict { swallow: false, mask: true, key: None });
+    }
+    #[test]
+    fn a_switch_that_began_out_of_sight_goes_on() {
+        let mut m = Machine::default();
+        m.switch_began(false, 0);
+        let on = On { switching: true, ..ALL };
+        let v = run(&mut m, &on, &[(TAB, false), (TAB, true), (TAB, false), (ALT, false)]);
+        assert_eq!([v[1].key, v[3].key], [Some(Key::Switch(false)), Some(Key::SwitchDone)]);
+        // Windows has seen the first press of Tab, so it sees its release too.
+        assert_eq!([v[0].swallow, v[1].swallow, v[2].swallow, v[3].mask], [false, true, true, true]);
     }
     #[test]
     fn only_some_keys_change_the_language() {

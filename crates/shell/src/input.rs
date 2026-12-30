@@ -1389,6 +1389,8 @@ impl App {
     /// A key that Windows would have answered.
     pub fn key_of_windows(&mut self, k: Key) {
         let here = self.here();
+        // An app that is only starting needs longer to come forward.
+        self.later(Tick::HandBack, if matches!(k, Key::App(..)) { 2000 } else { 200 });
         match k {
             Key::Win | Key::Search => self.toggle(Panel::Start, here),
             Key::Tray if !self.m.controls.tray.is_empty() => self.toggle(Panel::Tray, here),

@@ -280,35 +280,48 @@ fn line_of(text: &str) -> String {
     s
 }
 
-/// Let a strip of scrolled content fade out at the edges of its view instead of being cut off.
-/// `scroller` moves the strips, `y` is the strip's place on it, `view` and `total` are heights.
-pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32, total: f32, soft: f32) -> Result<()> {
-    let c = &gfx.compositor;
-    let g = c.CreateLinearGradientBrush()?;
-    g.SetMappingMode(CompositionMappingMode::Absolute)?;
-    g.SetStartPoint(v2(0.0, 0.0))?;
-    g.SetEndPoint(v2(0.0, view))?;
-    let expr = |e: String| -> Result<ExpressionAnimation> {
-        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
-        e.SetReferenceParameter(h!("s"), scroller)?;
-        Ok(e)
-    };
-    // Nothing fades at an end that has been reached.
-    let top = format!("Clamp(-s.Offset.Y, 0, {soft}) / {view}");
-    let bottom = format!("1 - Clamp({total} - {view} + s.Offset.Y, 0, {soft}) / {view}");
-    for (a, at) in [(0.0, None), (1.0, Some(top)), (1.0, Some(bottom)), (0.0, None)] {
-        let last = g.ColorStops()?.Size()? == 3;
-        let s = c.CreateColorGradientStopWithOffsetAndColor(last as u8 as f32, ui_color(Color::WHITE.alpha(a)))?;
-        if let Some(e) = at {
-            s.StartAnimation(h!("Offset"), &expr(e)?)?;
+/// Content seen through a window whose upper and lower edges are soft. All of it is one picture to the compositor, so it
+/// costs the same however much there is.
+pub struct Soft {
+    pub visual: SpriteVisual,
+    /// What is seen through it goes in here.
+    pub content: ContainerVisual,
+    surface: CompositionVisualSurface,
+    stops: [CompositionColorGradientStop; 2],
+}
+impl Soft {
+    pub fn new(gfx: &Gfx) -> Result<Soft> {
+        let c = &gfx.compositor;
+        let (visual, content, surface) = (c.CreateSpriteVisual()?, c.CreateContainerVisual()?, c.CreateVisualSurface()?);
+        surface.SetSourceVisual(&content)?;
+        let picture = c.CreateSurfaceBrushWithSurface(&surface)?;
+        picture.SetStretch(CompositionStretch::None)?;
+        picture.SetHorizontalAlignmentRatio(0.0)?;
+        picture.SetVerticalAlignmentRatio(0.0)?;
+        let g = c.CreateLinearGradientBrush()?;
+        g.SetStartPoint(v2(0.0, 0.0))?;
+        g.SetEndPoint(v2(0.0, 1.0))?;
+        let stop = |at: f32, a: f32| c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a)));
+        let stops = [stop(0.0, 1.0)?, stop(1.0, 1.0)?];
+        for s in [&stop(0.0, 0.0)?, &stops[0], &stops[1], &stop(1.0, 0.0)?] {
+            g.ColorStops()?.Append(s)?;
         }
-        g.ColorStops()?.Append(&s)?;
+        let b = c.CreateMaskBrush()?;
+        b.SetSource(&picture)?;
+        b.SetMask(&g)?;
+        visual.SetBrush(&b)?;
+        Ok(Soft { visual, content, surface, stops })
     }
-    g.StartAnimation(h!("Offset"), &expr(format!("Vector2(0, -s.Offset.Y - {y})"))?)?;
-    let b = c.CreateMaskBrush()?;
-    b.SetSource(strip.brush())?;
-    b.SetMask(&g)?;
-    strip.visual.SetBrush(&b)
+    /// So large, and so much of its height soft at each end.
+    pub fn size(&self, w: f32, h: f32, soft: f32) -> Result<()> {
+        let s = v2(w, h);
+        self.visual.SetSize(s)?;
+        self.content.SetSize(s)?;
+        self.surface.SetSourceSize(s)?;
+        let soft = (soft / h.max(1.0)).clamp(0.0, 0.5);
+        self.stops[0].SetOffset(soft)?;
+        self.stops[1].SetOffset(1.0 - soft)
+    }
 }
 
 /// The blinking line in a text field.

@@ -95,6 +95,22 @@ const LEFT: f32 = 47.0;
 /// Around the cover, and around the sign of the timer.
 const RING: smoothly_core::Rect = rect(6.2, 6.2, 35.6, 35.6);
 
+/// The line that is sung. It comes from below, in two rows if it is long, and passes by if even that is not enough.
+fn sung<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: smoothly_core::Rect, i: usize, line: &'a str) {
+    let one = TextStyle::new(13.0, 500, cx.t().text);
+    let two = TextStyle::new(12.0, 500, cx.t().text).wrap();
+    let h = cx.fonts.measure(line, two.size, two.weight, Some(at.w)).1;
+    let short = cx.wide(line, one.size, one.weight) <= at.w;
+    let passes = !short && h > at.h && cx.pass(page, at, line, one, true, None);
+    page.part(at, (line, passes), move |ui| match (short, h > at.h) {
+        (true, _) => ui.text(line, ui.area(), one),
+        (_, false) => ui.text(line, rect(0.0, (at.h - h) / 2.0, at.w, h + 1.0), two),
+        _ if !passes => ui.text(line, ui.area(), one),
+        _ => {}
+    });
+    page.parts.iter_mut().last().into_iter().for_each(|p| p.turn = i as i32 + 1);
+}
+
 /// Whether it says something of its own accord right now.
 fn talks(s: Shows) -> bool {
     matches!(s, Shows::Volume | Shows::App | Shows::Message | Shows::Shot | Shows::Agent | Shows::Note)
@@ -141,7 +157,8 @@ pub fn tongue<'a>(cx: Cx<'a>, asked: bool) -> Option<Page<'a>> {
         page.parts.clear();
         let (left, _) = super::beside(cx);
         let w = page.live.first().map_or(page.w, |l| l.0.x) - 10.0 - left;
-        for (y, s, style) in [(7.0, &track.title, TextStyle::new(13.0, 500, cx.t().text)), (24.0, &track.artist, TextStyle::new(12.0, 400, cx.t().dim))] {
+        let title = super::lyrics::sung(cx.m).map_or(track.title.as_str(), |s| s.1);
+        for (y, s, style) in [(7.0, title, TextStyle::new(13.0, 500, cx.t().text)), (24.0, track.artist.as_str(), TextStyle::new(12.0, 400, cx.t().dim))] {
             let at = rect(left, y, w, 17.0);
             if !cx.pass(&mut page, at, s, style, true, None) {
                 page.part(at, (s, y as i32), move |ui| ui.text(s, ui.area(), style));
@@ -333,7 +350,10 @@ fn whole<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
             page.parts.iter_mut().last().into_iter().for_each(|p| p.beats = there);
             match &m.media.track {
                 Some(track) => {
-                    words(&mut page, track.title.clone(), END + 40.0);
+                    match super::lyrics::sung(m) {
+                        Some((i, line)) => sung(cx, &mut page, rect(6.0 + LEFT, 6.0, inner - LEFT - END - 40.0, 36.0), i, line),
+                        None => words(&mut page, track.title.clone(), END + 40.0),
+                    }
                     page.live.push((rect(6.0 + inner - END - 32.5, 15.0, 35.0, 18.0), Live::Dance { on: track.playing }));
                 }
                 None => {

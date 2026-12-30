@@ -1,12 +1,13 @@
 //! `--render <folder>`: every piece of the interface as a picture, over an invented desktop.
 use crate::act::{Effect, Fold, Panel, Tab};
-use crate::modules::{self, apps, notes::Toast, pill, switcher, Cx, Model};
+use crate::modules::{self, apps, lyrics::Said, notes::Toast, pill, switcher, Cx, Model};
 use crate::ui::Page;
 use crate::{look, place, sample, screen};
 use place::Room;
 use smoothly_compose::blob::Pose;
 use smoothly_compose::{Gfx, Painter};
 use smoothly_core::color::Color;
+use smoothly_core::lyrics::Words;
 use smoothly_core::settings::{Alerts, Align, Dock, Edge, Island, Language, Stat, Tool};
 use smoothly_core::theme::Theme;
 use smoothly_core::{rect, Rect};
@@ -143,6 +144,7 @@ pub fn run(args: &[String]) -> Result<()> {
         (Effect::Tasks, "effects-tasks"),
         (Effect::Rest, "effects-rest"),
         (Effect::Cover, "effects-cover"),
+        (Effect::Lyrics, "effects-lyrics"),
         (Effect::Hide, "effects-hide"),
         (Effect::Sound, "effects-volume"),
         (Effect::Tools, "effects-tools"),
@@ -225,6 +227,31 @@ pub fn run(args: &[String]) -> Result<()> {
         t.artist = "Una orquesta con un nombre que tampoco cabe, y varios invitados más".into();
     }
     s.shot(dir, "long", &m, None, nothing)?;
+
+    // The words of a song, and what there is without them.
+    let mut m = make(2);
+    m.panel = Some(Panel::Music);
+    m.lyrics.asks = true;
+    s.shot(dir, "lyrics-ask", &m, None, nothing)?;
+    sample::sing(&mut m, |l| Said::Found(Words::Timed(l)));
+    m.settings.lyrics.island = true;
+    s.shot(dir, "lyrics", &m, None, nothing)?;
+    m.settings.lyrics.later = -5.0;
+    s.shot(dir, "lyrics-silence", &m, None, nothing)?;
+    m.settings.lyrics.later = 5.0;
+    s.shot(dir, "lyrics-before", &m, None, nothing)?;
+    m.settings.lyrics = Default::default();
+    sample::sing(&mut m, |l| Said::Found(Words::Plain(l.into_iter().map(|l| l.text).collect())));
+    s.shot(dir, "lyrics-plain", &m, None, nothing)?;
+    for (name, said) in
+        [("lyrics-none", Said::Found(Words::Unknown)), ("lyrics-instrumental", Said::Found(Words::Instrumental)), ("lyrics-no-song", Said::NoSong), ("lyrics-failed", Said::Failed(None))]
+    {
+        sample::sing(&mut m, |_| said);
+        s.shot(dir, name, &m, None, nothing)?;
+    }
+    m.lyrics = Default::default();
+    m.lyrics.hear(m.media.track.as_ref(), std::time::Instant::now() - std::time::Duration::from_secs(1));
+    s.shot(dir, "lyrics-waiting", &m, None, nothing)?;
 
     let mut m = make(4);
     m.panel = Some(Panel::Controls);

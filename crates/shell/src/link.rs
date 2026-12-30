@@ -64,6 +64,8 @@ pub enum Msg {
     Filmed(u32, Option<os::film::Made>),
     /// Where what plays is.
     Player(os::who::Way),
+    /// Which song it is about, how long that is, and what is known of its words.
+    Lyrics(u64, f64, crate::modules::lyrics::Said),
     /// How far a new version has come, and whether somebody asked for it.
     Update(smoothly_core::update::State, bool),
     /// Something nobody waits for.

@@ -3,6 +3,7 @@ use crate::icon::{self, Icon};
 use crate::lang::t;
 use crate::modules::{
     controls::Screen,
+    lyrics::Said,
     notes::{Item, FILM},
     start::Recent,
     Model,
@@ -11,6 +12,7 @@ use smoothly_compose::{Bitmap, Gfx, Painter, Path, TextStyle};
 use smoothly_core::agents::{Agent, Phase};
 use smoothly_core::color::{rgb, Color};
 use smoothly_core::date::{Date, DAY};
+use smoothly_core::lyrics::Line;
 use smoothly_core::removal::Remove;
 use smoothly_core::settings::{Language, Settings};
 use smoothly_core::tasks::Shortcut;
@@ -110,6 +112,28 @@ pub fn wallpaper(p: &Painter, a: Rect) {
     }
     p.fill_path(&Path::parse("M0 640c90-26 150-60 250-56 96 4 150 52 262 66 128 16 212-2 330 4 130 6 220-44 338-50v134H0z"), at, k, rgb(0x0e2830));
 }
+/// Words of an invented song, one every four seconds around the place it is at.
+pub fn sing(m: &mut Model, words: impl FnOnce(Vec<Line>) -> Said) {
+    let lines = [
+        t("Se enciende la ciudad despacio", "The city lights up slowly"),
+        t("y tu ventana sigue igual", "and your window stays the same"),
+        t("Yo cuento luces en el río por si una de ellas sabe regresar", "I count the lights along the river in case one of them knows the way"),
+        "",
+        t("Quédate un rato más conmigo", "Stay with me a little longer"),
+        t("que la tarde no tiene prisa", "the evening is in no hurry"),
+        t("Si el viento pregunta tu nombre", "If the wind asks for your name"),
+        t("le respondo con tu risa", "I answer with your laughter"),
+    ];
+    let lines = lines.iter().enumerate().map(|(i, l)| Line { at: 78.0 + 4.5 * i as f64, text: l.to_string() }).collect();
+    let Some(track) = m.media.track.clone() else { return };
+    let l = &mut m.settings.lyrics;
+    (l.agreed, l.panel) = (true, true);
+    m.lyrics = Default::default();
+    m.lyrics.hear(Some(&track), Instant::now());
+    let ask = m.lyrics.ask(&track);
+    m.lyrics.learn(ask.id, track.duration, words(lines), 0.0, Instant::now());
+}
+
 fn cover(p: &Painter) {
     let a = rect(0.0, 0.0, 300.0, 300.0);
     p.fill_gradient(a, 0.0, &[(0.0, rgb(0x5b3b63)), (0.45, rgb(0xe27a58)), (0.7, rgb(0xffc27d))], false);
@@ -151,11 +175,15 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
         app: t("Música", "Music").into(),
         title: t("Luz de invierno", "Winter light").into(),
         artist: "Nara".into(),
+        album: String::new(),
+        film: false,
         cover: Some(Arc::new(picture(g, 300, 300, |p| cover(p)))),
         playing: true,
         position: 88.0,
         duration: 214.0,
         at: Instant::now(),
+        rate: 1.0,
+        steady: true,
         can_next: true,
         can_prev: true,
         can_seek: true,

@@ -548,6 +548,11 @@ impl App {
             self.dirty |= n != 0;
             return;
         }
+        // Words of a song that are too many for their place.
+        let motion = self.motion;
+        if id == Id::Panel && self.shown.panel.is_some_and(|p| p.1 == Panel::Music) && self.screens.iter_mut().any(|s| s.m.id == screen && s.scroll(x, y, w, motion)) {
+            return self.point();
+        }
         // The panel of the music is as good a place for it as its island. The slider there is that of the whole PC.
         let music = id == Id::Island(Island::Pill) || id == Id::Panel && self.shown.panel.is_some_and(|p| p.1 == Panel::Music);
         let of_player = self.m.settings.volume.wheel == Turns::Playing && on != Some(Act::Volume);
@@ -567,7 +572,6 @@ impl App {
             self.dirty = true;
             return;
         }
-        let motion = self.motion;
         if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == screen) {
             if s.scroll(x, y, w, motion) {
                 self.point();
@@ -845,6 +849,29 @@ impl App {
                 let _ = self.to.media.send(media::Cmd::Toggle);
             }
             Act::Source => self.show_player(),
+            Act::Lyrics => {
+                let l = self.m.settings.lyrics.clone();
+                if self.m.lyrics.asks || !l.agreed {
+                    self.m.lyrics.asks ^= true;
+                } else {
+                    self.turn(|s| s.lyrics.panel ^= true, true);
+                }
+            }
+            Act::LyricsAgree(yes) => {
+                self.m.lyrics.asks = false;
+                if yes {
+                    self.turn(|s| (s.lyrics.agreed, s.lyrics.panel) = (true, true), true);
+                }
+            }
+            Act::LyricsFind => self.m.lyrics.find(),
+            Act::Line(i) => {
+                if let (Some(to), Some(t)) = (crate::modules::lyrics::place_of(&self.m, i), self.m.media.track.as_mut()) {
+                    (t.position, t.at) = (to, Instant::now());
+                    let _ = self.to.media.send(media::Cmd::Seek(to));
+                    self.m.lyrics.pick();
+                    self.later(Tick::Second, 0);
+                }
+            }
             Act::Next => {
                 let _ = self.to.media.send(media::Cmd::Next);
             }
@@ -1061,6 +1088,9 @@ impl App {
             Choice::CoverOn => s.cover.on ^= true,
             Choice::CoverGames => s.cover.rests_in_games ^= true,
             Choice::CoverBattery => s.cover.rests_on_battery ^= true,
+            // What it takes is written right below them.
+            Choice::LyricsPanel => (s.lyrics.panel, s.lyrics.agreed) = (!(s.lyrics.agreed && s.lyrics.panel), true),
+            Choice::LyricsIsland => (s.lyrics.island, s.lyrics.agreed) = (!(s.lyrics.agreed && s.lyrics.island), true),
             Choice::HideOn => s.hide.on ^= true,
             Choice::HideScreens(w) => s.hide.screens = w,
             Choice::HideNotices => s.hide.notices ^= true,

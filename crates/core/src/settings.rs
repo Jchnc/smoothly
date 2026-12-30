@@ -492,6 +492,21 @@ impl Default for Cover {
     }
 }
 
+/// The words of what plays. To find them, title, artist and length are sent to LRCLIB, so nothing of it is on before the
+/// user has said so.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lyrics {
+    /// The user knows what is sent, and to whom.
+    pub agreed: bool,
+    /// In the panel of the music.
+    pub panel: bool,
+    /// The line that is sung, in place of the title.
+    pub island: bool,
+    /// So many seconds later than they say, or earlier.
+    pub later: f32,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Which {
@@ -646,6 +661,8 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub cover: Cover,
     #[serde(deserialize_with = "lenient")]
+    pub lyrics: Lyrics,
+    #[serde(deserialize_with = "lenient")]
     pub rest: Rest,
     #[serde(deserialize_with = "lenient")]
     pub hide: Hide,
@@ -690,6 +707,7 @@ impl Settings {
         within(&mut self.tasks.after, 0.0, 30.0, 5.0);
         within(&mut self.cover.reach, 0.02, 0.14, 0.1);
         within(&mut self.cover.late, 0.0, 0.5, 0.18);
+        within(&mut self.lyrics.later, -3.0, 3.0, 0.0);
         within(&mut self.rest.minutes, 1.0, 30.0, 3.0);
         within(&mut self.rest.dim, 0.0, 0.6, 0.0);
         within(&mut self.hide.reach, 2.0, 80.0, 12.0);
@@ -824,6 +842,7 @@ mod tests {
     }
     #[test]
     fn the_wheel_is_for_the_whole_pc_unless_somebody_wants_otherwise() {
+        assert_eq!(Settings::parse("[lyrics]\nlater = 9").lyrics, Lyrics { later: 3.0, ..Default::default() }, "nothing is asked before the user says so");
         assert_eq!(Settings::default().volume.wheel, Turns::All);
         let s = Settings::parse("[volume]\nwheel = \"playing\"\noutput = 3");
         assert_eq!(s.volume, Volume { wheel: Turns::Playing, output: String::new() });

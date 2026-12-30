@@ -36,6 +36,11 @@ pub struct Part<'a> {
     pub beats: bool,
     /// Which of many that follow each other it shows. It comes in from the side where that one is.
     pub turn: i32,
+    /// When the page changes its size or its order, it goes to its new place and size instead of being there at once. The
+    /// name says which one it is.
+    pub glides: Option<&'static str>,
+    /// Which line of the page's `roll` it is.
+    pub line: Option<usize>,
     pub draw: Box<dyn Fn(&mut Ui) + 'a>,
 }
 
@@ -44,6 +49,8 @@ pub struct Part<'a> {
 pub enum Tone {
     Accent,
     Dim,
+    /// Only a trace of the text's colour.
+    Faint,
     Warn,
 }
 /// A short line: under an app that runs, or for how far something is.
@@ -121,6 +128,35 @@ pub struct Passing {
     pub laps: Option<i32>,
 }
 
+/// Lines that move on by themselves, so that the one that counts stands in the middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Roll {
+    /// Changes with the song.
+    pub song: u64,
+    /// The line that counts. Not there: none has been sung yet.
+    pub now: Option<usize>,
+    /// How far they are scrolled for that.
+    pub to: f32,
+    /// The one under the pointer.
+    pub hot: Option<usize>,
+    /// Changes when the user picks a line, and then they follow again at once.
+    pub picks: u32,
+}
+impl Roll {
+    /// The lines are painted as large as the one that counts, and all others are shown smaller.
+    pub const REST: f32 = 1.0 / 1.14;
+    /// How bright a line is, and how large. `free`: the user looks around in them.
+    pub fn look(&self, line: usize, free: bool) -> (f32, f32) {
+        let now = self.now == Some(line);
+        let light = match self.now {
+            _ if now || self.hot == Some(line) => 1.0,
+            Some(n) if line < n && !free => 0.38,
+            _ => 0.62,
+        };
+        (light, if now { 1.0 } else { Self::REST })
+    }
+}
+
 pub struct Page<'a> {
     pub w: f32,
     pub h: f32,
@@ -129,6 +165,10 @@ pub struct Page<'a> {
     pub passing: Vec<Passing>,
     /// The window through which scrolling parts are seen, and how high they are together.
     pub scroll: Option<(Rect, f32)>,
+    /// How much of that window is soft at its upper and lower end.
+    pub soft: f32,
+    /// What scrolls are lines that follow a song.
+    pub roll: Option<Roll>,
     /// Pictures of windows, drawn by Windows itself.
     pub thumbs: Vec<(isize, Rect)>,
 }
@@ -141,19 +181,32 @@ pub fn key(of: &impl Hash) -> u64 {
 
 impl<'a> Page<'a> {
     pub fn new(w: f32, h: f32) -> Self {
-        Page { w, h, parts: vec![], live: vec![], passing: vec![], scroll: None, thumbs: vec![] }
+        Page { w, h, parts: vec![], live: vec![], passing: vec![], scroll: None, soft: 0.0, roll: None, thumbs: vec![] }
     }
     /// Something to paint, and all that its look depends on.
     pub fn part(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
-        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: false, beats: false, turn: 0, draw: Box::new(draw) });
+        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: false, beats: false, turn: 0, glides: None, line: None, draw: Box::new(draw) });
     }
     /// The same below what glides.
     pub fn ground(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
-        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: true, beats: false, turn: 0, draw: Box::new(draw) });
+        self.parts.push(Part { at, key: key(&depends), scrolls: false, ground: true, beats: false, turn: 0, glides: None, line: None, draw: Box::new(draw) });
     }
     /// The same in the scrolling window; `at` is where it would be without scrolling.
     pub fn scrolled(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
-        self.parts.push(Part { at, key: key(&depends), scrolls: true, ground: false, beats: false, turn: 0, draw: Box::new(draw) });
+        self.parts.push(Part { at, key: key(&depends), scrolls: true, ground: false, beats: false, turn: 0, glides: None, line: None, draw: Box::new(draw) });
+    }
+    /// One of the lines of the page's `roll`.
+    pub fn line(&mut self, at: Rect, line: usize, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
+        self.scrolled(at, depends, draw);
+        if let Some(p) = self.parts.last_mut() {
+            p.line = Some(line);
+        }
+    }
+    /// What was added last goes to its place under this name, wherever that will be.
+    pub fn glide(&mut self, name: &'static str) {
+        if let Some(p) = self.parts.last_mut() {
+            p.glides = Some(name);
+        }
     }
     /// A line across the panel, with its usual space around it. Returns where things go on.
     pub fn rule(&mut self, y: f32) -> f32 {
@@ -171,7 +224,16 @@ impl<'a> Page<'a> {
             if let (true, Some((view, _))) = (part.scrolls, self.scroll) {
                 p.clip(view);
             }
-            p.inner(part.at, |p| (part.draw)(&mut Ui::new(p, t, &mut zones, part.at)));
+            match (part.line, self.roll) {
+                (Some(i), Some(roll)) => {
+                    let (light, size) = roll.look(i, false);
+                    let at = part.at.offset(0.0, -roll.to);
+                    // Smaller around the middle of its left end, which here is near enough to the real thing.
+                    let at = rect(at.x, at.y, at.w * size, at.h);
+                    p.faint(at, light, |p| p.inner(at, |p| (part.draw)(&mut Ui { shrink: size, ..Ui::new(p, t, &mut zones, rect(0.0, 0.0, at.w, at.h)) })));
+                }
+                _ => p.inner(part.at, |p| (part.draw)(&mut Ui::new(p, t, &mut zones, part.at))),
+            }
             if part.scrolls && self.scroll.is_some() {
                 p.unclip();
             }
@@ -251,6 +313,7 @@ impl Tones for Theme {
         match t {
             Tone::Accent => self.accent,
             Tone::Dim => self.dim,
+            Tone::Faint => self.text.alpha(TRACK),
             Tone::Warn => self.warn,
         }
     }
@@ -278,13 +341,15 @@ impl Art {
 pub struct Ui<'u, 'a> {
     pub p: &'u mut Painter<'a>,
     pub t: &'u Theme,
+    /// For pictures of lines that are shown smaller than they are painted.
+    pub shrink: f32,
     zones: &'u mut Vec<Zone>,
     at: Rect,
 }
 
 impl<'u, 'a> Ui<'u, 'a> {
     pub fn new(p: &'u mut Painter<'a>, t: &'u Theme, zones: &'u mut Vec<Zone>, at: Rect) -> Self {
-        Ui { p, t, zones, at }
+        Ui { p, t, shrink: 1.0, zones, at }
     }
     /// The whole part, from its own corner.
     pub fn area(&self) -> Rect {

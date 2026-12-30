@@ -80,6 +80,10 @@ pub enum Tick {
     Look,
     Display,
     Cover,
+    /// Another line of the song is sung.
+    Line,
+    /// Look for the words of what plays.
+    Lyrics,
     Switcher,
     Trim,
     Prepare,
@@ -505,6 +509,7 @@ impl App {
         let on = |p: &Option<(isize, Panel)>| p.map(|p| p.1);
         (self.m.panel, self.m.panel_on) = (on(&self.shown.panel), self.shown.panel.map(|p| p.0));
         self.m.media.now = self.clock();
+        self.sing();
         self.m.peek = self.shown.previews.as_ref().map(|p| p.1.clone());
         // What came out of a column makes way at once for what is opened there.
         self.m.out = self.m.out.filter(|o| self.shown.panel.is_none_or(|p| p.0 != o.0) && self.shown.menu.as_ref().is_none_or(|p| p.0 != o.0));
@@ -1039,12 +1044,41 @@ impl App {
         m.jobs.agents(&app, now, &busy, &failed);
         self.after(Tick::Jobs, 0);
     }
+    /// Whether the island of the music is to be seen on any screen.
+    fn sees_music(&self) -> bool {
+        let has = |x: &Screen| self.m.settings.islands(&x.m.name, x.m.primary).contains(&Island::Pill) && !self.m.rest.screens.contains(&x.m.id);
+        self.visible && self.screens.iter().any(|x| !x.gone() && !x.tucked() && has(x))
+    }
+    /// Find the words of what plays and go along with them, but only while somebody sees them.
+    fn sing(&mut self) {
+        let now = Instant::now();
+        self.cancel(Tick::Line);
+        self.m.lyrics.hear(self.m.media.track.as_ref(), now);
+        let s = &self.m.settings.lyrics;
+        let panel = s.panel && self.visible && self.shown.panel.is_some_and(|p| p.1 == Panel::Music);
+        let island = s.island && self.m.media.playing() && self.sees_music();
+        if !s.agreed || !(panel || island) {
+            return self.cancel(Tick::Lyrics);
+        }
+        if let (Some(due), Some(track)) = (self.m.lyrics.due(), &self.m.media.track) {
+            if due <= now {
+                let ask = self.m.lyrics.ask(track);
+                let exes = self.programs_of(&ask.app);
+                crate::asking::look(&self.link, ask, exes);
+            } else {
+                self.later(Tick::Lyrics, (due - now).as_millis() as u64 + 1);
+            }
+        }
+        let sign = self.m.lyrics.sign(now).filter(|_| panel);
+        if let Some(next) = [sign, crate::modules::lyrics::next(&self.m)].into_iter().flatten().min() {
+            self.later(Tick::Line, next.as_millis() as u64 + 1);
+        }
+    }
     /// Follow what can be heard, as long as there is somebody to see it.
     fn listen(&mut self) {
         let s = &self.m.settings.cover;
         let held = s.rests_in_games && self.game || s.rests_on_battery && power::battery().is_some_and(|b| !b.plugged);
-        let has = |x: &Screen| self.m.settings.islands(&x.m.name, x.m.primary).contains(&Island::Pill) && !self.m.rest.screens.contains(&x.m.id);
-        let seen = self.visible && !self.motion.reduced && self.screens.iter().any(|x| !x.gone() && !x.tucked() && has(x));
+        let seen = !self.motion.reduced && self.sees_music();
         let on = s.on && !held && seen && self.m.media.playing();
         let to = self.m.media.track.as_ref().filter(|_| on).map(|t| (t.app.clone(), s.late));
         if to == self.hears {
@@ -1324,6 +1358,10 @@ impl App {
                 self.listen();
                 self.later(Tick::Second, 0);
             }
+            Msg::Lyrics(song, length, said) => {
+                let luck = (Instant::now() - self.since).subsec_micros() as f64 / 1e6;
+                self.m.lyrics.learn(song, length, said, luck, Instant::now());
+            }
             Msg::Sound(mut s) => {
                 // What is being dragged is ahead of what Windows says.
                 match self.held.as_ref().map(|h| &h.act) {
@@ -1542,6 +1580,7 @@ impl App {
                     self.after(Tick::Second, if run || looks || films { 1000 } else { 5000 });
                 }
             }
+            Tick::Line | Tick::Lyrics => self.dirty = true,
             Tick::Stats => {
                 let shows = self.screens.iter().any(|s| !s.gone() && !s.tucked() && s.at(Id::Island(Island::Performance)).is_some());
                 let top = self.shown.panel.is_some_and(|p| p.1 == Panel::Performance);
@@ -1831,6 +1870,7 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::WatchMicrophones(false));
             }
             Panel::Start => win::cursor(win::Cursor::Arrow),
+            Panel::Music => self.m.lyrics.asks = false,
             Panel::Tools => (self.m.tools.open, self.m.tools.code) = (None, None),
             _ => {}
         }

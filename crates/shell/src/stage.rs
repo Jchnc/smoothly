@@ -3,12 +3,13 @@
 use crate::act::Panel;
 use crate::lang::t as tr;
 use crate::modules::menu::{Menu, Of};
-use crate::modules::{notes::Toast, pill::Flash, Model};
+use crate::modules::{lyrics::Said, notes::Toast, pill::Flash, Model};
 use crate::screen::{Screen, View};
 use crate::snip::{self, Aim, Snip, Use};
 use crate::win::{Button, Ev};
 use crate::{place::Room, sample, win};
 use smoothly_compose::Gfx;
+use smoothly_core::lyrics::Words;
 use smoothly_core::rect;
 use smoothly_core::settings::{Alerts, Align, Dock, Edge, Island, Language, Spot};
 use smoothly_core::theme::Theme;
@@ -137,6 +138,21 @@ const STEPS: &[Step] = &[
         },
         &[60, 160, 280, 1100],
     ),
+    // The words of a song: they come, go on, and are not there.
+    ("lyrics-off", |_, s| (s.panel, s.previews, s.switcher, s.menu) = (Some(Panel::Music), None, false, None), &[700]),
+    (
+        "lyrics-on",
+        |m, _| {
+            sample::sing(m, |l| Said::Found(Words::Timed(l)));
+            m.settings.lyrics.island = true;
+        },
+        &[60, 130, 200, 300, 700],
+    ),
+    ("lyrics-next", |m, _| m.settings.lyrics.later = -5.0, &[60, 130, 220, 700]),
+    ("lyrics-far", |m, _| m.settings.lyrics.later = -20.0, &[60, 130, 700]),
+    ("lyrics-none", |m, _| sample::sing(m, |_| Said::Found(Words::Unknown)), &[60, 130, 700]),
+    ("lyrics-plain", |m, _| sample::sing(m, |l| Said::Found(Words::Plain(l.into_iter().map(|l| l.text).collect()))), &[60, 700]),
+    ("lyrics-gone", |m, _| m.settings.lyrics = Default::default(), &[60, 130, 700]),
 ];
 
 /// The tools that lie over the screen, and where the pointer goes.

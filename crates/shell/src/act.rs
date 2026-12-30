@@ -74,6 +74,7 @@ pub enum Effect {
     Tasks,
     Rest,
     Cover,
+    Lyrics,
     Hide,
     Sound,
     Tools,
@@ -93,6 +94,7 @@ pub enum Knob {
     RestDim,
     CoverReach,
     CoverLate,
+    LyricsLater,
     /// How near the pointer has to come, and how long the bar stays without it.
     HideReach,
     HideAfter,
@@ -138,6 +140,8 @@ pub enum Choice {
     CoverOn,
     CoverGames,
     CoverBattery,
+    LyricsPanel,
+    LyricsIsland,
     HideOn,
     HideScreens(Which),
     HideNotices,
@@ -186,6 +190,14 @@ pub enum Act {
     Seek,
     /// To the window that plays, and the tab in it.
     Source,
+    /// Show the words of the song, or hide them.
+    Lyrics,
+    /// The user knows what that sends to whom, and wants it or not.
+    LyricsAgree(bool),
+    /// Look for them once more, or although it does not look like a song.
+    LyricsFind,
+    /// Go to where this line is sung.
+    Line(usize),
     TimerMinutes,
     TimerStart,
     TimerPause,

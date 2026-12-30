@@ -948,6 +948,8 @@ impl Screen {
             s.sheet.rewind();
             s.sheet.light(None, motion)?;
         }
+        // What is on it goes to its new place from where it is on the screen, not on the page.
+        s.sheet.came = there.filter(|_| !self.stays).map_or((0.0, 0.0), |was| (was.x - at.x, was.y - at.y));
         s.sheet.update(&page, t, k)?;
         if opens {
             s.sheet.enter()?;

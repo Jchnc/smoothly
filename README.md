@@ -17,7 +17,7 @@ A floating bar where every island opens one thing, and springs back when you are
 | | |
 |---|---|
 | **Start** | Apps, recent files and one search for apps, files, Windows settings, sums and your own commands |
-| **Music** | What is playing, a way to the window or browser tab it comes from, volume with the wheel, and notifications that stay inside the bar |
+| **Music** | What is playing, a way to the window or browser tab it comes from, synced lyrics if you turn them on, volume with the wheel, and notifications that stay inside the bar |
 | **Performance** | Processor, graphics, memory, disk and network. Pin the ones you want on the bar |
 | **AI assistants** | What is left of your Claude and Codex limits, and whether it lasts at this pace |
 | **Controls** | Sound, a mixer per app, brightness of every monitor, Bluetooth, night light |
@@ -79,6 +79,8 @@ comes back by itself. You can switch this off in *Settings → System*.
 ### Privacy
 
 No account and no telemetry. By itself it connects to one place, GitHub, to look for updates.
+If you turn on lyrics, it also sends the title, the artist and the length of what plays to LRCLIB while they are to be seen,
+and leaves out what does not look like a song. What it gets is kept in memory only.
 Your settings stay in `%LOCALAPPDATA%\Smoothly`.
 
 The first time you open the list of networks, Windows asks whether Smoothly may use your location. It asks that of every
@@ -92,6 +94,7 @@ program that looks for Wi-Fi networks. Smoothly uses it for nothing else, and wo
 - An island for the language of the keyboard is there from the start if you type with more than one. Otherwise add it in
   *Settings → Islands*. Turn the wheel over it to change to the next one.
 - The wheel over the music, or over its panel, changes the volume of the whole PC, or only of the app that plays: *Settings → Effects → Volume*.
+- The lyrics button in the panel of the music shows the words of the song, line by line; click a line to go there. They come from [LRCLIB](https://lrclib.net), which gets the title, the artist and the length and nothing else, and only once you have said yes. *Settings → Effects → Lyrics* puts the line that is sung on the island, too.
   Ctrl does the other one. Windows knows apps and not tabs, so a video in a browser takes the whole browser with it.
 - With SteelSeries Sonar the volume is that of your headphones, and not of the output Sonar puts in front of them. If it
   picks the wrong one, choose it in the same place.

@@ -7,6 +7,7 @@ pub mod controls;
 pub mod custom;
 pub mod jobs;
 pub mod language;
+pub mod lyrics;
 pub mod media;
 pub mod menu;
 pub mod notes;
@@ -96,6 +97,7 @@ pub struct Model {
     pub panel_on: Option<isize>,
     pub apps: apps::Apps,
     pub media: media::Media,
+    pub lyrics: lyrics::Lyrics,
     pub timer: timer::Timer,
     pub performance: performance::Performance,
     pub ai: ai::Ai,
@@ -136,6 +138,7 @@ impl Model {
             panel_on: None,
             apps: Default::default(),
             media: Default::default(),
+            lyrics: Default::default(),
             timer: Default::default(),
             performance: Default::default(),
             ai: Default::default(),

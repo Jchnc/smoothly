@@ -33,6 +33,7 @@ impl Knob {
             Knob::RestDim => (0.0, 0.6, 0.01),
             Knob::CoverReach => (0.02, 0.14, 0.01),
             Knob::CoverLate => (0.0, 0.5, 0.01),
+            Knob::LyricsLater => (-3.0, 3.0, 0.1),
             Knob::HideReach => (2.0, 80.0, 1.0),
             Knob::HideAfter => (0.2, 5.0, 0.1),
         }
@@ -54,6 +55,7 @@ impl Knob {
             Knob::RestDim => &mut s.rest.dim,
             Knob::CoverReach => &mut s.cover.reach,
             Knob::CoverLate => &mut s.cover.late,
+            Knob::LyricsLater => &mut s.lyrics.later,
             Knob::HideReach => &mut s.hide.reach,
             Knob::HideAfter => &mut s.hide.after,
         }
@@ -69,6 +71,7 @@ impl Knob {
             Knob::RestDim => s.rest.dim,
             Knob::CoverReach => s.cover.reach,
             Knob::CoverLate => s.cover.late,
+            Knob::LyricsLater => s.lyrics.later,
             Knob::HideReach => s.hide.reach,
             Knob::HideAfter => s.hide.after,
         }
@@ -89,6 +92,7 @@ impl Knob {
             Knob::RestDim => (Icon::Sun, t("Atenuar", "Dim"), t("Lo que se oscurece", "How much darker")),
             Knob::CoverReach => (Icon::Size, t("Cuánto crece", "How much it grows"), t("Como mucho", "At most")),
             Knob::CoverLate => (Icon::Timer, t("Retraso", "Delay"), t("Solo con Bluetooth", "Only on Bluetooth")),
+            Knob::LyricsLater => (Icon::Timer, t("Antes o después", "Earlier or later"), t("Si no va a la par", "If it is not in step")),
             Knob::HideReach => (Icon::Size, t("Zona", "Zone"), t("Lo cerca que debe estar el ratón", "How near the pointer has to come")),
             Knob::HideAfter => (Icon::Timer, t("Espera", "Wait"), t("Antes de esconderse", "Before it hides")),
         }
@@ -101,6 +105,9 @@ impl Knob {
             Knob::RestAfter => format!("{v:.0} min"),
             Knob::HideReach => format!("{v:.0} px"),
             Knob::CoverLate => format!("{:.0} ms", v * 1000.0),
+            // Not a zero with a minus.
+            Knob::LyricsLater if v.abs() < 0.05 => t("A la par", "In step").into(),
+            Knob::LyricsLater => format!("{v:+.1} s").replace('.', t(",", ".")).replace('-', "−"),
             Knob::HideAfter => format!("{v:.1} s").replace('.', t(",", ".")),
             Knob::Tint | Knob::Size | Knob::RestDim | Knob::CoverReach => format!("{:.0} %", v * 100.0),
         }
@@ -553,6 +560,7 @@ fn effects<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         (Effect::Tasks, t("Tareas", "Tasks")),
         (Effect::Rest, t("Reposo", "Rest")),
         (Effect::Cover, t("Portada", "Cover")),
+        (Effect::Lyrics, t("Letra", "Lyrics")),
         (Effect::Hide, t("Ocultar", "Hide")),
         (Effect::Sound, t("Volumen", "Volume")),
         (Effect::Tools, t("Herramientas", "Tools")),
@@ -565,6 +573,7 @@ fn effects<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         Effect::Tasks => in_progress(cx, page, y),
         Effect::Rest => at_rest(cx, page, y),
         Effect::Cover => cover(cx, page, y),
+        Effect::Lyrics => lyrics(cx, page, y),
         Effect::Hide => hide(cx, page, y),
         Effect::Sound => volume(cx, page, y),
         Effect::Tools => tools(cx, page, y),
@@ -623,6 +632,20 @@ fn cover<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     y = knob(page, y, Knob::CoverLate, s);
     switch(cx, page, half(0, y), Icon::Game, (t("Parar en juegos", "Not in games"), ""), c.rests_in_games, Act::Choose(Choice::CoverGames));
     switch(cx, page, half(1, y), Icon::Power, (t("Parar con batería", "Not on battery"), ""), c.rests_on_battery, Act::Choose(Choice::CoverBattery));
+}
+fn lyrics<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+    let s = &cx.m.settings;
+    let l = &s.lyrics;
+    let panel = (t("Letra en el panel", "Lyrics in the panel"), t("En el de la música, línea a línea", "In that of the music, line by line"));
+    switch(cx, page, row(y), Icon::Lyrics, panel, l.agreed && l.panel, Act::Choose(Choice::LyricsPanel));
+    let island = (t("Letra en la isla", "Lyrics on the island"), t("Lo que se canta, en lugar del título", "What is sung, in place of the title"));
+    switch(cx, page, row(y + STEP), Icon::Bar, island, l.agreed && l.island, Act::Choose(Choice::LyricsIsland));
+    y = knob(page, y + 2.0 * STEP, Knob::LyricsLater, s);
+    let what = t(
+        "Para buscarla, Smoothly envía el título, el artista y la duración a LRCLIB, un servicio gratuito. Solo lo hace si se ve la letra, y no guarda nada en el disco.",
+        "To find them, Smoothly sends the title, the artist and the length to LRCLIB, a free service. It only does so while they are to be seen, and keeps nothing on the disk.",
+    );
+    page.part(rect(16.0, y + 6.0, WIDE - 32.0, 40.0), what, move |ui| ui.text(what, ui.area(), TextStyle::new(12.0, 400, ui.t.dim).wrap()));
 }
 fn hide<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let s = &cx.m.settings;

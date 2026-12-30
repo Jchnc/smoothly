@@ -1,6 +1,8 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
 use crate::Post;
+use smoothly_core::follow::{Follow, Said};
+use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,12 +20,19 @@ pub struct Track {
     pub app: String,
     pub title: String,
     pub artist: String,
+    pub album: String,
+    /// The player says that it is a film.
+    pub film: bool,
     pub cover: Option<Arc<Pixels>>,
     pub playing: bool,
     /// Seconds at the moment `at`.
     pub position: f64,
     pub duration: f64,
     pub at: Instant,
+    /// How fast it plays; 1 is as usual.
+    pub rate: f64,
+    /// The player says where the song is. Otherwise that is only a guess.
+    pub steady: bool,
     pub can_next: bool,
     pub can_prev: bool,
     pub can_seek: bool,
@@ -32,7 +41,7 @@ pub struct Track {
 }
 impl Track {
     pub fn now(&self) -> f64 {
-        let p = self.position + if self.playing { self.at.elapsed().as_secs_f64() } else { 0.0 };
+        let p = self.position + if self.playing { self.at.elapsed().as_secs_f64() * self.rate } else { 0.0 };
         if self.duration > 0.0 {
             p.min(self.duration)
         } else {
@@ -47,9 +56,10 @@ impl PartialEq for Track {
             (a, b) => a.is_none() && b.is_none(),
         };
         same_cover
-            && (&self.app, &self.title, &self.artist, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek, self.sources)
-                == (&o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek, o.sources)
-            && (self.now() - o.now()).abs() < 1.5
+            && (&self.app, &self.title, &self.artist, &self.album, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek, self.sources)
+                == (&o.app, &o.title, &o.artist, &o.album, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek, o.sources)
+            && (self.film, self.rate, self.steady) == (o.film, o.rate, o.steady)
+            && (self.now() - o.now()).abs() < 0.2
     }
 }
 
@@ -203,6 +213,10 @@ fn manager() -> Option<Manager> {
 }
 
 const TICKS: f64 = 1e7;
+/// Seconds since 1970.
+fn wall() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
 
 fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
     let s = answer(r.OpenReadAsync()).ok()?;
@@ -252,25 +266,43 @@ impl Drop for Watch {
     }
 }
 
-fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usize) -> Result<Track> {
+/// What a player says about its song.
+#[derive(Clone, Default)]
+struct Told {
+    title: String,
+    artist: String,
+    album: String,
+    film: bool,
+    cover: Option<Arc<Pixels>>,
+}
+fn read(s: &Session, song: &Told, follow: &mut Follow, sources: usize) -> Result<Track> {
     let i = s.GetPlaybackInfo()?;
     let c = i.Controls()?;
     let t = s.GetTimelineProperties()?;
     let playing = i.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
     let end = t.EndTime()?.Duration as f64 / TICKS - t.StartTime()?.Duration as f64 / TICKS;
-    // The position is as old as its timestamp says.
+    // The position is as old as its timestamp says. Some never write one.
     let stamp = t.LastUpdatedTime()?.UniversalTime as f64 / TICKS - 11_644_473_600.0;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    let age = if playing && stamp > 1e9 { (now - stamp).clamp(0.0, 6.0 * 3600.0) } else { 0.0 };
+    let at = (stamp > 1e9).then_some(stamp);
+    let rate = i.PlaybackRate().and_then(|r| r.Value()).ok().filter(|r| r.is_finite() && *r > 0.0).unwrap_or(1.0);
+    let app = s.SourceAppUserModelId()?.to_string();
+    let said = Said { position: t.Position()?.Duration as f64 / TICKS - t.StartTime()?.Duration as f64 / TICKS, at, playing, rate, length: end.max(0.0) };
+    let mut key = std::hash::DefaultHasher::new();
+    (&app, &song.title, &song.artist).hash(&mut key);
+    let position = follow.hear(key.finish(), said, wall());
     Ok(Track {
-        app: s.SourceAppUserModelId()?.to_string(),
-        title: song.0.clone(),
-        artist: song.1.clone(),
-        cover: song.2.clone(),
+        app,
+        title: song.title.clone(),
+        artist: song.artist.clone(),
+        album: song.album.clone(),
+        film: song.film,
+        cover: song.cover.clone(),
         playing,
-        position: (t.Position()?.Duration as f64 / TICKS + age).max(0.0),
+        position,
         duration: end.max(0.0),
         at: Instant::now(),
+        rate,
+        steady: at.is_some() && end > 0.0,
         can_next: c.IsNextEnabled()?,
         can_prev: c.IsPreviousEnabled()?,
         can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
@@ -295,7 +327,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         }));
         let mut watch: Option<Watch> = None;
         let mut picked: Option<String> = None;
-        let mut song = (String::new(), String::new(), None);
+        let (mut song, mut follow) = (Told::default(), Follow::default());
         // Has a missing cover been asked for a second time?
         let mut again = false;
         let mut last: Option<Track> = None;
@@ -352,10 +384,14 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     Some(Cmd::Toggle) => s.TryTogglePlayPauseAsync().map(|_| ()),
                     Some(Cmd::Next) => s.TrySkipNextAsync().map(|_| ()),
                     Some(Cmd::Prev) => s.TrySkipPreviousAsync().map(|_| ()),
-                    Some(Cmd::Seek(t)) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
+                    Some(Cmd::Seek(t)) => {
+                        follow.put(t, wall());
+                        let from = s.GetTimelineProperties().and_then(|l| l.StartTime()).map_or(0, |d| d.Duration);
+                        s.TryChangePlaybackPositionAsync(from + (t * TICKS) as i64).map(|_| ())
+                    }
                     _ => Ok(()),
                 };
-                if !(news.song || again || song.0.is_empty()) && song.2.is_none() {
+                if !(news.song || again || song.title.is_empty()) && song.cover.is_none() {
                     (news.song, again) = (true, true);
                 }
                 if news.song {
@@ -364,17 +400,20 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                         let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
                         let new = p.Thumbnail().ok().and_then(|t| cover(&t));
                         // Keep the same picture object when nothing changed, so nothing is redrawn.
-                        let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
-                        if !keep {
-                            again &= song.0 == title && song.1 == artist;
-                            song = (title, artist, new.map(Arc::new));
+                        let known = song.title == title && song.artist == artist;
+                        if !(known && song.cover.as_deref() == new.as_ref()) {
+                            again &= known;
+                            song.cover = new.map(Arc::new);
                         }
+                        let album = p.AlbumTitle().map(|t| t.to_string()).unwrap_or_default();
+                        let film = p.PlaybackType().and_then(|t| t.Value()).is_ok_and(|t| t == windows::Media::MediaPlaybackType::Video);
+                        song = Told { title, artist, album, film, cover: song.cover.take() };
                     }
                 }
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
+            let now = watch.as_ref().and_then(|w| read(&w.session, &song, &mut follow, all.len()).ok()).filter(|t| !t.title.is_empty());
             if now != last {
                 last = now.clone();
                 post(now);

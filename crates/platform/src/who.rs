@@ -1,7 +1,7 @@
 //! Which processes and windows belong to a player. Windows is asked for it, so it does not matter what a player is made with.
 #![allow(non_snake_case)] // for `IApplicationResolver`, whose names are not ours
 use crate::util::{hwnd, process_path, take};
-use crate::{audio, tabs, wins};
+use crate::{audio, tabs, util, wins};
 use smoothly_core::tasks;
 use smoothly_core::who::{self as core, Tie};
 use std::cell::RefCell;
@@ -112,6 +112,19 @@ impl People {
     fn alone(&self, pid: u32) -> bool {
         arguments(pid).is_none_or(|a| core::stands_alone(&a))
     }
+}
+/// Whether a player is a browser, where anything can play. They all tell Windows that they are one.
+pub fn is_browser(app: &str, exes: &[String]) -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    const ALL: &str = r"SOFTWARE\Clients\StartMenuInternet";
+    let file = |p: &str| p.trim_matches('"').rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|root| {
+        util::reg_keys(root, ALL).into_iter().any(|key| {
+            let Some(run) = util::reg_text(root, &format!(r"{ALL}\{key}\shell\open\command"), "") else { return false };
+            let exe = run.strip_prefix('"').and_then(|r| r.split('"').next()).unwrap_or(&run);
+            exes.iter().any(|e| file(e) == file(exe)) || core::is(app, "", exe) || core::alike(app, exe)
+        })
+    })
 }
 fn has_window(pid: u32) -> bool {
     wins::all().into_iter().any(|h| wins::pid(h) == pid && wins::stays(h.0 as isize))

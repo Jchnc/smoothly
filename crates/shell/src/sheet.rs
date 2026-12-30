@@ -1,9 +1,9 @@
 //! A page on screen: one picture for each part, painted again only when what it shows has changed.
 use crate::act::Act;
-use crate::ui::{Live, Page, Passing, Tones, Ui, Zone, TRACK};
+use crate::ui::{Live, Page, Passing, Roll, Tones, Ui, Zone, TRACK};
 use smoothly_compose::glass::{fade, go, put, scale};
 use smoothly_compose::live::{Columns, Dance, Flow, Line, LineLook, Meter, Ring};
-use smoothly_compose::parts::{Caret, Frame, Marquee};
+use smoothly_compose::parts::{Caret, Frame, Marquee, Soft};
 use smoothly_compose::play;
 use smoothly_compose::{Gfx, Layer};
 use smoothly_core::theme::Theme;
@@ -11,7 +11,7 @@ use smoothly_core::{rect, Edge, Rect};
 use smoothly_motion::{Motion, Spring};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
@@ -19,6 +19,10 @@ use windows_numerics::{Vector2, Vector3};
 /// Parts reach a clear pixel beyond their box. Windows sometimes leaves out a picture whose edges are exactly
 /// those of the pictures next to it, for as long as it stays there.
 const EDGE: f32 = 1.0;
+/// Lines that have been scrolled by hand follow the song again after so long.
+const FREE: Duration = Duration::from_millis(4000);
+/// How long a line takes to light up.
+const LIT: Duration = Duration::from_millis(320);
 
 /// A box on whole pixels.
 pub fn px(r: Rect, k: f32) -> Rect {
@@ -40,6 +44,10 @@ struct Slot {
     /// How much it grows with the music.
     beats: f32,
     turn: i32,
+    glides: Option<&'static str>,
+    line: Option<usize>,
+    /// How bright and how large it is, as a line of a roll.
+    look: Option<(f32, f32)>,
     zones: Vec<Zone>,
 }
 enum Moving {
@@ -92,7 +100,15 @@ pub struct Sheet {
     k: f32,
     size: (f32, f32),
     window: Option<(Rect, f32)>,
+    /// The window has soft edges, and what scrolls is behind them.
+    lens: Option<Soft>,
+    roll: Option<Roll>,
+    /// When the user last scrolled the lines of a song.
+    freed: Option<Instant>,
+    /// By how much its corner has moved on the screen, in units, for what glides.
+    pub came: (f32, f32),
     scrolled: f32,
+    rewound: bool,
     look: Option<Theme>,
     /// By how much of its size a part grows that beats with the music, at most.
     pub reach: f32,
@@ -138,7 +154,12 @@ impl Sheet {
             k,
             size: (0.0, 0.0),
             window: None,
+            lens: None,
+            roll: None,
+            freed: None,
+            came: (0.0, 0.0),
             scrolled: 0.0,
+            rewound: true,
             look: None,
             reach: 0.0,
             settled: false,
@@ -188,8 +209,13 @@ impl Sheet {
             self.view.SetSize(Vector2 { X: w.w, Y: w.h })?;
         }
         self.view.SetIsVisible(page.scroll.is_some())?;
-        self.scroll_to(self.scrolled, None)?;
-        let mut any = false;
+        self.soften(page.soft * k)?;
+        // Only when it has to: that would end a movement that is on its way.
+        if anew || moved || std::mem::take(&mut self.rewound) || page.roll.is_none() && self.scrolled > self.most() {
+            self.scroll_to(self.scrolled, None)?;
+        }
+        let came = std::mem::take(&mut self.came);
+        let (mut any, mut glided) = (false, false);
         for (i, part) in page.parts.iter().enumerate() {
             let old = self.slots.get(i).map(|s| (s.scrolls, s.ground));
             if old != Some((part.scrolls, part.ground)) {
@@ -198,7 +224,20 @@ impl Sheet {
                 }
                 let layer = self.gfx.layer()?;
                 self.home(part.scrolls, part.ground).Children()?.InsertAtTop(&layer.visual)?;
-                let slot = Slot { layer, at: Rect::default(), key: 0, scrolls: part.scrolls, ground: part.ground, flown: false, beats: 0.0, turn: part.turn, zones: vec![] };
+                let slot = Slot {
+                    layer,
+                    at: Rect::default(),
+                    key: 0,
+                    scrolls: part.scrolls,
+                    ground: part.ground,
+                    flown: false,
+                    beats: 0.0,
+                    turn: part.turn,
+                    glides: None,
+                    line: None,
+                    look: None,
+                    zones: vec![],
+                };
                 if i < self.slots.len() {
                     self.slots[i] = slot;
                 } else {
@@ -206,7 +245,10 @@ impl Sheet {
                 }
             }
             let to = self.place(part.at, part.scrolls);
+            // Where it is now, if it is the same thing.
+            let from = self.slots[i].glides.filter(|g| part.glides == Some(*g) && !anew && !self.motion.reduced).map(|_| px(self.slots[i].at.offset(came.0, came.1), k));
             let s = &mut self.slots[i];
+            s.glides = part.glides;
             let resized = (s.at.w, s.at.h) != (part.at.w, part.at.h);
             if s.at != part.at || anew || moved {
                 s.layer.visual.SetOffset(v3(to.x - EDGE, to.y - EDGE))?;
@@ -225,6 +267,25 @@ impl Sheet {
             } else if s.at != part.at {
                 let (dx, dy) = (part.at.x - s.at.x, part.at.y - s.at.y);
                 s.zones.iter_mut().for_each(|z| z.at = z.at.offset(dx, dy));
+            }
+            if let Some(from) = from.filter(|f| f.w > 0.0 && f.h > 0.0 && *f != to) {
+                let on = self.motion.panel();
+                s.layer.visual.SetCenterPoint(v3(EDGE, EDGE))?;
+                go(&s.layer.visual, h!("Offset.X"), Some(from.x - EDGE), to.x - EDGE, on, Duration::ZERO)?;
+                go(&s.layer.visual, h!("Offset.Y"), Some(from.y - EDGE), to.y - EDGE, on, Duration::ZERO)?;
+                go(&s.layer.visual, h!("Scale.X"), Some(from.w / to.w), 1.0, on, Duration::ZERO)?;
+                go(&s.layer.visual, h!("Scale.Y"), Some(from.h / to.h), 1.0, on, Duration::ZERO)?;
+                (s.flown, glided) = (true, true);
+            }
+            if s.line != part.line {
+                (s.line, s.look) = (part.line, None);
+                if part.line.is_none() {
+                    fade(&s.layer.visual, None, 1.0, Duration::ZERO, Duration::ZERO)?;
+                    scale(&s.layer.visual, None, 1.0, None, Duration::ZERO)?;
+                }
+            }
+            if part.line.is_some() && (resized || s.look.is_none()) {
+                s.layer.visual.SetCenterPoint(v3(EDGE, to.h / 2.0 + EDGE))?;
             }
             let turned = part.turn - std::mem::replace(&mut s.turn, part.turn);
             if turned != 0 && !self.motion.reduced {
@@ -246,9 +307,69 @@ impl Sheet {
         for s in self.slots.split_off(page.parts.len().min(self.slots.len())) {
             self.home(s.scrolls, s.ground).Children()?.Remove(&s.layer.visual)?;
         }
+        let other = self.roll.map(|r| r.song) != page.roll.map(|r| r.song);
+        self.follow(page.roll, anew)?;
+        if page.scroll.is_some() && (page.roll.is_some() && other || glided && moved) && !self.motion.reduced {
+            // What scrolls lies above the rest, and waits until that is out of its way.
+            let wait = if glided { Duration::from_millis(150) } else { Duration::ZERO };
+            fade(&self.view, Some(0.0), 1.0, self.motion.content_in().mul_f32(1.4), wait)?;
+        }
         self.movers(page, t, anew)?;
         self.passers(page, k, resized)?;
+        if glided {
+            // These are where they belong at once, and come to be seen when the rest has all but arrived.
+            fade(&self.moving, Some(0.0), 1.0, self.motion.content_in().mul_f32(1.6), Duration::from_millis(60))?;
+        }
         Ok(any)
+    }
+    /// Give the window soft edges, or hard ones.
+    fn soften(&mut self, soft: f32) -> Result<()> {
+        if soft > 0.0 && self.window.is_some() {
+            if self.lens.is_none() {
+                let lens = Soft::new(&self.gfx)?;
+                self.view.Children()?.Remove(&self.scroller)?;
+                lens.content.Children()?.InsertAtTop(&self.scroller)?;
+                self.view.Children()?.InsertAtTop(&lens.visual)?;
+                self.lens = Some(lens);
+            }
+            if let (Some(l), Some((w, _))) = (&self.lens, self.window) {
+                let w = px(w, self.k);
+                l.size(w.w, w.h, soft)?;
+            }
+        } else if let Some(l) = self.lens.take() {
+            l.content.Children()?.Remove(&self.scroller)?;
+            self.view.Children()?.Remove(&l.visual)?;
+            self.view.Children()?.InsertAtTop(&self.scroller)?;
+        }
+        Ok(())
+    }
+    /// Move the lines of a song on to the one that is sung.
+    fn follow(&mut self, roll: Option<Roll>, anew: bool) -> Result<()> {
+        let old = std::mem::replace(&mut self.roll, roll);
+        let Some(r) = roll else {
+            self.freed = None;
+            return Ok(());
+        };
+        let fresh = anew || old.is_none_or(|o| o.song != r.song);
+        if fresh || old.is_some_and(|o| o.picks != r.picks) || self.freed.is_some_and(|f| f.elapsed() > FREE) {
+            self.freed = None;
+        }
+        let lively = !fresh && !self.motion.reduced;
+        if self.freed.is_none() && (fresh || r.to != self.scrolled) {
+            self.scroll_to(r.to, self.motion.panel().filter(|_| lively))?;
+        }
+        let (free, spring) = (self.freed.is_some(), self.motion.panel());
+        for s in self.slots.iter_mut() {
+            let Some((light, size)) = s.line.map(|l| r.look(l, free)) else { continue };
+            let had = s.look.replace((light, size)).filter(|_| !fresh);
+            if had.is_none_or(|h| h.0 != light) {
+                fade(&s.layer.visual, None, light, if had.is_some() && lively { LIT } else { Duration::ZERO }, Duration::ZERO)?;
+            }
+            if had.is_none_or(|h| h.1 != size) {
+                scale(&s.layer.visual, None, size, spring.filter(|_| had.is_some() && lively), Duration::ZERO)?;
+            }
+        }
+        Ok(())
     }
     /// Lines that pass by. Each goes on as long as nothing about it changes.
     fn passers(&mut self, page: &Page, k: f32, resized: bool) -> Result<()> {
@@ -412,7 +533,11 @@ impl Sheet {
         let (name, by) = if edge.upright() { (h!("Offset.X"), dx * far) } else { (h!("Offset.Y"), dy * far) };
         let (window, scrolled) = (self.window, self.scrolled);
         let places: Vec<Rect> = self.slots.iter().map(|s| self.place(s.at, s.scrolls)).collect();
-        for (s, to) in self.slots.iter_mut().zip(places) {
+        if self.roll.is_some() {
+            fade(&self.view, Some(0.0), 1.0, time.mul_f32(1.6), after(0.5))?;
+        }
+        // Lines of a song have a brightness of their own.
+        for (s, to) in self.slots.iter_mut().zip(places).filter(|(s, _)| s.line.is_none()) {
             let at = match window.filter(|_| s.scrolls) {
                 // What cannot be seen need not come in.
                 Some((w, _)) if s.at.y - scrolled > w.bottom() => continue,
@@ -478,14 +603,21 @@ impl Sheet {
     pub fn scroll(&mut self, by: f32, m: Motion) -> Result<bool> {
         let before = self.scrolled;
         self.scroll_to(before + by, m.follow())?;
+        if let Some(r) = self.roll {
+            self.freed = Some(Instant::now());
+            self.follow(Some(r), false)?;
+        }
         Ok(self.scrolled != before)
     }
     pub fn scrolls_at(&self, x: f32, y: f32) -> bool {
         self.window.is_some_and(|(w, total)| total > w.h && w.contains(x, y))
     }
+    /// How far it can be scrolled.
+    fn most(&self) -> f32 {
+        self.window.map_or(0.0, |(w, total)| (total - w.h).max(0.0))
+    }
     fn scroll_to(&mut self, to: f32, on: Option<Spring>) -> Result<()> {
-        let most = self.window.map_or(0.0, |(w, total)| (total - w.h).max(0.0));
-        let to = to.clamp(0.0, most);
+        let to = to.clamp(0.0, self.most());
         if to != self.scrolled || on.is_none() {
             self.scrolled = to;
             go(&self.scroller, h!("Offset.Y"), None, -(to * self.k).round(), on, Duration::ZERO)?;
@@ -501,6 +633,8 @@ impl Sheet {
         self.look = None;
     }
     pub fn rewind(&mut self) {
-        self.scrolled = 0.0;
+        (self.scrolled, self.rewound, self.freed) = (0.0, true, None);
+        // Where a song is, it is at once.
+        self.roll = None;
     }
 }

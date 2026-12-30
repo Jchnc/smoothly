@@ -430,6 +430,23 @@ impl<'a> Painter<'a> {
             drop(std::mem::ManuallyDrop::into_inner(layer.geometricMask));
         }
     }
+    /// Everything drawn inside `draw` lets that much of what is below it through.
+    pub fn faint(&mut self, a: Rect, opacity: f32, draw: impl FnOnce(&mut Self)) {
+        unsafe {
+            let layer = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: r(a),
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.dc.PushLayer(&layer, None);
+            draw(self);
+            self.dc.PopLayer();
+        }
+    }
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.
     pub fn text(&self, s: &str, a: Rect, t: TextStyle) {
         if let Some(cut) = self.gfx.shared.cut.borrow_mut().as_mut() {

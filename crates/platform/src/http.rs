@@ -30,24 +30,39 @@ fn split(url: &str) -> Option<(&str, &str)> {
     (!host.is_empty() && host.bytes().all(plain)).then_some((host, path))
 }
 
+/// What a server says to a question.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answer {
+    pub status: u32,
+    /// So many seconds it wants to be left alone.
+    pub wait: Option<u64>,
+    pub body: Vec<u8>,
+}
 /// What is at that address, as long as it is no more than `most` bytes. Follows to where it is sent, but never out of
 /// the encryption. Blocks; not for the interface.
 pub fn get(url: &str, most: u64) -> Result<Vec<u8>> {
+    // Says no more about who asks than it has to: a request without a name is turned away.
+    let a = ask(url, "Smoothly", most)?;
+    if a.status != 200 {
+        return Err(wrong(format!("the server answers {}", a.status)));
+    }
+    Ok(a.body)
+}
+/// The same, whatever the server says. `name` is that of the program, for services that want to know it.
+pub fn ask(url: &str, name: &str, most: u64) -> Result<Answer> {
     let (host, path) = split(url).ok_or_else(|| wrong("not an address that is asked for"))?;
     unsafe {
-        // Says no more about who asks than it has to: a request without a name is turned away.
-        let session = Handle::new(WinHttpOpen(w!("Smoothly"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let session = Handle::new(WinHttpOpen(&HSTRING::from(name), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000)?;
         let server = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
         let ask = Handle::new(WinHttpOpenRequest(server.0, w!("GET"), &HSTRING::from(path), None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
         WinHttpSendRequest(ask.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(ask.0, std::ptr::null_mut())?;
-        let (mut status, mut size) = (0u32, 4u32);
-        WinHttpQueryHeaders(ask.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut status as *mut _ as _), &mut size, std::ptr::null_mut())?;
-        if status != 200 {
-            return Err(wrong(format!("the server answers {status}")));
-        }
-        let mut out = vec![];
+        let number = |what: u32| {
+            let (mut n, mut size) = (0u32, 4u32);
+            WinHttpQueryHeaders(ask.0, what | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut n as *mut _ as _), &mut size, std::ptr::null_mut()).map(|()| n)
+        };
+        let mut out = Answer { status: number(WINHTTP_QUERY_STATUS_CODE)?, wait: number(WINHTTP_QUERY_RETRY_AFTER).ok().map(u64::from), body: vec![] };
         let mut piece = vec![0u8; 64 << 10];
         loop {
             let mut n = 0;
@@ -55,8 +70,8 @@ pub fn get(url: &str, most: u64) -> Result<Vec<u8>> {
             if n == 0 {
                 return Ok(out);
             }
-            out.extend_from_slice(&piece[..n as usize]);
-            if out.len() as u64 > most {
+            out.body.extend_from_slice(&piece[..n as usize]);
+            if out.body.len() as u64 > most {
                 return Err(wrong("more than was expected"));
             }
         }

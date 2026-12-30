@@ -80,7 +80,8 @@ fn act(m: &Model, s: Shows) -> Act {
         })
     };
     match s {
-        Shows::Volume | Shows::App => Act::Toggle(Panel::Controls),
+        // The panel of the music has the volume too. A click leads there as ever, whatever the wheel has just shown.
+        Shows::Volume if m.media.track.is_none() => Act::Toggle(Panel::Controls),
         Shows::Shot => Act::Draw,
         Shows::Agent => Act::Toggle(Panel::Ai),
         Shows::Details => agent(m).map_or_else(newest, |a| Act::Agent(a.id.clone())),
@@ -370,6 +371,14 @@ mod tests {
         assert_eq!(shows(&m), Shows::Agent);
         m.pill.flash = Some(Flash::Volume);
         assert_eq!(shows(&m), Shows::Volume);
+    }
+    #[test]
+    fn a_volume_does_not_change_where_a_click_leads() {
+        let mut m = Model::new(Settings::default());
+        m.pill.flash = Some(Flash::App("a.exe".into(), 0.5));
+        assert_eq!(act(&m, shows(&m)), Act::Toggle(Panel::Music));
+        m.pill.flash = Some(Flash::Volume);
+        assert_eq!(act(&m, shows(&m)), Act::Toggle(Panel::Controls), "nothing plays, so it is about the PC");
     }
     #[test]
     fn agents_wait_quietly_when_nobody_is_to_be_disturbed() {

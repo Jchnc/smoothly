@@ -70,6 +70,8 @@ pub struct Meter {
     /// How the names of its engines begin.
     name: String,
     adapter: u32,
+    /// None of the counters is about this card. It got another number with a new driver, or it does nothing at all.
+    pub unknown: bool,
 }
 
 /// A counter of Windows with one value for each of many things.
@@ -127,11 +129,13 @@ impl Meter {
         let load = Counter::new(w!("\\GPU Engine(*)\\Utilization Percentage"))?;
         let mut open = kmt::OpenFromLuid { luid, adapter: 0 };
         let adapter = if unsafe { kmt::open(&mut open) } == 0 { open.adapter } else { 0 };
-        Some(Meter { load, memory: None, total, name: format!("luid_0x{:08X}_0x{:08X}", luid.HighPart, luid.LowPart), adapter })
+        Some(Meter { load, memory: None, total, name: format!("luid_0x{:08X}_0x{:08X}", luid.HighPart, luid.LowPart), adapter, unknown: false })
     }
     /// `memory`: also how much of its memory is taken.
     pub fn read(&mut self, memory: bool) -> Gpu {
-        let load = self.load.read().map_or(0.0, |all| busiest(all.into_iter(), &self.name));
+        let all = self.load.read().unwrap_or_default();
+        self.unknown = !all.iter().any(|a| a.0.contains(&self.name));
+        let load = busiest(all.into_iter(), &self.name);
         if !memory {
             self.memory = None;
         } else if self.memory.is_none() {

@@ -2,7 +2,7 @@
 use crate::screen::{Area, Camera};
 use crate::Post;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -20,17 +20,33 @@ impl Drop for Film {
     }
 }
 
+/// How many are being made, or finished.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+/// The program ends, and every film with it.
+static ENDS: AtomicBool = AtomicBool::new(false);
+
+/// End all films and wait until they are whole, but no longer than that. For the end of the program: half a film plays nowhere.
+pub fn end_all(time: Duration) {
+    ENDS.store(true, SeqCst);
+    let since = Instant::now();
+    while BUSY.load(SeqCst) > 0 && since.elapsed() < time {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Film a part of the desktop. `done` hears where the film is once it is finished, or that there is none.
 pub fn start(a: Area, to: PathBuf, done: Post<Option<PathBuf>>) -> Film {
     let over = Arc::new(AtomicBool::new(false));
     let end = over.clone();
     crate::util::thread("film", move || {
-        let made = unsafe { make(a, &to, &end) };
+        BUSY.fetch_add(1, SeqCst);
+        let made = crate::util::shield(Err(Error::from(windows::Win32::Foundation::E_FAIL)), || unsafe { make(a, &to, &end) });
         if let Err(e) = &made {
             eprintln!("film: {e}");
             // Half a film plays nowhere.
             let _ = std::fs::remove_file(&to);
         }
+        BUSY.fetch_sub(1, SeqCst);
         done(made.is_ok().then_some(to));
     });
     Film(over)
@@ -83,7 +99,7 @@ unsafe fn write(a: Area, to: &std::path::Path, end: &AtomicBool) -> Result<()> {
         let each = Duration::from_secs(1) / RATE;
         let since = Instant::now();
         let mut next = since;
-        while !end.load(Relaxed) {
+        while !end.load(Relaxed) && !ENDS.load(Relaxed) {
             camera.look(a.x, a.y, true);
             let bytes = camera.bytes();
             let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;

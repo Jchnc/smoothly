@@ -155,7 +155,7 @@ pub fn panel(cx: Cx) -> Page {
     }
     // What is below takes this much, and the bar.
     let below = 25.0 + 41.0 + 220.0 + 8.0 + if timing { 110.0 } else { 52.0 } + 10.0 + 72.0;
-    let y = notes::list(cx, &mut page, y, (cx.tall - y - below).clamp(110.0, 200.0));
+    let y = notes::list(cx, &mut page, y, (cx.tall - y - below).clamp(if timing { 48.0 } else { 110.0 }, 200.0));
     let y = page.rule(y);
 
     let shown = Date::new(today.y, today.m, 1).add_months(m.calendar.month);

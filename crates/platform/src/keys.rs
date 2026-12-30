@@ -530,15 +530,31 @@ pub fn start(post: Post<Key>) {
     crate::util::thread("keys", move || unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         STATE.set((Machine::default(), Some(post)));
-        let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else { return };
-        THREAD.store(GetCurrentThreadId(), Relaxed);
+        let Ok(mut h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else { return };
+        let own = GetCurrentThreadId();
+        THREAD.store(own, Relaxed);
         let _ = tx.send(());
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if m.hwnd.is_invalid() && m.message == RENEW {
+                if let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) {
+                    let _ = UnhookWindowsHookEx(std::mem::replace(&mut h, new));
+                }
+            }
+        }
         let _ = UnhookWindowsHookEx(h);
-        THREAD.store(0, Relaxed);
+        // Another one may have taken over already.
+        let _ = THREAD.compare_exchange(own, 0, Relaxed, Relaxed);
     });
     let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+}
+const RENEW: u32 = WM_APP + 1;
+/// Put the hook in place again. Windows takes away one that once took too long, as it may after sleep, and tells nobody.
+pub fn renew() {
+    let t = THREAD.load(Relaxed);
+    if t != 0 {
+        let _ = unsafe { PostThreadMessageW(t, RENEW, WPARAM(0), LPARAM(0)) };
+    }
 }
 /// Remove the hook entirely.
 pub fn stop() {
@@ -553,6 +569,8 @@ pub fn stop() {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        // One that is still at it ends by itself, and is not in the way of the next.
+        let _ = THREAD.compare_exchange(t, 0, Relaxed, Relaxed);
         SWITCHING.store(false, Relaxed);
     }
 }

@@ -3,7 +3,7 @@
 use crate::guard;
 use crate::lang::t;
 use crate::win::{call, Call};
-use smoothly_core::APP;
+use smoothly_core::{store, APP};
 use smoothly_platform::{apps, taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -99,6 +99,10 @@ pub fn welcome() -> Start {
     let to = home().join(FILE);
     let done = install().and_then(|_| if there { Ok(()) } else { set_start(&to, true) }).and_then(|_| Command::new(&to).spawn().map_err(wrong));
     if let Err(e) = done {
+        // The one that was there has been asked to leave. It comes back.
+        if there {
+            let _ = Command::new(&to).spawn();
+        }
         let text = format!("{}\n\n{}", t("No se pudo instalar.", "It could not be installed."), e.message());
         unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND) };
     }
@@ -115,10 +119,13 @@ fn swap(home: &Path, new: &Path) -> Result<PathBuf> {
     if old.exists() {
         std::fs::remove_file(&old).map_err(wrong)?;
     }
+    // All of it is on the disk before anything changes its name.
+    let fresh = home.join("smoothly.new.exe");
+    store::write_atomic(&fresh, &bytes).map_err(wrong)?;
     std::fs::rename(&to, &old).map_err(wrong)?;
-    if let Err(e) = std::fs::write(&to, bytes) {
-        let _ = std::fs::remove_file(&to);
+    if let Err(e) = std::fs::rename(&fresh, &to) {
         let _ = std::fs::rename(&old, &to);
+        let _ = std::fs::remove_file(&fresh);
         return Err(wrong(e));
     }
     Ok(to)
@@ -145,7 +152,7 @@ fn unswap(home: &Path) -> Option<PathBuf> {
 }
 /// The new version has shown that it runs. What Windows lists is brought up to date too.
 pub fn forget_old() {
-    for f in [OLD, "smoothly.bad.exe"] {
+    for f in [OLD, "smoothly.bad.exe", "smoothly.new.exe"] {
         let _ = std::fs::remove_file(home().join(f));
     }
     if util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_some_and(|v| v != env!("CARGO_PKG_VERSION")) {
@@ -185,7 +192,8 @@ fn write(to: &Path) -> Result<()> {
     if from != to {
         std::fs::create_dir_all(home()).map_err(wrong)?;
         // Its contents alone, without the mark of a download: that was answered when it was opened.
-        std::fs::write(to, std::fs::read(&from).map_err(wrong)?).map_err(wrong)?;
+        // The copy that is there stays whole if this goes wrong.
+        store::write_atomic(to, &std::fs::read(&from).map_err(wrong)?).map_err(wrong)?;
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", "A personal shell for Windows 11")?;

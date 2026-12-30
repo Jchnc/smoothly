@@ -163,7 +163,7 @@ impl Row {
     /// Give it glass of its own. One from the middle leaves the others together, so it goes behind them.
     pub fn split(&mut self, i: Island) {
         let block = self.block(i);
-        if i != block[0] {
+        if block.first().is_some_and(|b| *b != i) {
             self.islands.retain(|x| *x != i);
             let last = block.iter().rfind(|x| **x != i).and_then(|l| self.islands.iter().position(|x| x == l));
             self.islands.insert(last.map_or(0, |l| l + 1), i);
@@ -206,6 +206,10 @@ impl Row {
         self.islands.insert(at, i);
     }
     fn mend(&mut self) {
+        // These come and go by themselves. No file has a word for them.
+        let kept = |i: &Island| !matches!(i, Island::Bubble | Island::Rest);
+        self.islands.retain(kept);
+        self.joined.iter_mut().for_each(|j| j.retain(kept));
         let mut seen = vec![];
         let mut once = |i: &Island| {
             !seen.contains(i) && {
@@ -641,6 +645,12 @@ impl Settings {
         s.mend();
         s
     }
+    /// The same, but says so when the text makes no sense.
+    pub fn understood(text: &str) -> Option<Settings> {
+        let mut s: Settings = toml::from_str(text).ok()?;
+        s.mend();
+        Some(s)
+    }
     pub fn load(path: &Path) -> Settings {
         Self::parse(&store::read(path).unwrap_or_default())
     }
@@ -730,6 +740,7 @@ impl Settings {
         let before = self.row(screen, primary);
         let mut now = before.clone();
         change(&mut now);
+        now.mend();
         if now == before {
             return;
         }
@@ -771,6 +782,22 @@ impl Settings {
 mod tests {
     use super::*;
 
+    #[test]
+    fn what_comes_and_goes_is_never_written() {
+        let mut s = Settings::default();
+        s.change_row("", true, |r| r.islands.insert(2, Island::Bubble));
+        s.change_row("", true, |r| r.join(Island::Pill, Island::Rest));
+        assert_eq!(s, Settings::default());
+        s.change_row("", true, |r| r.split(Island::Bubble));
+        assert!(!s.text().is_empty());
+    }
+    #[test]
+    fn a_mistake_is_told_from_an_empty_file() {
+        assert!(Settings::understood("[look\nradius = 8").is_none());
+        assert_eq!(Settings::understood(""), Some(Settings::default()));
+        // One value that makes no sense is no reason to lose the others.
+        assert_eq!(Settings::understood("[look]\nradius = 12.0\nglass = \"foam\"").unwrap().look.radius, 12.0);
+    }
     #[test]
     fn nothing_written_is_the_design() {
         assert_eq!(Settings::parse(""), Settings::default());

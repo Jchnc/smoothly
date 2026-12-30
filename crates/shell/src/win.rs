@@ -97,6 +97,8 @@ pub enum Ev {
     Strip,
     /// The session ends; keep what must be kept.
     Ending,
+    /// Only this program is to end, for an installer.
+    Aside,
     /// Another instance was started with this request.
     Call(Call),
 }
@@ -337,7 +339,12 @@ unsafe fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 push(Ev::Ending);
                 return LRESULT(1);
             }
-            WM_ENDSESSION if w.0 != 0 => smoothly_platform::taskbar::give_back(std::time::Duration::from_secs(2)),
+            // An installer wants to change a file that we hold. The computer stays on, so this copy leaves in good order.
+            WM_ENDSESSION if w.0 != 0 && l.0 as u32 & ENDSESSION_CLOSEAPP != 0 => push(Ev::Aside),
+            WM_ENDSESSION if w.0 != 0 => {
+                smoothly_platform::film::end_all(std::time::Duration::from_millis(2500));
+                smoothly_platform::taskbar::give_back(std::time::Duration::from_secs(2));
+            }
             // ABN_POSCHANGED (1): Explorer recalculated the work area; check our strip.
             // ABN_FULLSCREENAPP (2) and friends: look at the windows again.
             STRIP if w.0 == 1 => push(Ev::Strip),

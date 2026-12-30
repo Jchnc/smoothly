@@ -57,7 +57,7 @@ pub fn near(bar: Rect, edge: Option<f32>, (x, y): (f32, f32), far: f32) -> bool 
 }
 
 /// What a narrow screen, or one with many apps open, does without: the first one first.
-const SPARE: [Island; 7] = [Island::Custom, Island::Ai, Island::Performance, Island::Pill, Island::Language, Island::Tray, Island::Controls];
+const SPARE: [Island; 8] = [Island::Custom, Island::Tools, Island::Ai, Island::Performance, Island::Pill, Island::Language, Island::Tray, Island::Controls];
 
 /// How much of the edge a page takes.
 fn long(room: &Room, p: &Page) -> f32 {
@@ -110,6 +110,11 @@ pub fn bar<'a>(cx: Cx<'a>, room: Room, row: &Row) -> Bar<'a> {
             break;
         }
         pages.retain(|p| p.0 != i);
+    }
+    // What is left has to fit, so there are as many apps as there is room for.
+    let over = all(&pages) + spare - (room.turned().0 - 2.0 * room.gap);
+    if let Some(p) = pages.iter_mut().find(|p| p.0 == Island::Apps).filter(|_| over > 0.0) {
+        p.1 = modules::apps::island(modules::apps::within(cx, long(&room, &p.1) - over));
     }
     let mut blocks = blocks(&pages);
     if bubbles {
@@ -389,19 +394,37 @@ pub fn bud(room: &Room, at: Rect, x: f32, w: f32) -> Rect {
 
 /// The shape of the glass that `pill` is on, flat, as wide as `card` is when that grows out of it.
 pub fn form(pill: Rect, bar: Rect, card: Option<f32>, gap: f32, t: &smoothly_core::theme::Theme) -> Form {
-    Form { pill, bar, wide: ((card.unwrap_or(pill.w) - pill.w) / 2.0).max(0.0), gap, pill_radius: t.r.island, card_radius: t.r.panel }
+    Form { pill, bar, wide: ((card.unwrap_or(pill.w) - pill.w) / 2.0).max(0.0), lean: 0.0, gap, pill_radius: t.r.island, card_radius: t.r.panel }
 }
 /// How far something of that depth reaches out of the bar, and where it is. `neck`: with a gap to it, like a card.
 /// Without that it is a part of the island.
 pub fn tongue(room: &Room, from: Rect, size: (f32, f32), neck: bool) -> (f32, Rect) {
     let (from, (w, h)) = (room.flat(from), room.dock.edge.turn(size));
     let up = h + if neck { room.gap } else { 0.0 };
-    (up, room.stand(rect(from.cx() - w / 2.0, from.y - up, w, h)))
+    (up, room.stand(rect(from.cx() - w / 2.0 + lean(room, from, w), from.y - up, w, h)))
+}
+/// How far something so long that comes out of `from`, flat, has to make way for an end of the screen. It stays above all of `from`.
+pub fn lean(room: &Room, from: Rect, w: f32) -> f32 {
+    if w <= from.w {
+        return 0.0;
+    }
+    let usual = from.cx() - w / 2.0;
+    usual.min(room.turned().0 - room.gap - w).max(room.gap).clamp(from.right() - w, from.x) - usual
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_card_stays_on_the_screen_and_above_what_it_comes_from() {
+        let at = |x: f32, w: f32| tongue(&ROOM, rect(x, 544.0, 272.0, BAR), (w, 100.0), true).1;
+        assert_eq!(at(400.0, 400.0).x, 336.0, "in the middle");
+        assert_eq!(at(8.0, 400.0).x, 8.0);
+        assert_eq!(at(720.0, 400.0).right(), 992.0);
+        assert_eq!(at(8.0, 200.0).x, 44.0, "a small one is over it anyway");
+        let low = Room { w: 600.0, h: 1000.0, dock: Dock { edge: Edge::Left, align: Align::Start }, ..ROOM };
+        assert_eq!(tongue(&low, rect(8.0, 20.0, BAR, BAR), (300.0, 270.0), true).1.y, 8.0);
+    }
     #[test]
     fn a_hidden_bar_comes_back_from_the_edge_alone() {
         let bar = rect(400.0, 952.0, 800.0, 48.0);

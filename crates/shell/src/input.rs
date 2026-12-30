@@ -35,6 +35,10 @@ const PREVIEW_OVER: u64 = 180;
 const REACH: u64 = 600;
 /// How many units an island has to be moved before it comes along, so a click may tremble.
 const TAKEN: f32 = 7.0;
+/// These are nowhere in the settings, so they cannot be moved either.
+fn comes_and_goes(i: Island) -> bool {
+    matches!(i, Island::Bubble | Island::Rest)
+}
 /// How long it has to be over another one before the two are shown as one. Passing by does nothing.
 const JOINS: u64 = 110;
 /// Hundredths of volume for a notch of the wheel.
@@ -96,7 +100,11 @@ impl App {
                 self.point();
                 self.wheel(w, x, y);
             }
-            Ev::Key(k) => self.key(VIRTUAL_KEY(k)),
+            Ev::Key(k) => {
+                self.pressed_space = false;
+                self.key(VIRTUAL_KEY(k));
+            }
+            Ev::Char(' ') if std::mem::take(&mut self.pressed_space) => {}
             Ev::Char(c) => {
                 let on_button = self.focus.is_some();
                 let typed = !c.is_control() && !(win::held(VK_CONTROL) && !win::held(VK_MENU));
@@ -317,12 +325,15 @@ impl App {
     }
     /// What an island could share its glass with.
     fn ties(&self, screen: isize, island: Island) -> Ties {
+        if comes_and_goes(island) {
+            return Ties::default();
+        }
         let Some((s, (own, _))) = self.screen(screen).and_then(|s| Some((s, s.plate(island)?))) else { return Ties::default() };
         let all = s.plan().islands;
         let at = |i: Option<&Island>| all.iter().position(|a| Some(&a.0) == i);
         let left = at(own.first()).and_then(|n| n.checked_sub(1));
         let right = at(own.last()).map(|n| n + 1);
-        let beside = [left, right].into_iter().flatten().filter_map(|n| all.get(n)).map(|a| a.0).collect();
+        let beside = [left, right].into_iter().flatten().filter_map(|n| all.get(n)).map(|a| a.0).filter(|i| !comes_and_goes(*i)).collect();
         Ties { screen, island: Some(island), beside, together: own.iter().filter(|i| **i != Island::Bubble).count() }
     }
     fn press(&mut self, h: isize, b: Button, x: i32, y: i32) {
@@ -335,7 +346,7 @@ impl App {
             return self.close_menu(true);
         }
         // Any island can be taken by any part of it.
-        if let (Button::Left, Some((screen, Id::Island(island)))) = (b, self.over) {
+        if let (Button::Left, Some((screen, Id::Island(island)))) = (b, self.over.filter(|o| !matches!(o.1, Id::Island(i) if comes_and_goes(i)))) {
             // One that shares its glass comes out alone. With Shift all of them come along.
             let taken = self.screen(screen).and_then(|s| {
                 let (on, at) = s.plate(island)?;
@@ -1236,6 +1247,8 @@ impl App {
             VK_RETURN | VK_SPACE if self.focus.is_some() => {
                 let zone = self.screen(screen).and_then(|s| s.zones(id).into_iter().nth(self.focus.unwrap_or(0)));
                 if let Some(z) = zone {
+                    // The same key also types, by then maybe in a field that has just opened.
+                    self.pressed_space = k == VK_SPACE;
                     self.act(z.act, screen);
                 }
                 return;

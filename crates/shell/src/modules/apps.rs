@@ -118,6 +118,15 @@ fn mark(edge: Edge, at: Rect) -> Rect {
         Edge::Right => rect(at.right() - 3.0, at.y + 7.0, 3.0, 22.0),
     }
 }
+/// So that the island gets no longer than that.
+pub fn within(cx: Cx, long: f32) -> Cx {
+    let room = (long - 2.0 * ISLAND_PAD + GAP + SIDES).max(0.0);
+    if cx.upright() {
+        Cx { tall: room, ..cx }
+    } else {
+        Cx { room, ..cx }
+    }
+}
 /// What Start, the clock and the space around them need beside the apps.
 const SIDES: f32 = 270.0;
 /// Leave out what there is no room for: from the right, first apps that are not running, never the active one.

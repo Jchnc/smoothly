@@ -37,6 +37,8 @@ pub struct Overlay {
     /// It fades away.
     gone: Option<Snip>,
     film: Option<(film::Film, Option<Edge>)>,
+    /// The number of the last film.
+    films: u32,
 }
 #[derive(Clone, Copy)]
 enum Wanted {
@@ -210,7 +212,10 @@ impl App {
         let monitors: Vec<Monitor> = self.screens.iter().map(|s| s.m.clone()).collect();
         // Around a whole screen there is nothing to be told apart.
         let edge = if whole { None } else { Edge::new(&self.gfx, self.m.settings.look.size, &monitors, a).ok() };
-        self.overlay.film = Some((film::start(a, to, self.link.post(Msg::Filmed)), edge));
+        self.overlay.films += 1;
+        let (n, link) = (self.overlay.films, std::sync::Mutex::new(self.link.clone()));
+        let done = std::sync::Arc::new(move |f| link.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Filmed(n, f)));
+        self.overlay.film = Some((film::start(a, to, done), edge));
         self.m.tools.film = Some(self.clock());
         self.later(Tick::Second, 0);
     }
@@ -263,8 +268,11 @@ impl App {
             None => self.say(Icon::Qr, t("Copia antes un texto corto", "Copy a short text first")),
         }
     }
-    pub fn filmed(&mut self, file: Option<PathBuf>) {
-        (self.overlay.film, self.m.tools.film) = (None, None);
+    pub fn filmed(&mut self, n: u32, file: Option<PathBuf>) {
+        // The next one may have begun already.
+        if n == self.overlay.films {
+            (self.overlay.film, self.m.tools.film) = (None, None);
+        }
         match file {
             Some(f) => {
                 self.m.tools.last = Some(Last { file: Some(f), small: None });

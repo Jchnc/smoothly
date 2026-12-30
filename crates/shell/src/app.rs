@@ -18,9 +18,10 @@ use smoothly_core::jobs::{work_of, Said};
 use smoothly_core::settings::{Alerts, Feel, Glimpse, Island, Language, Pace, Row, Settings, Stat, Which};
 use smoothly_core::store::{self, KeptTimer, Writer};
 use smoothly_core::theme::Theme;
-use smoothly_core::update::State;
+use smoothly_core::update::{State, Version};
 use smoothly_core::{rect, tasks};
 use smoothly_motion::{Motion, Speed, Style};
+use smoothly_platform::film;
 use smoothly_platform::util::{self, hwnd, Monitor};
 use smoothly_platform::{agents, audio, image, keyboard, keys, media, net, night, notify, power, taskbar, tray, wins};
 use std::path::PathBuf;
@@ -176,6 +177,8 @@ pub struct App {
     writer: Writer,
     /// The settings as they are in the file.
     written: String,
+    /// What was written before that and may be read again before its turn: the disk is slower than somebody who holds a key.
+    writes: Vec<String>,
     /// The screen is on and nobody has locked it.
     visible: bool,
     /// Screens on which something is in full screen.
@@ -219,8 +222,12 @@ pub struct App {
     /// What the tools show over everything else.
     pub overlay: Overlay,
     pub quit: bool,
+    /// The space bar has just pressed a button.
+    pub pressed_space: bool,
     /// What to start after that.
-    pub next: Option<PathBuf>,
+    pub next: Option<(PathBuf, Version)>,
+    /// It only makes way for an installer, and has to be back later.
+    pub aside: bool,
 }
 
 const SETTINGS: &str = "settings.toml";
@@ -259,6 +266,9 @@ const TELLS: u64 = 3600;
 /// Between two looks for somebody who comes back.
 const BACK: u64 = 100;
 
+/// What the icons beside the clock say is numbered down from the highest number, and never as far as this.
+const BALLOONS: u32 = u32::MAX - 100_000;
+
 /// How often a trial asks for the icons at most.
 const BORROW: Duration = Duration::from_secs(60);
 
@@ -271,7 +281,12 @@ impl App {
         let host = win::host()?;
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
-        let mut m = Model::new(Settings::parse(&written));
+        let known = Settings::understood(&written);
+        if known.is_none() {
+            // The next change writes a new file, and somebody may have put work into this one.
+            let _ = store::keep_bad(&file(SETTINGS), true);
+        }
+        let mut m = Model::new(known.unwrap_or_default());
         m.start.hibernates = util::session::can_hibernate();
         m.start.habits = store::load(&file(HABITS));
         (m.start.comma, m.start.points) = (util::decimal_comma(), util::thousand_points());
@@ -305,6 +320,7 @@ impl App {
             lister: wins::Lister::default(),
             writer: Writer::new(|p| eprintln!("cannot write {}", p.display())),
             written,
+            writes: vec![],
             visible: true,
             covered: vec![],
             reaches: None,
@@ -331,7 +347,9 @@ impl App {
             hears: false,
             overlay: Overlay::default(),
             quit: false,
+            pressed_space: false,
             next: None,
+            aside: false,
         };
         a.look_changed();
         a.windows();
@@ -401,6 +419,9 @@ impl App {
         match self.wrongs.len() {
             // It may have come of what is open.
             2..=4 => {
+                if let Some(p) = self.shown.panel {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.closed(p.1)));
+                }
                 (self.shown, self.hover, self.over, self.held, self.grip, self.guest) = Default::default();
                 win::capture(None);
             }
@@ -543,8 +564,13 @@ impl App {
         self.screens.clear();
         let fine = all.iter().map(|m| m.scale * self.m.settings.look.size).fold(1.0, f32::max);
         link::ICON.store((48.0 * fine).ceil() as i32, Relaxed);
+        // One that cannot have its bar yet does not keep the others from theirs.
+        let mut wrong = None;
         for m in &all {
-            self.screens.push(Screen::new(&self.gfx, &self.m, m, self.footing(m, all[0].id))?);
+            match Screen::new(&self.gfx, &self.m, m, self.footing(m, all[0].id)) {
+                Ok(s) => self.screens.push(s),
+                Err(e) => wrong = Some(e),
+            }
         }
         self.name_screens(&all);
         self.veils();
@@ -553,7 +579,7 @@ impl App {
         for s in &mut self.screens {
             s.vanish(self.covered.contains(&s.m.id));
         }
-        Ok(())
+        wrong.map_or(Ok(()), Err)
     }
     /// How many pixels at the lower edge belong to somebody else: beside the taskbar of Windows, or whatever is in
     /// its place, the bar stands on it.
@@ -643,6 +669,9 @@ impl App {
     fn take_keys(&self) {
         let k = &self.m.settings.keys;
         let on = !self.run.trial && !self.game;
+        // A game keeps the shortcuts, but Win alone, or Ctrl+Esc, always means Start.
+        let win_only = !self.run.trial && self.game && k.win;
+        keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && k.win, Relaxed);
         keys::NOTES.store(on && k.win, Relaxed);
         keys::ALT_TAB.store(on && k.alt_tab, Relaxed);
@@ -652,7 +681,7 @@ impl App {
         keys::TOOLS.store(tools, Relaxed);
         let typing = on && self.tells_language();
         keys::LANGUAGE.store(if typing { 2 } else { 0 }, Relaxed);
-        if on && (k.win || k.alt_tab || k.volume || tools || typing) {
+        if win_only || on && (k.win || k.alt_tab || k.volume || tools || typing) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -710,7 +739,8 @@ impl App {
         let (now, at) = (Instant::now(), util::cursor());
         let needed: Vec<bool> = self.screens.iter().map(|s| self.needed(s.m.id)).collect();
         let (mut next, mut changed) = (LOOKS[1], false);
-        for (s, needed) in self.screens.iter_mut().zip(needed).filter(|s| !s.0.gone()) {
+        let hides: Vec<bool> = self.screens.iter().map(|s| self.hides(s.m.id)).collect();
+        for ((s, needed), hides) in self.screens.iter_mut().zip(needed).zip(hides).filter(|s| !s.0 .0.gone()) {
             if needed || s.near(at, h.reach, 0.0) {
                 changed |= s.tucked();
                 s.alone = None;
@@ -722,7 +752,8 @@ impl App {
                     changed = true;
                 }
             }
-            if !s.tucked() || s.near(at, h.reach, CLOSE) {
+            // One that is always there needs nobody to look after it.
+            if hides && (!s.tucked() || s.near(at, h.reach, CLOSE)) {
                 next = LOOKS[0];
             }
         }
@@ -748,6 +779,7 @@ impl App {
         // From now on nobody is told that this copy is running, so another one can take its place.
         win::destroy(self.host);
         self.put_away();
+        film::end_all(Duration::from_secs(5));
         self.keep_timer();
         self.writer.finish();
         let _ = self.to.notes.send(notify::Cmd::Stop);
@@ -784,8 +816,7 @@ impl App {
         let before = self.m.settings.clone();
         change(&mut self.m.settings);
         if self.m.settings != before {
-            self.written = self.m.settings.text();
-            let _ = self.writer.write(file(SETTINGS), self.written.clone().into_bytes());
+            self.keep_settings();
             self.apply(&before);
             if self.m.settings.look.size != before.look.size {
                 self.resize(true);
@@ -794,8 +825,14 @@ impl App {
     }
     /// Write them down even if nothing has changed.
     pub fn keep_settings(&mut self) {
-        self.written = self.m.settings.text();
-        let _ = self.writer.write(file(SETTINGS), self.written.clone().into_bytes());
+        let text = self.m.settings.text();
+        // Nothing is written over what is there if this goes wrong.
+        if text.is_empty() {
+            return;
+        }
+        let old = std::mem::replace(&mut self.written, text.clone());
+        self.writes.push(old);
+        let _ = self.writer.write(file(SETTINGS), text.into_bytes());
     }
     /// Change them as something is being dragged; they are kept once it is let go.
     pub fn turn(&mut self, change: impl FnOnce(&mut Settings), done: bool) {
@@ -807,10 +844,8 @@ impl App {
         if done {
             self.resize(true);
         }
-        let text = self.m.settings.text();
-        if done && text != self.written {
-            self.written = text;
-            let _ = self.writer.write(file(SETTINGS), self.written.clone().into_bytes());
+        if done && self.m.settings.text() != self.written {
+            self.keep_settings();
         }
     }
     fn apply(&mut self, before: &Settings) {
@@ -884,24 +919,47 @@ impl App {
     }
     fn rebuild(&mut self) {
         let open = self.shown.panel;
-        if self.build().is_ok() {
-            self.reserve();
-            self.after(Tick::Hide, 0);
+        if let Err(e) = self.build() {
+            // Without a bar there is no way to anything, so this goes on until there is one.
+            eprintln!("{e}");
+            self.gfx.recover();
+            self.after(Tick::Display, 1500);
         }
+        self.reserve();
+        self.after(Tick::Hide, 0);
+        // What is on the bars may be on another screen now, or on none.
+        self.after(Tick::Typing, 0);
+        self.take_keys();
         // What was open comes back, as long as its screen does.
-        if let Some(p) = open.filter(|p| self.screen(p.0).is_some()) {
-            self.shown.panel = Some(p);
-            if let Some(s) = self.screen(p.0) {
-                win::focus(s.input);
+        match open {
+            Some(p) if self.screen(p.0).is_some() => {
+                self.shown.panel = Some(p);
+                if let Some(s) = self.screen(p.0) {
+                    win::focus(s.input);
+                }
             }
+            Some(p) => self.closed(p.1),
+            None => {}
         }
     }
     fn data_changed(&mut self) {
-        let now = store::read(&file(SETTINGS)).unwrap_or_default();
+        // Editors take a file away for a moment while they save it.
+        let Some(now) = store::read(&file(SETTINGS)) else { return };
         if now == self.written {
+            return self.writes.clear();
+        }
+        if self.writes.contains(&now) {
             return;
         }
-        let before = std::mem::replace(&mut self.m.settings, Settings::parse(&now));
+        let Some(new) = Settings::understood(&now) else {
+            // Everything stays as it is, and what somebody wrote is kept where the next change does not reach it.
+            let _ = store::keep_bad(&file(SETTINGS), true);
+            // That copy is another change in this folder, but this text has been seen by then.
+            self.written = now;
+            return self.say(Icon::Settings, t("Los ajustes tienen un error", "The settings have a mistake"));
+        };
+        self.writes.clear();
+        let before = std::mem::replace(&mut self.m.settings, new);
         self.written = now;
         if self.m.settings != before {
             self.apply(&before);
@@ -1108,10 +1166,12 @@ impl App {
                 self.after(Tick::Minute, 0);
                 self.later(Tick::Limits, 8000);
                 let _ = self.to.net.send(net::Cmd::Refresh);
+                keys::renew();
             }
             Ev::Visible(on) => {
                 self.visible = on;
                 if on {
+                    keys::renew();
                     self.after(Tick::Display, 1500);
                     for t in [Tick::Look, Tick::Minute, Tick::Stats, Tick::Second, Tick::Agents, Tick::Custom] {
                         self.later(t, 0);
@@ -1134,6 +1194,7 @@ impl App {
                 self.writer.finish();
             }
             Ev::Call(Call::Quit) => self.quit = true,
+            Ev::Aside => (self.aside, self.quit) = (true, true),
             Ev::Call(Call::Show) => self.open(Panel::Start, self.here()),
             e => self.input(e),
         }
@@ -1211,7 +1272,7 @@ impl App {
             Msg::Shot(s) => self.taken(s),
             Msg::Words(s) => self.words(s),
             Msg::Code(s) => self.code(s),
-            Msg::Filmed(f) => self.filmed(f),
+            Msg::Filmed(n, f) => self.filmed(n, f),
             Msg::Key(k) => return self.key_of_windows(k),
             Msg::Beat(l) => {
                 return self.screens.iter().for_each(|s| {
@@ -1274,7 +1335,11 @@ impl App {
                 self.veils();
             }
             Msg::Notes(notify::Event::Denied) => self.m.notes.denied = true,
-            Msg::Notes(notify::Event::All(all, fresh)) => {
+            Msg::Notes(notify::Event::All(mut all, fresh)) => {
+                // Windows knows nothing of what the icons say, so its list is without that.
+                let own = self.m.notes.all.iter().map(|n| &n.note).filter(|n| n.id > BALLOONS && !all.iter().any(|a| a.id == n.id));
+                let own: Vec<_> = own.cloned().collect();
+                all.extend(own);
                 self.m.notes.denied = false;
                 let n = &self.m.settings.notices;
                 let quiet = n.do_not_disturb || n.alerts == Alerts::Dot;
@@ -1608,7 +1673,7 @@ impl App {
             return self.open_file(smoothly_core::update::page());
         }
         match update::apply() {
-            Some(exe) => (self.next, self.quit) = (Some(exe), true),
+            Some(new) => (self.next, self.quit) = (Some(new), true),
             None => self.say(Icon::Offline, t("No se pudo actualizar", "The update did not work")),
         }
     }
@@ -1634,6 +1699,8 @@ impl App {
             Some((_, old)) => self.closed(old),
             None => self.remember(),
         }
+        // Its menu would take the keys that are meant for the panel.
+        self.shown.menu = None;
         self.shown.previews = None;
         self.wanted = None;
         self.focus = None;

@@ -118,8 +118,15 @@ pub fn panel(cx: Cx) -> Page {
     let mut y = super::title(&mut page, t("Asistentes de IA", "AI assistants").into(), Some(Tab::Islands));
     let away = cx.m.now - cx.m.utc;
     let all = cx.m.ai.told(cx.m.utc);
-    for s in all.iter().take(3).cloned() {
+    let agents: Vec<&Agent> = cx.m.ai.agents.iter().filter(|a| a.phase != Phase::Idle).take(3).collect();
+    // The bar takes some of the screen. On a low one there is no room for all of them, but always for one of each.
+    let end = cx.tall - 82.0;
+    let below = if agents.is_empty() { 0.0 } else { 96.0 };
+    for (n, s) in all.iter().take(3).cloned().enumerate() {
         let h = if s.week.is_some() { LIMITS } else { LIMITS - 39.0 };
+        if n > 0 && y + h > end - below {
+            break;
+        }
         let week = s.week.map(|(left, at)| (left, if at > 0 { until(at + away, cx.m.now) } else { String::new() }));
         let renews = s.renews.map(lang::span);
         let wide = renews.as_ref().map_or(0.0, |r| cx.wide(&format!("{} {r}", t("Se renueva en", "Starts over in")), 13.0, 400));
@@ -167,11 +174,13 @@ pub fn panel(cx: Cx) -> Page {
         y += 86.0;
     }
     y -= 8.0;
-    let agents: Vec<&Agent> = cx.m.ai.agents.iter().filter(|a| a.phase != Phase::Idle).take(3).collect();
     if !agents.is_empty() {
         y = page.rule(y);
         y = super::heading(&mut page, y, t("Agentes", "Agents"));
-        for a in agents {
+        for (n, a) in agents.into_iter().enumerate() {
+            if n > 0 && y + 46.0 > end {
+                break;
+            }
             let (id, title, phase) = (a.id.clone(), if a.title.is_empty() { a.project.clone() } else { a.title.clone() }, a.phase);
             let below = if a.project.is_empty() || a.project == title { wants(phase).to_string() } else { format!("{}, {}", wants(phase), a.project) };
             let over = cx.over(&Act::Agent(id.clone()));

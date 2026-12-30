@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
@@ -61,7 +61,8 @@ pub enum Msg {
     /// What a code on the screen says.
     Code(Option<String>),
     /// Where the film is, if there is one.
-    Filmed(Option<PathBuf>),
+    /// Which one, by its number, and where it is.
+    Filmed(u32, Option<PathBuf>),
     /// How far a new version has come, and whether somebody asked for it.
     Update(smoothly_core::update::State, bool),
     /// Something nobody waits for.
@@ -156,12 +157,19 @@ pub fn stats(link: &Link) -> Sender<Wish> {
     let (tx, rx) = channel::<Wish>();
     link.job("stats", move |link| {
         let mut s = os::stats::Sampler::default();
-        let mut g = None;
+        /// So often another look is taken at which card there is, if nothing is heard of the one that was there.
+        const AGAIN: Duration = Duration::from_secs(60);
+        let mut g: Option<os::gpu::Meter> = None;
+        let mut looked: Option<Instant> = None;
         while let Ok(first) = rx.recv() {
             let Wish { top, vram, disks } = rx.try_iter().last().unwrap_or(first);
             os::util::shield((), || {
                 let now = s.sample(disks, disks);
-                let gpu = g.get_or_insert_with(os::gpu::Meter::new).as_mut().map(|m| m.read(vram));
+                if g.as_ref().is_none_or(|m| m.unknown) && looked.is_none_or(|t| t.elapsed() > AGAIN) {
+                    looked = Some(Instant::now());
+                    g = os::gpu::Meter::new();
+                }
+                let gpu = g.as_mut().map(|m| m.read(vram));
                 let list = if top {
                     Some(s.top(5, true))
                 } else {

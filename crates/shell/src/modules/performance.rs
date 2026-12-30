@@ -336,22 +336,28 @@ pub fn panel(cx: Cx) -> Page {
         pin(ui, s, on);
     };
     let mut y = super::title(&mut page, t("Rendimiento", "Performance").into(), Some(Tab::Bar));
+    // On a low screen all of it has to do with less.
+    let low = cx.tall < 700.0;
+    let less = if low { 26.0 } else { 0.0 };
 
     let (cpu, shown) = (m.cpu(), on(Stat::Cpu));
-    page.part(rect(10.0, y, W, 130.0), (n, cpu, shown), move |ui| head(ui, Stat::Cpu, shown, t("Procesador", "Processor"), &format!("{n} {}", t("hilos", "threads")), &percent(cpu), hot(cpu)));
+    page.part(rect(10.0, y, W, 130.0 - less), (n, cpu, shown), move |ui| head(ui, Stat::Cpu, shown, t("Procesador", "Processor"), &format!("{n} {}", t("hilos", "threads")), &percent(cpu), hot(cpu)));
     let bars = m.stats.threads.iter().map(|v| (*v, *v >= 0.85)).collect::<Vec<_>>();
     let gap = if n > 24 { 2.0 } else { 4.0 };
-    page.live.push((rect(10.0 + LEFT, y + 58.0, W - 2.0 * LEFT, 58.0), Live::Columns { values: bars, gap, radius: cx.t().r.floor, least: 3.0 }));
-    y += 138.0;
+    page.live.push((rect(10.0 + LEFT, y + 58.0, W - 2.0 * LEFT, 58.0 - less), Live::Columns { values: bars, gap, radius: cx.t().r.floor, least: 3.0 }));
+    y += 138.0 - less;
 
     let (gpu, shown) = (m.graphics(), on(Stat::Gpu));
     let past: Vec<f32> = m.last(PAST).into_iter().map(lift).collect();
-    page.part(rect(10.0, y, W, 94.0), (past.iter().map(|v| (v * 200.0) as i32).collect::<Vec<_>>(), gpu, shown), move |ui| {
+    page.part(rect(10.0, y, W, if low { 50.0 } else { 94.0 }), (past.iter().map(|v| (v * 200.0) as i32).collect::<Vec<_>>(), gpu, shown), move |ui| {
         head(ui, Stat::Gpu, shown, t("Gráfica", "Graphics"), t("Último minuto", "Last minute"), &percent(gpu), hot(gpu));
         let (a, th, past) = (ui.area(), ui.t, &past);
+        if low {
+            return;
+        }
         ui.p.round_clip(a.inset(1.0, 1.0), th.r.card - 1.0, |p| line(p, rect(1.0, 54.0, a.w - 2.0, 34.0), past, 1.6, if hot(gpu) { th.warn } else { th.accent }, 0.2));
     });
-    y += 102.0;
+    y += if low { 58.0 } else { 102.0 };
 
     let heat = m.gpu.heat;
     let memory = m.gpu.memory.map(|(used, all)| format!("{:.1} {} {:.0} GB", gigabytes(used), t("de", "of"), gigabytes(all)));
@@ -404,6 +410,10 @@ pub fn panel(cx: Cx) -> Page {
         }
     });
     y += 170.0;
+    if low {
+        page.h = y + 2.0;
+        return page;
+    }
     let hint = t("El pin muestra ese dato en la barra", "The pin shows that number on the bar");
     page.part(rect(16.0, y, 316.0, 18.0), hint, move |ui| ui.text(hint, ui.area(), TextStyle::new(12.0, 400, ui.t.dim).center()));
     page.h = y + 27.0;

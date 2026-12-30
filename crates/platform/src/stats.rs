@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::Networking::WinSock::{AF_INET6, SOCKADDR, SOCKADDR_IN6};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Ioctl::*;
@@ -220,7 +221,12 @@ fn traffic() -> Option<Count> {
         // Only the interface that leads to the internet; virtual ones would count twice.
         let mut i = 0u32;
         if GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut i) != 0 {
-            return None;
+            // Some networks have the new addresses alone.
+            let mut to = SOCKADDR_IN6 { sin6_family: AF_INET6, ..Default::default() };
+            to.sin6_addr.u.Byte = std::net::Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111).octets();
+            if GetBestInterfaceEx(&to as *const _ as *const SOCKADDR, &mut i) != 0 {
+                return None;
+            }
         }
         let mut row = MIB_IF_ROW2 { InterfaceIndex: i, ..Default::default() };
         GetIfEntry2(&mut row).is_ok().then_some(Count { adapter: i, down: row.InOctets, up: row.OutOctets })

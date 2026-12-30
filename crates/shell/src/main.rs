@@ -126,8 +126,8 @@ fn run(how: app::Run) -> Result<()> {
     if !how.trial {
         // What came while the last one ran takes its place now, before there is anything to be seen.
         let auto = smoothly_core::settings::Settings::parse(&app::settings()).updates.auto;
-        if let Some(exe) = auto.then(update::apply).flatten() {
-            return Command::new(exe).spawn().map(drop).map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string()));
+        if auto.then(update::apply).flatten().is_some_and(|new| update::launch(&new)) {
+            return Ok(());
         }
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);
@@ -142,12 +142,18 @@ fn run(how: app::Run) -> Result<()> {
         let _queue = prepare()?;
         let mut a = app::App::new(how)?;
         a.main_loop();
-        Result::Ok(a.next.take())
+        Result::Ok((a.next.take(), a.aside))
     });
     match done {
-        Ok(Ok(next)) => {
+        Ok(Ok((next, aside))) => {
             // It waits until this one is gone.
-            next.into_iter().for_each(|exe| drop(Command::new(exe).spawn()));
+            if let Some(new) = next.filter(|new| !update::launch(new)) {
+                // The version before is in its place again.
+                let _ = Command::new(new.0).spawn();
+            }
+            if aside {
+                std::process::exit(guard::ASIDE as i32);
+            }
             return Ok(());
         }
         // At logon Windows may not be ready for us yet.

@@ -296,7 +296,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         loop {
             let current = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
             let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
-            if open.as_ref().map_or("", |o| o.2.as_str()) != id {
+            // After the sound service was started anew the device has the same name, but what was opened on it is dead.
+            let dead = open.as_ref().is_some_and(|o| o.1.GetMasterVolumeLevelScalar().is_err());
+            if dead || open.as_ref().map_or("", |o| o.2.as_str()) != id {
                 if let Some(o) = open.take() {
                     let _ = o.1.UnregisterControlChangeNotify(&on_volume);
                 }

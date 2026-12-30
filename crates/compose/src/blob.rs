@@ -26,6 +26,8 @@ pub struct Form {
     pub bar: Rect,
     /// How far the open card reaches past the pill on each side.
     pub wide: f32,
+    /// How far the open card is moved to the right of the middle of the pill, or to the left. It never leaves the pill.
+    pub lean: f32,
     /// Between the pill and the card.
     pub gap: f32,
     pub pill_radius: f32,
@@ -55,9 +57,11 @@ impl Form {
         let rt = (r0 + (self.card_radius - self.pill_radius) * share).max(0.0);
         // Where the card ends. While there is none, right below the upper corners.
         let sill = (self.pill.y - self.gap - inset).max(top + rt);
-        let fillet = (self.gap + inset * 2.0).min(out / 2.0).min(bottom - r0 - sill).max(0.0);
-        let rb = rt.min(out - fillet).min(sill - top - rt).max(0.0);
-        let (l, r) = (left - out, right + out);
+        let (ol, or) = self.sides(out);
+        let fillet = |out: f32| (self.gap + inset * 2.0).min(out / 2.0).min(bottom - r0 - sill).max(0.0);
+        let corner = |out: f32| rt.min(out - fillet(out)).min(sill - top - rt).max(0.0);
+        let (rl, rr) = (corner(ol), corner(or));
+        let (l, r) = (left - ol, right + or);
         // Next to more glass the card has nothing to stand on until it is there: it starts out flat.
         let (more_left, more_right) = (start < left, end > right);
         let least = |more: bool, q: f32| if more { q.min(up / 2.0) } else { q };
@@ -66,7 +70,7 @@ impl Form {
         let foot = |more: bool| if more { (self.gap + inset * 2.0).min((shelf - sill).max(0.0)) } else { 0.0 };
         // Both hollows of the neck share the gap.
         let (fl, fr) = (foot(more_left) / 2.0, foot(more_right) / 2.0);
-        let (hl, hr) = (if more_left { fillet.min(fl) } else { fillet }, if more_right { fillet.min(fr) } else { fillet });
+        let (hl, hr) = (if more_left { fillet(ol).min(fl) } else { fillet(ol) }, if more_right { fillet(or).min(fr) } else { fillet(or) });
         let down = |p: Path| {
             let p = p.line_to(right + hr, sill).quarter(right, sill + hr, false);
             if more_right {
@@ -85,9 +89,14 @@ impl Form {
             };
             p.line_to(left, sill + hl).quarter(left - hl, sill, false)
         };
-        let p = Path::new().move_to(l + tl, top).line_to(r - tr, top).quarter(r, top + tr, true).line_to(r, sill - rb).quarter(r - rb, sill, true);
+        let p = Path::new().move_to(l + tl, top).line_to(r - tr, top).quarter(r, top + tr, true).line_to(r, sill - rr).quarter(r - rr, sill, true);
         let p = down(p).line_to(end, bottom - r0).quarter(end - r0, bottom, true).line_to(start + r0, bottom).quarter(start, bottom - r0, true);
-        up_again(p).line_to(l + rb, sill).quarter(l, sill - rb, true).line_to(l, top + tl).quarter(l + tl, top, true).close()
+        up_again(p).line_to(l + rl, sill).quarter(l, sill - rl, true).line_to(l, top + tl).quarter(l + tl, top, true).close()
+    }
+    /// How far the card reaches past the pill on either side, when it has opened so far.
+    fn sides(&self, out: f32) -> (f32, f32) {
+        let lean = if self.wide > 0.0 { (self.lean / self.wide).clamp(-1.0, 1.0) * out } else { 0.0 };
+        (out - lean, out + lean)
     }
     fn shadow_boxes(&self, p: Pose) -> [(Rect, f32); 2] {
         let card = self.card(p);
@@ -108,6 +117,7 @@ impl Form {
             pill,
             bar: rect(x, bar.y, right - x, bar.h),
             wide: one(self.wide, to.wide),
+            lean: self.lean + (to.lean - self.lean) * t,
             gap: one(self.gap, to.gap),
             pill_radius: one(self.pill_radius, to.pill_radius),
             card_radius: one(self.card_radius, to.card_radius),
@@ -115,7 +125,7 @@ impl Form {
     }
     fn card(&self, p: Pose) -> Rect {
         let h = (p.up - self.gap).max(0.0);
-        rect(self.pill.x - p.out, self.pill.y - self.gap - h, self.pill.w + 2.0 * p.out, h)
+        rect(self.pill.x - self.sides(p.out).0, self.pill.y - self.gap - h, self.pill.w + 2.0 * p.out, h)
     }
 }
 
@@ -357,8 +367,9 @@ impl Blob {
         let up = f.pill.h * 15.0;
         // A spring goes a little too far, and other islands come and go.
         let spare = f.pill.h;
-        let left = (f.pill.x - f.wide * 1.2).min(f.bar.x - spare);
-        let right = (f.pill.right() + f.wide * 1.2).max(f.bar.right() + spare);
+        let most = f.wide * 1.2 + f.lean.abs() * 1.2;
+        let left = (f.pill.x - most).min(f.bar.x - spare);
+        let right = (f.pill.right() + most).max(f.bar.right() + spare);
         rect(left, f.pill.y - up, right - left, f.pill.h + up)
     }
     fn now(&self) -> (Moment, Form) {
@@ -462,7 +473,7 @@ mod tests {
     use super::*;
     use crate::path::Step;
 
-    const FORM: Form = Form { pill: rect(76.0, 256.0, 248.0, 48.0), bar: rect(76.0, 256.0, 248.0, 48.0), wide: 76.0, gap: 8.0, pill_radius: 24.0, card_radius: 24.0 };
+    const FORM: Form = Form { pill: rect(76.0, 256.0, 248.0, 48.0), bar: rect(76.0, 256.0, 248.0, 48.0), wide: 76.0, lean: 0.0, gap: 8.0, pill_radius: 24.0, card_radius: 24.0 };
 
     fn shape(p: &Path) -> Vec<std::mem::Discriminant<Step>> {
         p.steps.iter().map(std::mem::discriminant).collect()
@@ -502,6 +513,22 @@ mod tests {
                     assert!((b.x - x).abs() < 0.01 && (b.right() - right).abs() < 0.01 && (b.y - c.y).abs() < 0.01 && (b.bottom() - bar.bottom()).abs() < 0.01, "{p:?} {b:?}");
                 }
             }
+        }
+    }
+    #[test]
+    fn a_card_at_the_end_of_the_screen_leans_the_other_way() {
+        let rest = shape(&FORM.outline(Pose::default(), 0.0));
+        for lean in [-76.0, -30.0, 30.0, 76.0] {
+            let f = Form { lean, ..FORM };
+            for up in 1..40 {
+                for out in 0..20 {
+                    let p = Pose { up: up as f32 * 6.0, out: out as f32 * 4.0 };
+                    let (o, by) = (f.outline(p, 0.0), lean / 76.0 * p.out);
+                    let (b, x, w) = (o.bounds(), 76.0 - p.out + by, 248.0 + 2.0 * p.out);
+                    assert!(shape(&o) == rest && (b.x - x).abs() < 0.01 && (b.w - w).abs() < 0.01, "{p:?} {b:?}");
+                }
+            }
+            assert_eq!(f.card(Pose { up: 100.0, out: 76.0 }).x, lean);
         }
     }
     #[test]

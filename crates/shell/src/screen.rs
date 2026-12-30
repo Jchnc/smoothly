@@ -370,6 +370,8 @@ impl Screen {
         }
         if self.room.gap != m.settings.bar.gap {
             self.room.gap = m.settings.bar.gap;
+            // It is made to fit again once the bar has its new place.
+            self.grow_window();
             if self.strip.is_some() {
                 self.reserve(true);
             }
@@ -391,6 +393,7 @@ impl Screen {
         if self.k != k {
             self.k = k;
             self.stage.k = k;
+            self.grow_window();
             self.room = Room { w: self.m.w as f32 / k, h: (self.m.h - self.lift) as f32 / k, ..self.room };
             self.stage.style = Self::style(&self.stage.gfx, m.settings.look.glass, k)?;
             self.clothe()?;
@@ -489,7 +492,9 @@ impl Screen {
         let here = x >= m.x && y >= m.y && x < m.x + m.w && y < m.y + m.h;
         let bar = around(self.plates.iter().map(|p| p.at));
         let (room, at) = (&self.room, self.point(x, y));
-        here && bar.is_some_and(|b| place::near(room.flat(b), self.tucked.then_some(room.turned().1 - reach), room.flat_point(at), far))
+        // Whoever is at what came out of it is still there.
+        let at_card = || self.blobs().any(|p| p.card_at.w > 0.0 && p.card_at.inset(-24.0, -24.0).contains(at.0, at.1));
+        here && (!self.tucked && at_card() || bar.is_some_and(|b| place::near(room.flat(b), self.tucked.then_some(room.turned().1 - reach), room.flat_point(at), far)))
     }
     /// Let only so much light through, from 0 to 1.
     pub fn veil(&mut self, light: f32) {
@@ -1342,9 +1347,13 @@ pub fn shape(window: (f32, (f32, f32)), bar: &Bar, (on, plate): (&[Island], Rect
     };
     let f = place::form(pill, whole, card.map(f32::round), (room.gap * k).round(), cx.t());
     let wide = if card.is_none() { last.map_or(0.0, |l| l.wide) } else { f.wide.round() };
+    let lean = match card {
+        Some(w) => (place::lean(room, room.flat(from.and_then(|i| root(bar, i)).unwrap_or(plate)), w / k) * k).round().clamp(-wide, wide),
+        None => last.map_or(0.0, |l| l.lean),
+    };
     // More of the island has the corners of the island, and a card those of a card.
     let card_radius = if told.is_some_and(|t| !t.1.neck) { f.pill_radius } else { f.card_radius };
-    Form { wide, pill_radius: f.pill_radius * k, card_radius: card_radius * k, ..f }
+    Form { wide, lean, pill_radius: f.pill_radius * k, card_radius: card_radius * k, ..f }
 }
 /// What comes out of the glass with these islands. The music goes first, because it has the more urgent things to say.
 pub fn tongue<'a>(cx: Cx<'a>, bar: &Bar, on: &[Island]) -> Option<(Island, Tongue<'a>)> {

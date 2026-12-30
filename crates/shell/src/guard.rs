@@ -11,6 +11,9 @@ use windows::Win32::System::Threading::*;
 /// What a program that has panicked ends with.
 pub const PANIC: u32 = 101;
 
+/// What a program ends with that was asked to make way for an installer. It is back a little later.
+pub const ASIDE: u32 = 102;
+
 /// Tells a copy that is started after a crash how many there were in a row.
 const CRASHES: &str = "SMOOTHLY_CRASHES";
 
@@ -41,6 +44,9 @@ pub fn detach(pid: u32, trial: bool) {
 /// that makes, and how long to wait. After the sixth the taskbar stays with Windows.
 fn again(code: u32, lived: Duration, before: u32) -> Option<(u32, Duration)> {
     const WAITS: [u64; 6] = [0, 1, 3, 10, 30, 60];
+    if code == ASIDE {
+        return Some((before, Duration::from_secs(60)));
+    }
     let crashed = code == PANIC || code >= 0xC000_0000;
     let row = if lived < Duration::from_secs(10 * 60) { before + 1 } else { 1 };
     let wait = WAITS.get(row as usize - 1).filter(|_| crashed)?;
@@ -169,6 +175,10 @@ mod tests {
             assert!(again(PANIC, lived, 0).is_some() && again(0xC000_0005, lived, 0).is_some());
             assert!(again(0, lived, 0).is_none() && again(1, lived, 0).is_none(), "ended by somebody");
         }
+    }
+    #[test]
+    fn it_makes_way_for_an_installer_and_comes_back() {
+        assert_eq!(again(ASIDE, Duration::from_secs(5), 2), Some((2, Duration::from_secs(60))));
     }
     #[test]
     fn whoever_keeps_crashing_leaves_the_taskbar_to_windows() {

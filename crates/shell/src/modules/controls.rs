@@ -164,6 +164,9 @@ fn screens<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
             let share = (a / (a + b)).clamp(0.4, 0.6);
             let widths = [(318.0 * share).round(), 318.0 - (318.0 * share).round()];
             let heights = [0, 1].map(|i| (widths[i] * (s[i].at.h / s[i].at.w).min(0.72)).round());
+            // A low screen has no room for large ones.
+            let less = if cx.tall < 700.0 { (72.0 / heights[0].max(heights[1])).min(1.0) } else { 1.0 };
+            let heights = heights.map(|h| (h * less).round());
             let base = y + heights[0].max(heights[1]);
             let mut x = 10.0;
             for (i, one) in s.iter().cloned().enumerate() {
@@ -490,7 +493,9 @@ pub fn panel(cx: Cx) -> Page {
         ui.quiet(rect(0.0, 0.0, 46.0, 46.0), Act::Mute, t("Silenciar", "Mute"));
     });
     let mut y = sound(cx, &mut page, y + 54.0);
-    if !m.screens.is_empty() {
+    // What is unfolded needs that place on a low screen.
+    let unfolded = m.fold.is_some_and(|f| f != Fold::Timer) && cx.tall < if m.screens.len() > 2 { 850.0 } else { 780.0 };
+    if !m.screens.is_empty() && !unfolded {
         y = page.rule(y);
         y = super::heading(&mut page, y, t("Brillo", "Brightness"));
         y = screens(cx, &mut page, y);

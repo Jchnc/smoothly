@@ -73,6 +73,7 @@ const STEPS: &[Step] = &[
         &[60, 160, 700],
     ),
     ("volume", |m, _| m.pill.flash = Some(Flash::Volume), &[300]),
+    ("app-volume", |m, _| m.pill.flash = Some(Flash::App("C:\\Discord.exe".into(), 0.45)), &[60, 400]),
     (
         "app-in-front",
         |m, _| {

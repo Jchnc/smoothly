@@ -412,6 +412,25 @@ impl Default for Keys {
     }
 }
 
+/// Whose volume the wheel over the music changes. With Ctrl it is the other one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Turns {
+    #[default]
+    All,
+    /// The app that plays.
+    Playing,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Volume {
+    #[serde(deserialize_with = "lenient")]
+    pub wheel: Turns,
+    /// The output that is made louder or softer, by its id in Windows. Empty: the one that is heard.
+    #[serde(deserialize_with = "lenient")]
+    pub output: String,
+}
+
 /// Something that takes a while.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -619,6 +638,8 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub keys: Keys,
     #[serde(deserialize_with = "lenient")]
+    pub volume: Volume,
+    #[serde(deserialize_with = "lenient")]
     pub tasks: Tasks,
     #[serde(deserialize_with = "lenient")]
     pub cover: Cover,
@@ -797,6 +818,13 @@ mod tests {
         assert_eq!(Settings::understood(""), Some(Settings::default()));
         // One value that makes no sense is no reason to lose the others.
         assert_eq!(Settings::understood("[look]\nradius = 12.0\nglass = \"foam\"").unwrap().look.radius, 12.0);
+    }
+    #[test]
+    fn the_wheel_is_for_the_whole_pc_unless_somebody_wants_otherwise() {
+        assert_eq!(Settings::default().volume.wheel, Turns::All);
+        let s = Settings::parse("[volume]\nwheel = \"playing\"\noutput = 3");
+        assert_eq!(s.volume, Volume { wheel: Turns::Playing, output: String::new() });
+        assert_eq!(Settings::parse(&s.text()), s);
     }
     #[test]
     fn nothing_written_is_the_design() {

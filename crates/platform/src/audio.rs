@@ -1,6 +1,6 @@
 //! Volume, outputs, per-app volume, and the live levels behind the music animation.
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
-use crate::util::{process_path, take};
+use crate::util::{file_stem, process_path, take};
 use crate::Post;
 use smoothly_core::hush::{out, Hush};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -37,6 +37,9 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// Counts what `Cmd::App` has done, and says which program it was for and how loud that is now. No program: it was
+    /// for the whole PC.
+    pub turned: (u32, Option<(String, f32)>),
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -44,6 +47,15 @@ pub enum Cmd {
     Volume(f32),
     /// Change by hundredths.
     Step(i32),
+    /// The same for the player with that name in the media controls. `exes`: programs that may be behind the name.
+    /// Where it cannot be told which one it is, for the whole PC.
+    App {
+        app: String,
+        exes: Vec<String>,
+        by: i32,
+    },
+    /// The output whose volume is meant. Empty: the one that is heard, see `heard`.
+    Control(String),
     ToggleMute,
     Device(String),
     Session(String, f32),
@@ -191,9 +203,14 @@ fn controls_of(m: &IAudioSessionManager2) -> Result<Vec<Control>> {
         Ok(out)
     }
 }
+/// The part of Windows that mixes the sound. It has a session of its own where a virtual output is passed on to a real one.
+fn is_engine(exe: &str) -> bool {
+    file_stem(exe).eq_ignore_ascii_case("audiodg")
+}
 fn sessions(all: Vec<Control>) -> Vec<Session> {
     let mut out: Vec<Session> = vec![];
-    for (c, v, exe) in all {
+    // Nobody knows the engine as a program.
+    for (c, v, exe) in all.into_iter().filter(|c| !is_engine(&c.2)) {
         unsafe {
             let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
             match out.iter_mut().find(|o| o.exe == s.exe) {
@@ -204,6 +221,66 @@ fn sessions(all: Vec<Control>) -> Vec<Session> {
     }
     out.sort_by_key(|s| (s.exe.is_empty(), !s.playing, s.exe.to_lowercase()));
     out
+}
+
+/// Whether an output only passes on what it gets. SteelSeries Sonar makes one of these the output of Windows, mixes what
+/// comes in, and has the engine play it on the headphones. The volume of Windows then turns the wrong one.
+fn is_virtual(name: &str) -> bool {
+    name.to_lowercase().contains("sonar")
+}
+/// An output, as far as it matters for where the sound ends up.
+struct Way {
+    id: String,
+    passes_on: bool,
+    /// What the engine itself plays there: nothing, something at times, something now.
+    engine: u8,
+    peak: f32,
+}
+/// The output whose volume makes a difference to who listens: the `chosen` one if it is there, or else the `usual` one,
+/// unless that passes everything on. Between two sounds there is nothing to go by, so `last` still counts.
+fn heard(chosen: &str, usual: &str, last: &str, ways: &[Way]) -> String {
+    let there = |id: &str| ways.iter().find(|w| w.id == id);
+    if there(chosen).is_some() {
+        return chosen.into();
+    }
+    if !there(usual).is_some_and(|w| w.passes_on) {
+        return usual.into();
+    }
+    let ends = ways.iter().filter(|w| !w.passes_on && w.engine > 0);
+    let best = ends.max_by(|a, b| (a.engine, a.id == last).cmp(&(b.engine, b.id == last)).then(a.peak.total_cmp(&b.peak)));
+    best.or(there(last).filter(|w| !w.passes_on)).map_or(usual, |w| &w.id).into()
+}
+/// All outputs. What is played on them takes a moment to find out, and is only looked at if it is needed.
+fn ways(e: &IMMDeviceEnumerator, all: &[Device], usual: &str) -> Vec<Way> {
+    let deep = all.iter().any(|d| d.id == usual && is_virtual(&d.name));
+    let way = |d: &Device| {
+        let (passes_on, mut engine, mut loud) = (is_virtual(&d.name), 0, 0.0);
+        if deep && !passes_on {
+            if let Ok(o) = unsafe { e.GetDevice(&HSTRING::from(&d.id)) } {
+                let its = controls_on(&o).into_iter().filter(|c| is_engine(&c.2));
+                engine = its.map(|c| if unsafe { c.0.GetState() }.is_ok_and(|s| s == AudioSessionStateActive) { 2 } else { 1 }).max().unwrap_or(0);
+                loud = peak(&o);
+            }
+        }
+        Way { id: d.id.clone(), passes_on, engine, peak: loud }
+    };
+    all.iter().map(way).collect()
+}
+
+/// Whether the name a player has in the media controls speaks of this program.
+fn speaks_of(app: &str, exe: &str) -> bool {
+    let stem = file_stem(exe).to_lowercase();
+    stem.len() > 2 && app.to_lowercase().contains(&stem)
+}
+/// Which program makes the sound of a player: one of `exes`, or one its name speaks of, or the only one that makes any.
+fn maker<'a>(app: &str, exes: &[String], all: &'a [Session]) -> Option<&'a str> {
+    let all: Vec<&Session> = all.iter().filter(|s| !s.exe.is_empty()).collect();
+    let mut playing = all.iter().filter(|s| s.playing);
+    let known = |s: &Session| exes.iter().any(|e| e.eq_ignore_ascii_case(&s.exe));
+    let named = |s: &Session| speaks_of(app, &s.exe);
+    let one = playing.clone().find(|s| known(s)).or_else(|| playing.clone().find(|s| named(s))).or_else(|| all.iter().find(|s| known(s)));
+    let only = || playing.next().filter(|_| playing.next().is_none());
+    one.or_else(only).map(|s| s.exe.as_str())
 }
 
 /// Tracks which programs use a microphone.
@@ -272,6 +349,10 @@ pub fn chime() {
     let _ = unsafe { PlaySoundW(w!("SystemDefault"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT) };
 }
 
+/// So many hundredths louder or softer.
+fn stepped(now: f32, by: i32) -> f32 {
+    (((now * 100.0).round() + by as f32) / 100.0).clamp(0.0, 1.0)
+}
 pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
@@ -284,7 +365,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let on_volume: IAudioEndpointVolumeCallback = refresh().into();
         let on_device: IMMNotificationClient = refresh().into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
-        let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
+        let mut open: Option<(IAudioEndpointVolume, String)> = None;
+        // Whose volume it is, as far as somebody has chosen; which one it was last; and what became of `Cmd::App`.
+        let (mut chosen, mut whose, mut turned) = (String::new(), String::new(), (0, None));
         let mut last = Sound::default();
         let mut watch = false;
         let mut listen = false;
@@ -294,32 +377,56 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
         loop {
-            let current = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
-            let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
+            if let Cmd::Control(c) = &next {
+                chosen = c.clone();
+            }
+            let id = e.GetDefaultAudioEndpoint(eRender, eMultimedia).and_then(|d| d.GetId()).map(take).unwrap_or_default();
+            let outputs = devices(&e).unwrap_or_default();
+            whose = heard(&chosen, &id, &whose, &ways(&e, &outputs, &id));
             // After the sound service was started anew the device has the same name, but what was opened on it is dead.
-            let dead = open.as_ref().is_some_and(|o| o.1.GetMasterVolumeLevelScalar().is_err());
-            if dead || open.as_ref().map_or("", |o| o.2.as_str()) != id {
+            let dead = open.as_ref().is_some_and(|o| o.0.GetMasterVolumeLevelScalar().is_err());
+            if dead || open.as_ref().map_or("", |o| o.1.as_str()) != whose {
                 if let Some(o) = open.take() {
-                    let _ = o.1.UnregisterControlChangeNotify(&on_volume);
+                    let _ = o.0.UnregisterControlChangeNotify(&on_volume);
                 }
-                if let Some(d) = current {
-                    if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
-                        let _ = v.RegisterControlChangeNotify(&on_volume);
-                        open = Some((d, v, id.clone()));
-                    }
+                let of = |id: &str| e.GetDevice(&HSTRING::from(id)).and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None));
+                if let Some(v) = Some(&whose).filter(|w| !w.is_empty()).and_then(|w| of(w).ok()) {
+                    let _ = v.RegisterControlChangeNotify(&on_volume);
+                    open = Some((v, whose.clone()));
                 }
             }
-            if let Some((_, v, _)) = &open {
+            if let Some((v, _)) = &open {
+                let step = |n: i32| {
+                    let x = stepped(v.GetMasterVolumeLevelScalar().unwrap_or(0.0), n);
+                    let _ = v.SetMasterVolumeLevelScalar(x, std::ptr::null());
+                    let _ = v.SetMute(x <= 0.001, std::ptr::null());
+                };
                 match &next {
                     Cmd::Volume(x) => {
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
                         let _ = v.SetMute(*x <= 0.001, std::ptr::null());
                     }
-                    Cmd::Step(n) => {
-                        let now = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
-                        let x = ((now * 100.0).round() + *n as f32) / 100.0;
-                        let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
-                        let _ = v.SetMute(x <= 0.001, std::ptr::null());
+                    Cmd::Step(n) => step(*n),
+                    Cmd::App { app, exes, by } => {
+                        let all = controls(&e, &id);
+                        let exe = maker(app, exes, &sessions(all.clone())).map(String::from);
+                        turned = (
+                            turned.0 + 1,
+                            exe.map(|exe| {
+                                let its: Vec<_> = all.iter().filter(|c| c.2 == exe).collect();
+                                // A program may have several, and what counts is the one that can be heard.
+                                let first = its.iter().find(|c| c.0.GetState().is_ok_and(|s| s == AudioSessionStateActive)).or(its.first());
+                                let x = stepped(first.and_then(|c| c.1.GetMasterVolume().ok()).unwrap_or(1.0), *by);
+                                for (_, s, _) in its {
+                                    let _ = s.SetMasterVolume(x, std::ptr::null());
+                                    let _ = s.SetMute(false, std::ptr::null());
+                                }
+                                (exe, x)
+                            }),
+                        );
+                        if turned.1.is_none() {
+                            step(*by);
+                        }
                     }
                     Cmd::ToggleMute => {
                         let m = v.GetMute().is_ok_and(|m| m.as_bool());
@@ -372,8 +479,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 }
             }
             let quiet = if listen { out(&muted()) } else { last.quiet };
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), quiet, ..Default::default() };
-            if let Some((_, v, _)) = &open {
+            let mut now = Sound { device: id, devices: outputs, quiet, turned: turned.clone(), ..Default::default() };
+            if let Some((v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
@@ -399,6 +506,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
                     (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
+                    (Cmd::App { app: a, by: x, .. }, Cmd::App { app: b, exes, by: y }) if a == b => next = Cmd::App { app: b.clone(), exes: exes.clone(), by: x + y },
                     _ => {
                         kept = Some(c);
                         break;
@@ -462,12 +570,7 @@ fn peak(d: &IMMDevice) -> f32 {
 }
 /// The player itself, then the usual output with any sound at all, then the loudest.
 fn rank(app: &str, playing: &[Session], peak: f32, usual: bool) -> (bool, bool, f32) {
-    let app = app.to_lowercase();
-    let its = |s: &Session| {
-        let stem = std::path::Path::new(&s.exe).file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        s.playing && stem.len() > 2 && app.contains(&stem)
-    };
-    (playing.iter().any(its), usual && peak > 0.0, peak)
+    (playing.iter().any(|s| s.playing && speaks_of(app, &s.exe)), usual && peak > 0.0, peak)
 }
 
 const N: usize = 1024;
@@ -649,6 +752,86 @@ mod tests {
         let mut d = Dance::default();
         let v = (0..90).filter_map(|_| d.step([-55.0; BANDS])).last().unwrap();
         assert!(v[0] < 0.3, "{v:?}");
+    }
+    #[test]
+    fn the_volume_is_that_of_what_is_heard() {
+        let way = |id: &str, passes_on, engine, peak| Way { id: id.into(), passes_on, engine, peak };
+        let plain = [way("phones", false, 0, 0.5), way("screen", false, 2, 0.9)];
+        assert_eq!(heard("", "phones", "", &plain), "phones", "without Sonar it is what Windows says");
+        assert_eq!(heard("screen", "phones", "", &plain), "screen", "unless somebody chose");
+        assert_eq!(heard("gone", "phones", "", &plain), "phones");
+        let sonar = |phones, screen| [way("game", true, 0, 0.0), way("chat", true, 0, 0.0), way("screen", false, screen, 0.9), way("phones", false, phones, 0.1)];
+        assert_eq!(heard("", "game", "", &sonar(2, 0)), "phones");
+        assert_eq!(heard("", "game", "screen", &sonar(2, 1)), "phones", "what plays now goes first");
+        assert_eq!(heard("", "game", "phones", &sonar(2, 2)), "phones", "no jumping back and forth");
+        assert_eq!(heard("", "game", "phones", &sonar(0, 0)), "phones", "between two sounds");
+        assert_eq!(heard("", "game", "", &sonar(0, 0)), "game", "nothing to go by");
+        assert_eq!(heard("", "game", "gone", &sonar(0, 0)), "game");
+        assert_eq!(heard("", "", "", &[]), "");
+        assert!(is_virtual("SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)") && !is_virtual("Altavoces (Realtek(R) Audio)"));
+        assert!(is_engine(r"C:\Windows\System32\audiodg.exe") && !is_engine("") && !is_engine(r"C:\audiodg\a.exe"));
+    }
+    #[test]
+    fn the_program_behind_a_player_is_found() {
+        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing };
+        let (fox, chat, tune) = (r"C:\Fox\firefox.exe", r"C:\Discord\Discord.exe", r"C:\Spotify\Spotify.exe");
+        let all = [s(chat, true), s(fox, true), s(tune, false), s("", true)];
+        assert_eq!(maker("308046B0AF4A39CB", &[fox.to_uppercase()], &all), Some(fox), "by the program");
+        assert_eq!(maker("Firefox", &[], &all), Some(fox), "by its name");
+        assert_eq!(maker("308046B0AF4A39CB", &[], &all), None, "two could be meant");
+        assert_eq!(maker("308046B0AF4A39CB", &[], &[s(fox, true), s(tune, false), s("", true)]), Some(fox), "it is the only one");
+        assert_eq!(maker("x", &[tune.into()], &all), Some(tune), "silent for a moment");
+        assert_eq!(maker("x", &[], &[]), None);
+    }
+    /// Plays silence, so nothing is to be heard, and changes only the volume of this program.
+    #[test]
+    #[ignore = "needs an output"]
+    fn one_program_gets_softer_and_the_pc_does_not() {
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data".to_vec();
+        wav.extend(80_000u32.to_le_bytes());
+        wav.extend([128u8; 80_000]);
+        let size = wav.len() as u32 - 8;
+        wav[4..8].copy_from_slice(&size.to_le_bytes());
+        unsafe { PlaySoundW(PCWSTR(wav.as_ptr() as _), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) }.unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        let (tx, heard) = channel();
+        let to = start(std::sync::Arc::new(move |s: Sound| drop(tx.send(s))));
+        let next = || heard.recv_timeout(Duration::from_secs(3)).unwrap();
+        let first = next();
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let turn = |by| to.send(Cmd::App { app: "somebody".into(), exes: vec![me.clone()], by }).unwrap();
+        let mut last = 0.0;
+        for (by, n) in [(100, 1), (-30, 2), (100, 3)] {
+            turn(by);
+            let now = std::iter::repeat_with(next).find(|s| s.turned.0 == n).unwrap();
+            let (exe, volume) = now.turned.1.expect("found");
+            assert!(exe.eq_ignore_ascii_case(&me));
+            assert_eq!((now.volume, now.muted), (first.volume, first.muted), "the PC stays as loud as it was");
+            if n == 2 {
+                assert!((volume - 0.7).abs() < 0.01, "{volume}");
+            }
+            last = volume;
+        }
+        assert_eq!(last, 1.0);
+        // Every output can be the one that is meant, and is only looked at here.
+        for d in &first.devices {
+            to.send(Cmd::Control(d.id.clone())).unwrap();
+            let volume = std::iter::from_fn(|| heard.recv_timeout(Duration::from_millis(300)).ok()).last().map(|s| s.volume);
+            println!("{} {volume:?}", d.name);
+        }
+        unsafe {
+            let e = enumerator().unwrap();
+            let mut all = first.devices.clone();
+            all.iter_mut().filter(|d| d.id == first.device).for_each(|d| d.name = "Sonar".into());
+            let at = std::time::Instant::now();
+            let ways = ways(&e, &all, &first.device);
+            println!("{:?}, heard on {}", at.elapsed(), super::heard("", &first.device, "", &ways));
+            let _ = PlaySoundW(PCWSTR::null(), None, SND_FLAGS(0));
+        }
+    }
+    #[test]
+    fn steps_end_at_both_ends() {
+        assert_eq!((stepped(0.456, 2), stepped(0.99, 4), stepped(0.01, -4)), (0.48, 1.0, 0.0));
     }
     #[test]
     fn the_player_decides_which_output() {

@@ -6,7 +6,7 @@ use crate::lang::t;
 use crate::ui::{Live, Page, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
-use smoothly_core::settings::{Alerts, Align, Dock, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tool, Which, Work};
+use smoothly_core::settings::{Alerts, Align, Dock, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tool, Turns, Which, Work};
 use smoothly_core::update::{State, Version};
 use smoothly_core::{rect, Rect};
 
@@ -247,6 +247,16 @@ fn switch_knob(cx: Cx, at: Rect, on: bool) -> (Rect, Live) {
     let well = track(at).offset(at.x, at.y);
     let knob = rect(if on { well.right() - 17.0 } else { well.x + 3.0 }, well.y + 3.0, 14.0, 14.0);
     (knob, Live::Knob { well, radius: r.within(r.pill(10.0), 3.0), on })
+}
+/// The sign of one of several that exclude each other.
+fn mark(ui: &mut Ui, ring: Rect, on: bool) {
+    let r = ui.t.r.pill(9.0);
+    if on {
+        ui.p.fill(ring, r, ui.t.accent);
+        ui.p.fill(ring.inset(5.0, 5.0), (r - 5.0).max(0.0), ui.t.on_accent);
+    } else {
+        ui.p.stroke(ring, r, 1.6, ui.t.dim);
+    }
 }
 /// Two of these side by side.
 fn half(i: usize, y: f32) -> Rect {
@@ -541,6 +551,7 @@ fn effects<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         (Effect::Rest, t("Reposo", "Rest")),
         (Effect::Cover, t("Portada", "Cover")),
         (Effect::Hide, t("Ocultar", "Hide")),
+        (Effect::Sound, t("Volumen", "Volume")),
         (Effect::Tools, t("Herramientas", "Tools")),
     ];
     let names = all.into_iter().map(|(e, name)| (None, name.to_string(), e == m.options.effect, Act::Effect(e))).collect();
@@ -552,6 +563,7 @@ fn effects<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         Effect::Rest => at_rest(cx, page, y),
         Effect::Cover => cover(cx, page, y),
         Effect::Hide => hide(cx, page, y),
+        Effect::Sound => volume(cx, page, y),
         Effect::Tools => tools(cx, page, y),
     }
 }
@@ -619,6 +631,38 @@ fn hide<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let notices = (t("Salir con los avisos", "Come out for notices"), t("Notificaciones y cambios de volumen", "Notifications and changes of the volume"));
     switch(cx, page, row(y), Icon::Bell, notices, h.notices, Act::Choose(Choice::HideNotices));
 }
+/// More than these there is no room for; a file can name any.
+const OUTPUTS: usize = 9;
+fn volume<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
+    let (v, sound) = (&cx.m.settings.volume, &cx.m.controls.sound);
+    let turns = |l, w| (l, v.wheel == w, Choice::Turns(w));
+    y = heading(page, y, t("Al girar la rueda sobre la música", "When the wheel is turned over the music"));
+    let names = (t("Cambia", "It changes"), t("Con Ctrl, lo contrario", "With Ctrl, the opposite"));
+    y = choice(cx, page, y, Icon::Music, names, vec![turns(t("Toda la PC", "The whole PC"), Turns::All), turns(t("Lo que está sonando", "What is playing"), Turns::Playing)]);
+    y = heading(page, y + 8.0, t("El volumen controla", "The volume is that of"));
+    // One that is not there now leaves it to us.
+    let chosen = sound.devices.iter().find(|d| d.id == v.output).map_or("", |d| &d.id);
+    let auto = (String::new(), t("Automático", "Automatic").to_string(), t("Lo que oyes, también con Sonar", "What you hear, with Sonar too").to_string());
+    let outputs = sound.devices.iter().take(OUTPUTS).map(|d| {
+        let (name, of) = super::controls::output_name(&d.name);
+        (d.id.clone(), name, of)
+    });
+    for (i, (id, name, detail)) in std::iter::once(auto).chain(outputs).enumerate() {
+        let on = id == chosen;
+        page.part(half(i, y), (id.clone(), name.clone(), detail.clone(), on), move |ui| {
+            let a = ui.area();
+            ui.card(a);
+            mark(ui, rect(15.0, a.cy() - 9.0, 18.0, 18.0), on);
+            let (w, col) = (a.w - WORDS - 10.0, ui.t);
+            let whole = detail.is_empty();
+            ui.text(&name, if whole { rect(WORDS, 0.0, w, a.h) } else { rect(WORDS, 4.0, w, 17.0) }, TextStyle::new(13.0, 500, col.text));
+            if !whole {
+                ui.text(&detail, rect(WORDS, 21.0, w, 16.0), TextStyle::new(12.0, 400, col.dim));
+            }
+            ui.zone(a, ui.t.r.card, Act::VolumeOf(id.clone()), &name);
+        });
+    }
+}
 /// Which screens something is for.
 fn screens(now: Which, act: fn(Which) -> Choice) -> Vec<(&'static str, bool, Choice)> {
     [(t("Todos", "All"), Which::All), (t("Principal", "Main"), Which::Main), (t("Los demás", "Others"), Which::Others)].map(|(l, w)| (l, now == w, act(w))).to_vec()
@@ -668,14 +712,7 @@ fn notices<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         page.part(row(y), (title, on), move |ui| {
             let (a_, th) = (ui.area(), ui.t);
             ui.card(a_);
-            let ring = rect(15.0, a_.cy() - 9.0, 18.0, 18.0);
-            let r = th.r.pill(9.0);
-            if on {
-                ui.p.fill(ring, r, th.accent);
-                ui.p.fill(ring.inset(5.0, 5.0), (r - 5.0).max(0.0), th.on_accent);
-            } else {
-                ui.p.stroke(ring, r, 1.6, th.dim);
-            }
+            mark(ui, rect(15.0, a_.cy() - 9.0, 18.0, 18.0), on);
             let w = a_.w - WORDS - 12.0;
             ui.text(title, rect(WORDS, 9.0, w, 18.0), TextStyle::new(13.0, 500, th.text));
             ui.text(detail, rect(WORDS, 27.0, w, 16.0), TextStyle::new(12.0, 400, th.dim));

@@ -194,6 +194,7 @@ pub fn model(g: &Gfx, screens: usize) -> Model {
             Session { muted: true, ..quiet(session("Steam", 0.4)) },
             Session { exe: String::new(), ..quiet(session("", 0.5)) },
         ],
+        turned: Default::default(),
     };
     c.net.online = true;
     (c.net.wifi, c.net.bluetooth, c.net.airplane) = (Some(true), Some(true), Some(false));

@@ -304,6 +304,7 @@ impl App {
             files: link::finder(&link),
             loader: Loader::new(&link),
         };
+        let _ = to.audio.send(audio::Cmd::Control(m.settings.volume.output.clone()));
         let mut a = App {
             m,
             run,
@@ -858,6 +859,9 @@ impl App {
         let tasks = now.tasks != before.tasks;
         let hides = now.hide != before.hide;
         let tools = now.tools != before.tools || now.bar.islands != before.bar.islands || now.monitors != before.monitors;
+        if now.volume.output != before.volume.output {
+            let _ = self.to.audio.send(audio::Cmd::Control(now.volume.output.clone()));
+        }
         let custom = now.custom != before.custom || now.bar.islands != before.bar.islands || now.monitors != before.monitors;
         self.dirty = true;
         if look || named || now.clock.place != before.clock.place {
@@ -1301,7 +1305,13 @@ impl App {
                 if self.m.controls.sound == s {
                     return;
                 }
+                let turned = (s.turned.0 != self.m.controls.sound.turned.0).then(|| s.turned.1.clone());
                 self.m.controls.sound = s;
+                match turned {
+                    Some(Some((exe, volume))) => self.show_volume_of(exe, volume),
+                    Some(None) => self.show_volume(),
+                    None => {}
+                }
             }
             Msg::Net(mut n) => {
                 // It was read before the last switch was used.

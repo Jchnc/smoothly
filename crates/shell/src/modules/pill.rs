@@ -18,6 +18,8 @@ const END: f32 = 16.0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Flash {
     Volume,
+    /// Of one program, and how loud it is now.
+    App(String, f32),
     Message(Icon, String),
     /// A picture was taken, so large. It can be drawn on.
     Shot(u32, u32),
@@ -35,6 +37,7 @@ pub struct Pill {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shows {
     Volume,
+    App,
     Message,
     Shot,
     Agent,
@@ -52,6 +55,7 @@ pub fn agent(m: &Model) -> Option<&Agent> {
 pub fn shows(m: &Model) -> Shows {
     match &m.pill.flash {
         Some(Flash::Volume) => return Shows::Volume,
+        Some(Flash::App(..)) => return Shows::App,
         Some(Flash::Message(..)) => return Shows::Message,
         Some(Flash::Shot(..)) => return Shows::Shot,
         None => {}
@@ -76,7 +80,7 @@ fn act(m: &Model, s: Shows) -> Act {
         })
     };
     match s {
-        Shows::Volume => Act::Toggle(Panel::Controls),
+        Shows::Volume | Shows::App => Act::Toggle(Panel::Controls),
         Shows::Shot => Act::Draw,
         Shows::Agent => Act::Toggle(Panel::Ai),
         Shows::Details => agent(m).map_or_else(newest, |a| Act::Agent(a.id.clone())),
@@ -92,7 +96,7 @@ const RING: smoothly_core::Rect = rect(6.2, 6.2, 35.6, 35.6);
 
 /// Whether it says something of its own accord right now.
 fn talks(s: Shows) -> bool {
-    matches!(s, Shows::Volume | Shows::Message | Shows::Shot | Shows::Agent | Shows::Note)
+    matches!(s, Shows::Volume | Shows::App | Shows::Message | Shows::Shot | Shows::Agent | Shows::Note)
 }
 /// What is on it. In a column that is only its sign; the words come out of it, see `tongue`.
 /// `w` is all the room there is: less than usual when there is something beside it.
@@ -158,7 +162,7 @@ fn whole<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
     let open = cx.open(Panel::Music);
     let inner = w - 12.0;
     let name = match s {
-        Shows::Volume => t("Volumen", "Volume"),
+        Shows::Volume | Shows::App => t("Volumen", "Volume"),
         Shows::Shot => t("Dibujar encima", "Draw on it"),
         Shows::Agent => t("Un agente te espera", "An agent waits for you"),
         Shows::Note | Shows::Details => t("Notificación", "Notification"),
@@ -204,6 +208,26 @@ fn whole<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
                 let a = ui.area();
                 ui.text(&n.to_string(), rect(a.w - 28.0, 0.0, 28.0, a.h), TextStyle::new(13.0, 500, ui.t.text).right());
             });
+        }
+        Shows::App => {
+            if let Some(Flash::App(exe, v)) = &m.pill.flash {
+                let ((art, name), v) = (super::controls::program(cx, exe), *v);
+                let n = (v * 100.0).round() as i32;
+                page.part(rect(6.0, 6.0, 36.0, 36.0), (art.key(), n == 0), move |ui| {
+                    ui.p.fill(ui.area(), ui.t.r.button, ui.t.fill);
+                    match n {
+                        0 => ui.icon(Icon::Muted, ui.area(), 18.0, ui.t.text),
+                        _ => ui.art(&art, ui.area().center(22.0, 22.0), ui.t.r.upto(6.0)),
+                    }
+                });
+                let w = inner - LEFT - END - 36.0;
+                page.live.push((rect(6.0 + LEFT, 29.0, w, 6.0), Live::Meter { share: v, hot: false }));
+                page.part(rect(6.0 + LEFT, 6.0, inner - LEFT - END, 36.0), (name.clone(), n), move |ui| {
+                    let a = ui.area();
+                    ui.text(&name, rect(0.0, 2.0, w, 17.0), TextStyle::new(13.0, 500, ui.t.text));
+                    ui.text(&n.to_string(), rect(a.w - 28.0, 0.0, 28.0, a.h), TextStyle::new(13.0, 500, ui.t.text).right());
+                });
+            }
         }
         Shows::Message => {
             if let Some(Flash::Message(icon, text)) = &m.pill.flash {

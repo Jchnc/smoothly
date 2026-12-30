@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Align, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tool, Which, Work};
+use smoothly_core::settings::{Alerts, Align, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tool, Turns, Which, Work};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,6 +75,7 @@ pub enum Effect {
     Rest,
     Cover,
     Hide,
+    Sound,
     Tools,
 }
 
@@ -116,6 +117,8 @@ pub enum Choice {
     Autostart,
     /// New versions come by themselves.
     Updates,
+    /// Whose volume the wheel over the music changes.
+    Turns(Turns),
     /// A number of the performance island.
     Stat(Stat),
     /// Seconds a notification stays.
@@ -188,6 +191,8 @@ pub enum Act {
     Volume,
     Mute,
     AppVolume(String),
+    /// Whose volume the volume is. Empty: that of the output that is heard.
+    VolumeOf(String),
     AppMute(String),
     /// The output with this id.
     Output(String),

@@ -139,7 +139,14 @@ pub fn run(args: &[String]) -> Result<()> {
         s.shot(dir, name, &m, None, nothing)?;
     }
     m.options.tab = Tab::Effects;
-    for (effect, name) in [(Effect::Tasks, "effects-tasks"), (Effect::Rest, "effects-rest"), (Effect::Cover, "effects-cover"), (Effect::Hide, "effects-hide"), (Effect::Tools, "effects-tools")] {
+    for (effect, name) in [
+        (Effect::Tasks, "effects-tasks"),
+        (Effect::Rest, "effects-rest"),
+        (Effect::Cover, "effects-cover"),
+        (Effect::Hide, "effects-hide"),
+        (Effect::Sound, "effects-volume"),
+        (Effect::Tools, "effects-tools"),
+    ] {
         m.options.effect = effect;
         s.shot(dir, name, &m, None, nothing)?;
     }
@@ -276,6 +283,9 @@ pub fn run(args: &[String]) -> Result<()> {
     s.shot(dir, "pill-agent", &m, None, nothing)?;
     m.pill.flash = Some(pill::Flash::Volume);
     s.shot(dir, "pill-volume", &m, None, nothing)?;
+    let exe = m.controls.sound.sessions[0].exe.clone();
+    m.pill.flash = Some(pill::Flash::App(exe, 0.45));
+    s.shot(dir, "pill-app-volume", &m, None, nothing)?;
     m.pill.flash = Some(pill::Flash::Shot(1280, 720));
     s.shot(dir, "pill-shot", &m, None, nothing)?;
     m.panel = Some(Panel::Ai);

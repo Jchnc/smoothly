@@ -17,7 +17,7 @@ use smoothly_core::commands::{Command, Step};
 use smoothly_core::edit::{Move, TextBox};
 use smoothly_core::jobs::{From, Jobs};
 use smoothly_core::rect;
-use smoothly_core::settings::{flip, Dock, Island, Look, Row};
+use smoothly_core::settings::{flip, Dock, Island, Look, Row, Turns};
 use smoothly_core::tasks;
 use smoothly_platform::keys::{self, Key};
 use smoothly_platform::util::{self, session};
@@ -546,6 +546,9 @@ impl App {
             self.dirty |= n != 0;
             return;
         }
+        if id == Id::Island(Island::Pill) && (self.m.settings.volume.wheel == Turns::Playing) != util::down(VK_CONTROL) {
+            return self.volume_of_player(steps);
+        }
         if matches!(id, Id::Island(Island::Controls | Island::Pill)) || on == Some(Act::Volume) {
             return self.volume(steps);
         }
@@ -587,7 +590,22 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Step(by));
         self.show_volume();
     }
-    fn show_volume(&mut self) {
+    /// Only what plays gets louder or softer. The answer says which program it was, see `Msg::Sound`.
+    fn volume_of_player(&mut self, by: i32) {
+        let Some(app) = self.m.media.track.as_ref().filter(|t| t.playing).map(|t| t.app.clone()) else { return self.volume(by) };
+        let a = &self.m.apps;
+        let installed = a.installed.iter().filter(|i| i.id == app).map(|i| &i.target);
+        let open = a.windows.iter().filter(|w| w.aumid == app || a.owner.get(&w.hwnd) == Some(&app)).map(|w| &w.exe);
+        let exes = installed.chain(open).filter(|e| !e.is_empty()).cloned().collect();
+        let _ = self.to.audio.send(audio::Cmd::App { app, exes, by });
+    }
+    /// One program got louder or softer.
+    pub fn show_volume_of(&mut self, exe: String, volume: f32) {
+        self.m.pill.flash = Some(pill::Flash::App(exe, volume));
+        self.later(Tick::Flash, 1800);
+        self.dirty = true;
+    }
+    pub fn show_volume(&mut self) {
         // The panel shows it already.
         if !self.shown.panel.is_some_and(|p| matches!(p.1, Panel::Controls | Panel::Music)) {
             self.m.pill.flash = Some(pill::Flash::Volume);
@@ -897,6 +915,7 @@ impl App {
                 let _ = self.to.notes.send(notify::Cmd::Clear);
             }
             Act::Choose(c) => self.choice(c, screen),
+            Act::VolumeOf(output) => self.set(|s| s.volume.output = output),
 
             Act::Month(by) => self.m.calendar.month += by,
             Act::Today => self.m.calendar.month = 0,
@@ -985,6 +1004,7 @@ impl App {
             Choice::ToolKeys => s.tools.keys ^= true,
             Choice::ToolSave => s.tools.save ^= true,
             Choice::Updates => s.updates.auto ^= true,
+            Choice::Turns(t) => s.volume.wheel = t,
             Choice::Autostart | Choice::Align(_) => {}
         });
         if c == Choice::Updates && self.m.settings.updates.auto {

@@ -237,8 +237,11 @@ fn player(cx: Cx, s: &Session) -> (Art, String) {
     if s.exe.is_empty() {
         return (Art::Tile(Icon::Bell, smoothly_core::color::rgb(0x43474a)), t("Sonidos de Windows", "Windows sounds").into());
     }
+    program(cx, &s.exe)
+}
+pub fn program(cx: Cx, exe: &str) -> (Art, String) {
     let apps = &cx.m.apps;
-    let id = apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(&s.exe)).map_or(s.exe.clone(), |a| a.id.clone());
+    let id = apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(exe)).map_or(exe.to_string(), |a| a.id.clone());
     (cx.m.pictures.art(&id), apps.short(&id))
 }
 const HEAD: f32 = 52.0;

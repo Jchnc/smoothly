@@ -477,8 +477,10 @@ impl Default for Tasks {
 #[serde(default)]
 pub struct Cover {
     pub on: bool,
-    /// How much larger it gets at most, 0.02 to 0.1.
+    /// How much larger it gets at most, 0.02 to 0.14. The ring around it begins there.
     pub reach: f32,
+    /// How many seconds later than Windows says something is heard on Bluetooth. It does not know.
+    pub late: f32,
     /// Not while playing.
     pub rests_in_games: bool,
     /// Not without the cable.
@@ -486,7 +488,7 @@ pub struct Cover {
 }
 impl Default for Cover {
     fn default() -> Self {
-        Cover { on: true, reach: 0.06, rests_in_games: true, rests_on_battery: true }
+        Cover { on: true, reach: 0.1, late: 0.18, rests_in_games: true, rests_on_battery: true }
     }
 }
 
@@ -686,7 +688,8 @@ impl Settings {
         within(&mut self.bar.gap, 0.0, 24.0, 8.0);
         within(&mut self.notices.seconds, 2.0, 30.0, 5.0);
         within(&mut self.tasks.after, 0.0, 30.0, 5.0);
-        within(&mut self.cover.reach, 0.02, 0.1, 0.06);
+        within(&mut self.cover.reach, 0.02, 0.14, 0.1);
+        within(&mut self.cover.late, 0.0, 0.5, 0.18);
         within(&mut self.rest.minutes, 1.0, 30.0, 3.0);
         within(&mut self.rest.dim, 0.0, 0.6, 0.0);
         within(&mut self.hide.reach, 2.0, 80.0, 12.0);
@@ -946,7 +949,7 @@ mod tests {
         let s =
             Settings::parse("[tasks]\nplace = \"moon\"\nshows = [\"builds\", \"copies\", \"copies\"]\nafter = 99\n[rest]\ndim = 3\nminutes = 0\n[cover]\nreach = nan\n[hide]\nreach = 0\nafter = 60");
         assert_eq!((s.hide.on, s.hide.reach, s.hide.after), (false, 2.0, 5.0));
-        assert_eq!((s.tasks.place, s.tasks.after, s.rest.dim, s.rest.minutes, s.cover.reach), (Spot::App, 30.0, 0.6, 1.0, 0.06));
+        assert_eq!((s.tasks.place, s.tasks.after, s.rest.dim, s.rest.minutes, s.cover.reach), (Spot::App, 30.0, 0.6, 1.0, 0.1));
         assert_eq!(s.tasks.shows, [Work::Copies, Work::Builds]);
         assert_eq!(Settings::parse(&s.text()), s);
         // What changes the whole bar has to be asked for.

@@ -3,15 +3,20 @@
 use crate::util::{file_stem, process_path, take};
 use crate::Post;
 use smoothly_core::hush::{out, Hush};
+use std::collections::VecDeque;
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender, SyncSender};
+use std::time::{Duration, Instant};
 use windows::core::*;
-use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{E_ACCESSDENIED, PROPERTYKEY};
+use windows::Win32::Devices::Properties::{DEVPKEY_Device_EnumeratorName, DEVPKEY_Device_FriendlyName};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, PROPERTYKEY};
 use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::VT_BLOB;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Device {
@@ -518,27 +523,37 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     });
     tx
 }
-pub const BANDS: usize = 5;
 static LISTENING: AtomicU32 = AtomicU32::new(0);
 
-/// Listen to what `app` plays and report how much each band moves, about 30 times a second. `app` is the name the
-/// player has in the media controls.
-/// Only the levels leave this function; the sound itself is thrown away.
-pub fn listen(app: String, post: Post<[f32; BANDS]>) {
+/// What to listen to.
+#[derive(Clone, Default)]
+pub struct Player {
+    /// The name it has in the media controls.
+    pub app: String,
+    /// The programs that may be behind that.
+    pub exes: Vec<String>,
+    /// How much later than Windows says something is heard on Bluetooth.
+    pub late: Duration,
+}
+
+/// Follow the beat of what a player plays, and of nothing else: 1 right on it, falling to 0 before the next.
+/// Only that number leaves this function; the sound itself is thrown away.
+pub fn listen(to: Player, post: Post<f32>) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
     crate::util::thread("levels", move || {
-        let mut flat = true;
+        /// It takes a player a moment to be heard. Until then nobody else is taken for it.
+        const PATIENCE: u32 = 6;
+        let mut tries = 0;
         while LISTENING.load(Relaxed) == me {
-            // The output may change or vanish; start over with whatever is there.
-            let _ = capture(me, &app, &post, &mut flat);
-            if LISTENING.load(Relaxed) != me {
-                break;
+            // The player may end or start over; look again for whatever is there.
+            if follow(me, &to, tries >= PATIENCE, &post).is_ok_and(|heard| heard) {
+                tries = 0;
             }
-            if !flat {
-                post([0.0; BANDS]);
-                flat = true;
+            tries += 1;
+            if LISTENING.load(Relaxed) == me {
+                post(0.0);
+                std::thread::sleep(Duration::from_millis(500));
             }
-            std::thread::sleep(Duration::from_millis(500));
         }
     });
 }
@@ -546,212 +561,282 @@ pub fn stop_listening() {
     LISTENING.fetch_add(1, Relaxed);
 }
 
-/// The output that `app` plays on. Many players hide behind a name that says nothing, and then it is the usual output,
-/// or the loudest one if the usual one is silent.
-fn output_of(e: &IMMDeviceEnumerator, app: &str) -> Result<IMMDevice> {
+/// Where the sound of a player comes from.
+#[derive(PartialEq)]
+struct Source {
+    process: u32,
+    /// The output it plays on takes its time.
+    bluetooth: bool,
+}
+/// `guess`: the only program that makes any sound will do.
+fn source(e: &IMMDeviceEnumerator, to: &Player, guess: bool) -> Option<Source> {
     unsafe {
-        let usual = e.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
-        let all = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
-        if all.GetCount()? < 2 {
-            return Ok(usual);
+        let all = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+        let outputs: Vec<IMMDevice> = (0..all.GetCount().ok()?).filter_map(|i| all.Item(i).ok()).collect();
+        let mut playing = vec![];
+        for d in &outputs {
+            let on = controls_on(d).into_iter().filter(|c| !c.2.is_empty() && !is_engine(&c.2) && c.0.GetState().is_ok_and(|s| s == AudioSessionStateActive));
+            playing.extend(on.filter_map(|(c, _, exe)| Some((exe, c.GetProcessId().ok()?, d))));
         }
-        let mut best = (rank(app, &sessions(controls_on(&usual)), peak(&usual), true), usual);
-        for d in (0..all.GetCount()?).filter_map(|i| all.Item(i).ok()) {
-            let r = rank(app, &sessions(controls_on(&d)), peak(&d), false);
-            if r > best.0 {
-                best = (r, d);
-            }
+        let all: Vec<Session> = playing.iter().map(|p| Session { exe: p.0.clone(), volume: 1.0, muted: false, playing: true }).collect();
+        let exe = maker(&to.app, &to.exes, &all)?;
+        if !guess && !speaks_of(&to.app, exe) && !to.exes.iter().any(|e| e.eq_ignore_ascii_case(exe)) {
+            return None;
         }
-        Ok(best.1)
+        let (_, process, on) = playing.iter().find(|p| p.0 == exe)?;
+        // What a virtual output gets is heard on a real one, the loudest.
+        let real = |d: &&IMMDevice| !named(d).is_some_and(|n| is_virtual(&n));
+        let on = if real(on) { on } else { outputs.iter().filter(real).max_by(|a, b| peak(a).total_cmp(&peak(b))).unwrap_or(on) };
+        Some(Source { process: *process, bluetooth: bluetooth(on) })
     }
+}
+fn property(d: &IMMDevice, key: PROPERTYKEY) -> Option<String> {
+    unsafe { d.OpenPropertyStore(STGM_READ).and_then(|p| p.GetValue(&key)).ok().map(|v| v.to_string()) }
+}
+fn named(d: &IMMDevice) -> Option<String> {
+    property(d, PROPERTYKEY { fmtid: DEVPKEY_Device_FriendlyName.fmtid, pid: DEVPKEY_Device_FriendlyName.pid })
+}
+fn bluetooth(d: &IMMDevice) -> bool {
+    let key = PROPERTYKEY { fmtid: DEVPKEY_Device_EnumeratorName.fmtid, pid: DEVPKEY_Device_EnumeratorName.pid };
+    property(d, key).is_some_and(|n| n.to_uppercase().starts_with("BTH"))
 }
 fn peak(d: &IMMDevice) -> f32 {
     unsafe { d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).and_then(|m| m.GetPeakValue()).unwrap_or(0.0) }
 }
-/// The player itself, then the usual output with any sound at all, then the loudest.
-fn rank(app: &str, playing: &[Session], peak: f32, usual: bool) -> (bool, bool, f32) {
-    (playing.iter().any(|s| s.playing && speaks_of(app, &s.exe)), usual && peak > 0.0, peak)
+
+#[implement(IActivateAudioInterfaceCompletionHandler)]
+struct Activated(SyncSender<()>);
+impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
+    fn ActivateCompleted(&self, _: Ref<IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+/// The sound of one program and those it has started, whatever else plays. Windows does this since 2020.
+fn sound_of(process: u32) -> Result<IAudioClient> {
+    let params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: process, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE },
+        },
+    };
+    let blob = BLOB { cbSize: size_of_val(&params) as u32, pBlobData: &params as *const _ as *mut u8 };
+    let inner = PROPVARIANT_0_0 { vt: VT_BLOB, wReserved1: 0, wReserved2: 0, wReserved3: 0, Anonymous: PROPVARIANT_0_0_0 { blob } };
+    // It must not be cleared: what it points to is ours.
+    let asks = ManuallyDrop::new(PROPVARIANT { Anonymous: PROPVARIANT_0 { Anonymous: ManuallyDrop::new(inner) } });
+    let (tx, done) = sync_channel(1);
+    unsafe {
+        let when: IActivateAudioInterfaceCompletionHandler = Activated(tx).into();
+        let asked = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*asks), &when)?;
+        done.recv_timeout(Duration::from_secs(3)).map_err(|_| Error::from(E_FAIL))?;
+        let (mut went, mut client) = (HRESULT(0), None);
+        asked.GetActivateResult(&mut went, &mut client)?;
+        went.ok()?;
+        client.ok_or(Error::from(E_FAIL))?.cast()
+    }
 }
 
-const N: usize = 1024;
-fn capture(me: u32, app: &str, post: &Post<[f32; BANDS]>, flat: &mut bool) -> Result<()> {
+/// Returns whether there was anything to follow.
+fn follow(me: u32, to: &Player, guess: bool, post: &Post<f32>) -> Result<bool> {
+    const RATE: u32 = 48_000;
+    const STEP: Duration = Duration::from_millis(12);
+    /// Smaller changes nobody sees.
+    const FINE: f32 = 0.02;
+    /// So often in a row without a sound: is it somebody else by now?
+    const QUIET: u32 = 160;
+    let e = enumerator()?;
+    let Some(from) = source(&e, to, guess) else { return Ok(false) };
+    let late = if from.bluetooth { to.late } else { Duration::ZERO };
+    let f = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
     unsafe {
-        let e = enumerator()?;
-        let d = output_of(&e, app)?;
-        let here = take(d.GetId()?);
-        let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
-        let f = c.GetMixFormat()?;
-        let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
-        let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None);
-        CoTaskMemFree(Some(f as _));
-        r?;
-        // The shared mix is always 32-bit float.
-        if bits != 32 || channels == 0 {
-            return Ok(());
-        }
+        let c = sound_of(from.process)?;
+        c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, &f, None)?;
         let cap: IAudioCaptureClient = c.GetService()?;
         c.Start()?;
-        let mut ring = vec![0f32; N];
-        let mut at = 0;
-        let mut dance = Dance::default();
+        let mut pulse = Pulse::new(RATE as f32);
+        let mut waiting: VecDeque<(Instant, f32)> = VecDeque::new();
+        let (mut told, mut quiet) = (0.0, 0u32);
         while LISTENING.load(Relaxed) == me {
-            std::thread::sleep(Duration::from_millis(33));
-            if LISTENING.load(Relaxed) != me {
-                break;
-            }
+            std::thread::sleep(STEP);
             let mut any = false;
             while cap.GetNextPacketSize()? > 0 {
                 let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
                 for i in 0..n as usize {
-                    let s = if silent { 0.0 } else { (0..channels).map(|k| *(p as *const f32).add(i * channels + k)).sum::<f32>() / channels as f32 };
-                    ring[at] = s;
-                    at = (at + 1) % N;
+                    let s = if silent { 0.0 } else { (*(p as *const f32).add(i * 2) + *(p as *const f32).add(i * 2 + 1)) / 2.0 };
+                    any |= s != 0.0;
+                    pulse.hear(s);
                 }
-                any |= n > 0 && !silent;
                 cap.ReleaseBuffer(n)?;
             }
-            if let Some(levels) = dance.step(if any { bands(&ring, at, rate) } else { [SILENCE; BANDS] }) {
-                if LISTENING.load(Relaxed) == me {
-                    *flat = levels == [0.0; BANDS];
-                    post(levels);
+            if !any {
+                pulse.rest(STEP.as_secs_f32());
+            }
+            let now = Instant::now();
+            waiting.push_back((now + late, pulse.level()));
+            let mut due = None;
+            while waiting.front().is_some_and(|w| w.0 <= now) {
+                due = waiting.pop_front().map(|w| w.1);
+            }
+            if let Some(v) = due.map(|v| if v < FINE { 0.0 } else { v }) {
+                if ((v - told).abs() >= FINE || v == 0.0 && told != 0.0) && LISTENING.load(Relaxed) == me {
+                    told = v;
+                    post(v);
                 }
             }
-            // Nothing to hear for two seconds: is it playing somewhere else by now?
-            if dance.quiet > 0 && dance.quiet % 60 == 0 && take(output_of(&e, app)?.GetId()?) != here {
-                break;
+            quiet = if any { 0 } else { quiet + 1 };
+            if quiet >= QUIET {
+                quiet = 0;
+                if source(&e, to, guess).is_none_or(|s| s != from) {
+                    break;
+                }
             }
         }
-        c.Stop()
+        let _ = c.Stop();
     }
+    Ok(true)
 }
 
-const SILENCE: f32 = -120.0;
-/// How far below its loudest moments a band can drop before its bar lies flat, in dB. Music as it is sold today stays
-/// within a few dB, so measured against full scale the bars would hardly move.
-const SPAN: f32 = 22.0;
-/// Anything whose peaks are lower than this is shown as quiet, not blown up.
-const FAINT: f32 = -38.0;
-
-/// Turns loudness into the height of the bars.
-struct Dance {
-    /// The loudest each band has been lately.
-    top: [f32; BANDS],
-    out: [f32; BANDS],
-    quiet: u32,
+/// Lets through what lies around one pitch.
+#[derive(Clone, Copy, Default)]
+struct Filter {
+    b0: f32,
+    a1: f32,
+    a2: f32,
+    x: [f32; 2],
+    y: [f32; 2],
 }
-impl Default for Dance {
-    fn default() -> Dance {
-        Dance { top: [FAINT; BANDS], out: [0.0; BANDS], quiet: 0 }
+impl Filter {
+    fn new(low: f32, high: f32, rate: f32) -> Filter {
+        let (mid, q) = ((low * high).sqrt(), (low * high).sqrt() / (high - low));
+        let w = std::f32::consts::TAU * mid / rate;
+        let (alpha, a0) = (w.sin() / (2.0 * q), 1.0 + w.sin() / (2.0 * q));
+        Filter { b0: alpha / a0, a1: -2.0 * w.cos() / a0, a2: (1.0 - alpha) / a0, ..Default::default() }
+    }
+    fn pass(&mut self, x: f32) -> f32 {
+        let y = self.b0 * (x - self.x[1]) - self.a1 * self.y[0] - self.a2 * self.y[1];
+        (self.x, self.y) = ([x, self.x[0]], [y, self.y[0]]);
+        y
     }
 }
-impl Dance {
-    /// Called about 30 times a second. `None`: still flat, nothing new to show.
-    fn step(&mut self, db: [f32; BANDS]) -> Option<[f32; BANDS]> {
-        for (t, db) in self.top.iter_mut().zip(db) {
-            // It takes some ten seconds to get used to a quieter song.
-            *t = (*t - 0.1).max(db).max(FAINT);
-        }
-        let loudest = self.top.iter().copied().fold(FAINT, f32::max);
-        for ((o, db), t) in self.out.iter_mut().zip(db).zip(self.top) {
-            // Mostly against its own peaks, and a little against the loudest band, so that a deep voice still looks deep.
-            let top = t * 0.8 + loudest * 0.2;
-            let now = ((db - top) / SPAN + 1.0).clamp(0.0, 1.0);
-            // Up at once, down gently.
-            *o = if now > *o { *o + (now - *o) * 0.65 } else { *o * 0.7 + now * 0.3 };
-        }
-        if self.out.iter().all(|v| *v < 0.01) {
-            self.out = [0.0; BANDS];
-            self.quiet = self.quiet.saturating_add(1);
-        } else {
-            self.quiet = 0;
-        }
-        (self.quiet <= 1).then_some(self.out)
+/// How loud one range is, compared with how loud it has been lately.
+#[derive(Default)]
+struct Range {
+    filter: Filter,
+    power: f32,
+    usual: f32,
+    /// How far its beats stand out, in dB.
+    span: f32,
+}
+/// Turns sound into its beat. A tone that goes on is none, however loud, and a quiet song has as much of it as a loud one.
+struct Pulse {
+    /// The drum and the bass, and what lies above them for songs that have neither.
+    ranges: [Range; 2],
+    /// Samples until the next look, and how many there are from one to the next.
+    left: u32,
+    every: u32,
+    rate: f32,
+    out: f32,
+}
+impl Pulse {
+    const EVERY: f32 = 0.01;
+    /// Below this there is nothing to hear.
+    const FAINT: f32 = -62.0;
+    fn new(rate: f32) -> Pulse {
+        let range = |low, high| Range { filter: Filter::new(low, high, rate), usual: Pulse::FAINT, span: Pulse::LEAST, ..Default::default() };
+        let every = (rate * Pulse::EVERY) as u32;
+        Pulse { ranges: [range(45.0, 130.0), range(150.0, 450.0)], left: every, every, rate, out: 0.0 }
     }
-}
-
-/// Loudness of five bands in dB, from the last `N` samples.
-fn bands(ring: &[f32], at: usize, rate: f32) -> [f32; BANDS] {
-    let mut re: Vec<f32> = (0..N).map(|i| ring[(at + i) % N] * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos())).collect();
-    let mut im = vec![0f32; N];
-    fft(&mut re, &mut im);
-    const EDGES: [f32; BANDS + 1] = [50.0, 160.0, 400.0, 1000.0, 3000.0, 10000.0];
-    std::array::from_fn(|b| {
-        let i = |hz: f32| ((hz * N as f32 / rate) as usize).clamp(1, N / 2 - 1);
-        let (lo, hi) = (i(EDGES[b]), i(EDGES[b + 1]).max(i(EDGES[b]) + 1));
-        let peak = (lo..hi).map(|k| re[k].hypot(im[k])).fold(0.0, f32::max) / (N as f32 / 4.0);
-        // Music gets quieter towards the treble; lift it so that all bars dance.
-        20.0 * (peak * (1.0 + b as f32 * 0.9)).max(1e-6).log10()
-    })
-}
-fn fft(re: &mut [f32], im: &mut [f32]) {
-    let n = re.len();
-    let mut j = 0;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
+    /// A range that changes less than this has no beat, in dB.
+    const LEAST: f32 = 4.0;
+    fn hear(&mut self, s: f32) {
+        // Long enough for the slowest wave not to look like a beat of its own.
+        let soft = 1.0 / (0.022 * self.rate);
+        for r in &mut self.ranges {
+            let y = r.filter.pass(s);
+            r.power += (y * y - r.power) * soft;
         }
-        j |= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
+        self.left -= 1;
+        if self.left == 0 {
+            self.left = self.every;
+            self.look();
         }
     }
-    let mut len = 2;
-    while len <= n {
-        let (ws, wc) = (-std::f32::consts::TAU / len as f32).sin_cos();
-        for s in (0..n).step_by(len) {
-            let (mut cr, mut ci) = (1.0f32, 0.0f32);
-            for k in s..s + len / 2 {
-                let m = k + len / 2;
-                let (tr, ti) = (re[m] * cr - im[m] * ci, re[m] * ci + im[m] * cr);
-                (re[m], im[m]) = (re[k] - tr, im[k] - ti);
-                re[k] += tr;
-                im[k] += ti;
-                (cr, ci) = (cr * wc - ci * ws, cr * ws + ci * wc);
-            }
+    fn look(&mut self) {
+        /// How long it takes to get used to another loudness, in seconds.
+        const USED: f32 = 0.7;
+        let dt = Pulse::EVERY;
+        let mut beats = [0.0; 2];
+        let mut loud = [Pulse::FAINT; 2];
+        for ((r, beat), loud) in self.ranges.iter_mut().zip(&mut beats).zip(&mut loud) {
+            let db = (10.0 * r.power.max(1e-9).log10()).max(Pulse::FAINT);
+            r.usual += (db - r.usual) * dt / USED;
+            let over = db - r.usual;
+            r.span = (r.span - 1.2 * dt).max(over.min(18.0)).max(Pulse::LEAST);
+            *beat = if db > Pulse::FAINT { (over / r.span).clamp(0.0, 1.0) } else { 0.0 };
+            *loud = r.usual;
         }
-        len <<= 1;
+        // The bass leads, unless there is hardly any.
+        let bass = ((loud[0] - loud[1] + 20.0) / 10.0).clamp(0.0, 1.0);
+        let now = (beats[0] * bass).max(beats[1] * (1.0 - 0.6 * bass));
+        // Up at once, down gently.
+        self.out = now.max(self.out * (-dt / 0.17f32).exp());
+    }
+    /// Nothing came for a while.
+    fn rest(&mut self, time: f32) {
+        self.out *= (-time / 0.17).exp();
+    }
+    fn level(&self) -> f32 {
+        self.out
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const RATE: f32 = 48000.0;
+    fn tone(hz: f32, t: f32) -> f32 {
+        (std::f32::consts::TAU * hz * t).sin()
+    }
+    /// The level every 10 ms, after some seconds to get used to it.
+    fn levels(sound: impl Fn(f32) -> f32) -> Vec<f32> {
+        let mut p = Pulse::new(RATE);
+        (0..(8.0 * RATE) as usize)
+            .filter_map(|i| {
+                p.hear(sound(i as f32 / RATE));
+                (i % 480 == 479 && i as f32 > 4.0 * RATE).then(|| p.level())
+            })
+            .collect()
+    }
+    /// A drum twice a second, over a bass that never stops.
+    fn drum(t: f32) -> f32 {
+        let since = t % 0.5;
+        0.5 * tone(60.0, since) * (-since / 0.09).exp() + 0.05 * tone(82.0, t) + 0.08 * tone(330.0, t)
+    }
     #[test]
-    fn a_tone_lights_up_its_band() {
-        for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {
-            let ring: Vec<f32> = (0..N).map(|i| (std::f32::consts::TAU * hz * i as f32 / 48000.0).sin() * 0.5).collect();
-            let b = bands(&ring, 0, 48000.0);
-            let top = (0..BANDS).max_by(|x, y| b[*x].total_cmp(&b[*y])).unwrap();
-            assert_eq!(top, band, "{hz} Hz: {b:?}");
+    fn it_beats_with_the_drum_whatever_the_volume() {
+        for volume in [1.0, 0.05] {
+            let v = levels(|t| drum(t) * volume);
+            for beat in v.as_chunks::<50>().0 {
+                let (top, low) = (beat.iter().copied().fold(0.0, f32::max), beat.iter().copied().fold(1.0, f32::min));
+                assert!(top > 0.7 && low < 0.3, "{volume}: {top} {low}");
+            }
         }
-        assert!(bands(&vec![0.0; N], 0, 48000.0).iter().all(|db| *db < SILENCE + 1.0));
     }
     #[test]
-    fn silence_settles_to_exact_zero_and_goes_idle() {
-        let mut d = Dance { out: [0.8, 0.6, 0.9, 0.4, 0.5], ..Default::default() };
-        let sent: Vec<_> = (0..40).filter_map(|_| d.step([SILENCE; BANDS])).collect();
-        assert_eq!(sent.last().copied(), Some([0.0; BANDS]));
-        assert_eq!(d.step([SILENCE; BANDS]), None);
+    fn a_song_without_drums_still_beats() {
+        // A guitar.
+        let v = levels(|t| 0.3 * tone(220.0, t) * (-(t % 0.6) / 0.15).exp());
+        assert!(v.iter().copied().fold(0.0, f32::max) > 0.7 && v.iter().copied().fold(1.0, f32::min) < 0.3);
     }
     #[test]
-    fn the_bars_move_as_much_in_a_quiet_song_as_in_a_loud_one() {
-        // A beat twice a second that falls by 12 dB in between, after the bars got used to a loud one.
-        let swing = |level: f32| {
-            let mut d = Dance { top: [0.0; BANDS], ..Default::default() };
-            let heights: Vec<f32> = (0..900).filter_map(|i| d.step([level - (i % 15) as f32 * 0.8; BANDS])).skip(600).map(|v| v[0]).collect();
-            heights.iter().copied().fold(0.0, f32::max) - heights.iter().copied().fold(1.0, f32::min)
-        };
-        let (loud, quiet) = (swing(-6.0), swing(-26.0));
-        assert!(loud > 0.25 && (loud - quiet).abs() < 0.05, "{loud} {quiet}");
-        // But a whisper stays a whisper.
-        let mut d = Dance::default();
-        let v = (0..90).filter_map(|_| d.step([-55.0; BANDS])).last().unwrap();
-        assert!(v[0] < 0.3, "{v:?}");
+    fn what_goes_on_and_on_is_no_beat() {
+        for hz in [50.0, 90.0, 300.0] {
+            let most = levels(|t| 0.6 * tone(hz, t)).into_iter().fold(0.0, f32::max);
+            assert!(most < 0.15, "{hz} Hz: {most}");
+        }
+        assert!(levels(|_| 0.0).iter().all(|v| *v == 0.0));
     }
     #[test]
     fn the_volume_is_that_of_what_is_heard() {
@@ -832,17 +917,5 @@ mod tests {
     #[test]
     fn steps_end_at_both_ends() {
         assert_eq!((stepped(0.456, 2), stepped(0.99, 4), stepped(0.01, -4)), (0.48, 1.0, 0.0));
-    }
-    #[test]
-    fn the_player_decides_which_output() {
-        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing };
-        let spotify = [s(r"C:\Apps\Spotify\Spotify.exe", true)];
-        let game = [s(r"C:\Games\game.exe", true)];
-        let app = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
-        assert!(rank(app, &spotify, 0.1, false) > rank(app, &game, 0.9, true));
-        // Paused there, or a name that says nothing.
-        assert!(rank(app, &[s("Spotify.exe", false)], 0.0, false) < rank(app, &game, 0.9, true));
-        assert!(rank("308046B0AF4A39CB", &spotify, 0.9, false) < rank("308046B0AF4A39CB", &game, 0.1, true));
-        assert!(rank("308046B0AF4A39CB", &spotify, 0.9, false) > rank("308046B0AF4A39CB", &[], 0.0, true));
     }
 }

@@ -52,8 +52,8 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     /// Something was written in our own folder, by us or by somebody else.
     DataChanged,
-    /// What can be heard, from the deep to the high.
-    Beat([f32; 5]),
+    /// The beat of what plays, from 0 to 1.
+    Beat(f32),
     /// A picture of the screen is on the clipboard, and in a file.
     Shot(Option<crate::toolbox::Taken>),
     /// The words that were in a part of the screen, if there were any.

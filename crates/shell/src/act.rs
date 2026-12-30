@@ -92,6 +92,7 @@ pub enum Knob {
     RestAfter,
     RestDim,
     CoverReach,
+    CoverLate,
     /// How near the pointer has to come, and how long the bar stays without it.
     HideReach,
     HideAfter,

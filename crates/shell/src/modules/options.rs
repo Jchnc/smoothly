@@ -34,7 +34,8 @@ impl Knob {
             Knob::TaskAfter => (0.0, 30.0, 1.0),
             Knob::RestAfter => (1.0, 30.0, 1.0),
             Knob::RestDim => (0.0, 0.6, 0.01),
-            Knob::CoverReach => (0.02, 0.1, 0.01),
+            Knob::CoverReach => (0.02, 0.14, 0.01),
+            Knob::CoverLate => (0.0, 0.5, 0.01),
             Knob::HideReach => (2.0, 80.0, 1.0),
             Knob::HideAfter => (0.2, 5.0, 0.1),
         }
@@ -55,6 +56,7 @@ impl Knob {
             Knob::RestAfter => &mut s.rest.minutes,
             Knob::RestDim => &mut s.rest.dim,
             Knob::CoverReach => &mut s.cover.reach,
+            Knob::CoverLate => &mut s.cover.late,
             Knob::HideReach => &mut s.hide.reach,
             Knob::HideAfter => &mut s.hide.after,
         }
@@ -69,6 +71,7 @@ impl Knob {
             Knob::RestAfter => s.rest.minutes,
             Knob::RestDim => s.rest.dim,
             Knob::CoverReach => s.cover.reach,
+            Knob::CoverLate => s.cover.late,
             Knob::HideReach => s.hide.reach,
             Knob::HideAfter => s.hide.after,
         }
@@ -88,6 +91,7 @@ impl Knob {
             Knob::RestAfter => (Icon::Timer, t("Tiempo", "Time"), t("Sin tocar el PC", "Without anybody there")),
             Knob::RestDim => (Icon::Sun, t("Atenuar", "Dim"), t("Lo que se oscurece", "How much darker")),
             Knob::CoverReach => (Icon::Size, t("Cuánto crece", "How much it grows"), t("Como mucho", "At most")),
+            Knob::CoverLate => (Icon::Timer, t("Retraso", "Delay"), t("Solo con Bluetooth", "Only on Bluetooth")),
             Knob::HideReach => (Icon::Size, t("Zona", "Zone"), t("Lo cerca que debe estar el ratón", "How near the pointer has to come")),
             Knob::HideAfter => (Icon::Timer, t("Espera", "Wait"), t("Antes de esconderse", "Before it hides")),
         }
@@ -99,6 +103,7 @@ impl Knob {
             Knob::TaskAfter => format!("{v:.0} s"),
             Knob::RestAfter => format!("{v:.0} min"),
             Knob::HideReach => format!("{v:.0} px"),
+            Knob::CoverLate => format!("{:.0} ms", v * 1000.0),
             Knob::HideAfter => format!("{v:.1} s").replace('.', t(",", ".")),
             Knob::Tint | Knob::Size | Knob::RestDim | Knob::CoverReach => format!("{:.0} %", v * 100.0),
         }
@@ -617,6 +622,7 @@ fn cover<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let on = (t("Portada viva", "Living cover"), t("Respira con lo que suena", "It breathes with what plays"));
     switch(cx, page, row(y), Icon::Music, on, c.on, Act::Choose(Choice::CoverOn));
     y = knob(page, y + STEP, Knob::CoverReach, s);
+    y = knob(page, y, Knob::CoverLate, s);
     switch(cx, page, half(0, y), Icon::Game, (t("Parar en juegos", "Not in games"), ""), c.rests_in_games, Act::Choose(Choice::CoverGames));
     switch(cx, page, half(1, y), Icon::Power, (t("Parar con batería", "Not on battery"), ""), c.rests_on_battery, Act::Choose(Choice::CoverBattery));
 }

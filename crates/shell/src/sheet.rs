@@ -58,8 +58,8 @@ struct Mover {
     now: Live,
     thing: Moving,
 }
-const SWELL: Spring = Spring::new(30.0, 1.0);
-const SETTLE: Spring = Spring::new(9.0, 1.0);
+const SWELL: Spring = Spring::new(45.0, 1.0);
+const SETTLE: Spring = Spring::new(16.0, 1.0);
 
 impl Moving {
     fn visual(&self) -> Result<Visual> {

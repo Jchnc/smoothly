@@ -223,8 +223,8 @@ pub struct App {
     broken: bool,
     /// How often in a row a screen could not show what it should.
     failures: u32,
-    /// Somebody listens for the light of the bar.
-    hears: bool,
+    /// Whose beat is followed, and how much later it is heard.
+    hears: Option<(String, f32)>,
     /// What the tools show over everything else.
     pub overlay: Overlay,
     pub quit: bool,
@@ -353,7 +353,7 @@ impl App {
             wrongs: vec![],
             broken: false,
             failures: 0,
-            hears: false,
+            hears: None,
             overlay: Overlay::default(),
             quit: false,
             pressed_space: false,
@@ -1046,17 +1046,19 @@ impl App {
         let has = |x: &Screen| self.m.settings.islands(&x.m.name, x.m.primary).contains(&Island::Pill) && !self.m.rest.screens.contains(&x.m.id);
         let seen = self.visible && !self.motion.reduced && self.screens.iter().any(|x| !x.gone() && !x.tucked() && has(x));
         let on = s.on && !held && seen && self.m.media.playing();
-        if on == self.hears {
+        let to = self.m.media.track.as_ref().filter(|_| on).map(|t| (t.app.clone(), s.late));
+        if to == self.hears {
             return;
         }
-        self.hears = on;
-        if on {
-            let app = self.m.media.track.as_ref().map(|t| t.app.clone()).unwrap_or_default();
-            audio::listen(app, self.link.post(Msg::Beat));
-        } else {
-            audio::stop_listening();
-            self.screens.iter().for_each(|s| s.beat(0.0));
+        self.hears = to.clone();
+        match to {
+            Some((app, late)) => {
+                let exes = self.programs_of(&app);
+                audio::listen(audio::Player { app, exes, late: Duration::from_secs_f32(late) }, self.link.post(Msg::Beat))
+            }
+            None => audio::stop_listening(),
         }
+        self.screens.iter().for_each(|s| s.beat(0.0));
     }
     /// Become one quiet piece once nobody has touched anything for a while, and come back as soon as somebody does.
     fn look_for_somebody(&mut self) {
@@ -1315,13 +1317,8 @@ impl App {
             Msg::Code(s) => self.code(s),
             Msg::Filmed(n, f) => self.filmed(n, f),
             Msg::Key(k) => return self.key_of_windows(k),
-            Msg::Beat(l) => {
-                return self.screens.iter().for_each(|s| {
-                    // Many songs have nothing in the lowest part. The loud beats count more than what lies between them.
-                    let deep = l[0].max(l[1]);
-                    s.beat(deep * deep)
-                });
-            }
+            // One may still be on its way when nobody listens any more.
+            Msg::Beat(v) => return self.screens.iter().filter(|_| self.hears.is_some()).for_each(|s| s.beat(v)),
             Msg::Track(t) => {
                 self.m.media.hear(t);
                 self.listen();

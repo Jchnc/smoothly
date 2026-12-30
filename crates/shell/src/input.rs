@@ -590,13 +590,17 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Step(by));
         self.show_volume();
     }
+    /// The programs that may be behind a name in the media controls.
+    pub fn programs_of(&self, app: &str) -> Vec<String> {
+        let a = &self.m.apps;
+        let installed = a.installed.iter().filter(|i| i.id == app).map(|i| &i.target);
+        let open = a.windows.iter().filter(|w| w.aumid == app || a.owner.get(&w.hwnd).is_some_and(|o| o == app)).map(|w| &w.exe);
+        installed.chain(open).filter(|e| !e.is_empty()).cloned().collect()
+    }
     /// Only what plays gets louder or softer. The answer says which program it was, see `Msg::Sound`.
     fn volume_of_player(&mut self, by: i32) {
         let Some(app) = self.m.media.track.as_ref().filter(|t| t.playing).map(|t| t.app.clone()) else { return self.volume(by) };
-        let a = &self.m.apps;
-        let installed = a.installed.iter().filter(|i| i.id == app).map(|i| &i.target);
-        let open = a.windows.iter().filter(|w| w.aumid == app || a.owner.get(&w.hwnd) == Some(&app)).map(|w| &w.exe);
-        let exes = installed.chain(open).filter(|e| !e.is_empty()).cloned().collect();
+        let exes = self.programs_of(&app);
         let _ = self.to.audio.send(audio::Cmd::App { app, exes, by });
     }
     /// One program got louder or softer.

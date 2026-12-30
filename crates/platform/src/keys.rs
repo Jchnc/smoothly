@@ -3,8 +3,12 @@
 //!
 //! Over a program that runs as administrator the hook hears nothing. But Windows still tells whoever has registered a key
 //! that it goes down, whatever is in front, and lets them come forward. So Win is registered there, and with it a window
-//! nobody sees takes the keyboard for as long as the key is held: the hook hears the rest, and Windows does not open its
-//! Start. If it becomes a shortcut of Windows after all, the program gets the keyboard back before that key arrives.
+//! nobody sees takes the keyboard for as long as the key is held: the hook hears the rest. If it becomes a shortcut of
+//! Windows after all, the program gets the keyboard back before that key arrives.
+//!
+//! A click can take the keyboard away from us while Win is down, and then nobody tells us that it goes up. So Windows must
+//! not be waiting for that: as soon as Win is down another key follows that means nothing, and with that Win no longer
+//! counts as pressed alone. From then on Windows opens no Start, wherever Win is let go of.
 use crate::explorer::Ear;
 use crate::util::{hwnd, id};
 use crate::{wins, Post};
@@ -16,6 +20,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -64,8 +69,10 @@ pub static LANGUAGE: AtomicU8 = AtomicU8::new(0);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
-/// The window in front if it belongs to a program whose keys do not reach us, else 0.
+/// The window in front if it belongs to a program whose keys do not reach us, else 0. Windows of ours do not count.
 static OVER: AtomicIsize = AtomicIsize::new(0);
+/// The last one there was. As long as it exists a click may bring it back at any moment, faster than Win can be registered.
+static LAST: AtomicIsize = AtomicIsize::new(0);
 /// The window that takes the keyboard from it, while there is one.
 static HOLDS: AtomicIsize = AtomicIsize::new(0);
 /// Who is to have the keyboard next, see `give`.
@@ -577,6 +584,8 @@ pub fn start(post: Post<Key>) {
         let _ = tx.send(());
         let mut m = MSG::default();
         let mut above = Above::default();
+        let front = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(came_forward), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        see_front();
         above.look();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             match (m.hwnd.is_invalid(), m.message) {
@@ -594,6 +603,7 @@ pub fn start(post: Post<Key>) {
                 }
             }
         }
+        let _ = UnhookWinEvent(front);
         drop(above);
         let _ = UnhookWindowsHookEx(h);
         // Another one may have taken over already.
@@ -621,7 +631,7 @@ const WINS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 6] =
 impl Above {
     fn look(&mut self) {
         let over = OVER.load(Relaxed) != 0;
-        let (win, switch) = (over && (WIN.load(Relaxed) || WIN_ONLY.load(Relaxed)), over && ALT_TAB.load(Relaxed));
+        let (win, switch) = (LAST.load(Relaxed) != 0 && (WIN.load(Relaxed) || WIN_ONLY.load(Relaxed)), over && ALT_TAB.load(Relaxed));
         if (win || switch) && self.window.is_none() {
             self.window = unsafe { make_holder() }.ok();
             HOLDS.store(self.window.map_or(0, id), Relaxed);
@@ -643,6 +653,7 @@ impl Above {
 impl Drop for Above {
     fn drop(&mut self) {
         OVER.store(0, Relaxed);
+        LAST.store(0, Relaxed);
         self.look();
         HOLDS.store(0, Relaxed);
         if let Some(w) = self.window {
@@ -669,14 +680,43 @@ thread_local! {
     /// Whom the keyboard was taken from, until somebody has it again.
     static FROM: Cell<isize> = const { Cell::new(0) };
 }
+fn ours(h: isize) -> bool {
+    wins::pid(hwnd(h)) == unsafe { GetCurrentProcessId() }
+}
+unsafe extern "system" fn came_forward(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    crate::util::shield((), see_front);
+}
+/// See whether the program in front hides its keys. This thread looks for itself: the shell may be busy.
+fn see_front() {
+    let h = wins::foreground();
+    if h == 0 || ours(h) || wins::start_host(h) {
+        return;
+    }
+    let over = if wins::hides_keys(h) { h } else { 0 };
+    let last = LAST.load(Relaxed);
+    let now = if over != 0 || !wins::exists(last) { over } else { last };
+    if over != 0 {
+        // What was held down is let go of where we do not see it.
+        FROM.set(0);
+        STATE.with_borrow_mut(|(m, _)| *m = Machine::default());
+    }
+    if (OVER.swap(over, Relaxed), LAST.swap(now, Relaxed)) != (over, now) {
+        look_again();
+    }
+}
 /// Take the keyboard from a program that hides its keys.
 fn take() -> bool {
     let (from, to) = (wins::foreground(), HOLDS.load(Relaxed));
     // Anywhere else the hook has heard the key itself.
-    if to == 0 || from != OVER.load(Relaxed) {
+    if to == 0 || from != OVER.load(Relaxed) && (ours(from) || !wins::hides_keys(from)) {
         return false;
     }
-    let _ = unsafe { SetForegroundWindow(hwnd(to)) };
+    unsafe {
+        // A click at the same moment earns that program the right to stay. Then only the way Alt+Tab goes is open.
+        if !SetForegroundWindow(hwnd(to)).as_bool() {
+            SwitchToThisWindow(hwnd(to), true);
+        }
+    }
     let taken = wins::foreground() == to;
     FROM.set(if taken { from } else { 0 });
     taken
@@ -685,7 +725,21 @@ fn tell(k: Key) {
     STATE.with_borrow(|(_, post)| post.iter().for_each(|p| p(k)));
 }
 fn win_pressed(vk: u16) {
-    if !take() {
+    /// Long enough for a click to be over, and too short for anybody to notice.
+    const TRIES: u32 = 20;
+    let mut taken = false;
+    for i in 0..TRIES {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        taken |= take();
+        // Now, and not when it is let go of: by then the keyboard may be with somebody who hides that. If a click brings
+        // that program back at this very moment, Windows refuses the key.
+        if mask_key() {
+            break;
+        }
+    }
+    if !taken {
         return;
     }
     let h = Held::now();
@@ -757,7 +811,7 @@ pub fn give(h: isize) -> bool {
 fn given() {
     let to = GIVING.swap(0, Relaxed);
     let front = wins::foreground();
-    if to == 0 || front != 0 && wins::pid(hwnd(front)) != unsafe { GetCurrentProcessId() } {
+    if to == 0 || front != 0 && !ours(front) {
         // Somebody else has come forward since.
         return;
     }
@@ -776,12 +830,6 @@ fn given() {
     }
 }
 
-/// Say who is in front, if it is a program whose keys do not reach us, or else 0.
-pub fn over(h: isize) {
-    if OVER.swap(h, Relaxed) != h {
-        look_again();
-    }
-}
 /// What the keys mean has changed.
 pub fn look_again() {
     let t = THREAD.load(Relaxed);

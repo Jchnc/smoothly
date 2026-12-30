@@ -1263,14 +1263,11 @@ impl App {
             h
         }
     }
-    /// Remember who came to the front, and whether the keys reach us there.
+    /// Remember who came to the front.
     fn look_front(&mut self) {
         let h = self.front();
         if h != self.front && !self.ours(h) && !wins::start_host(h) {
             self.front = h;
-            if !self.run.trial {
-                keys::over(if wins::hides_keys(h) { h } else { 0 });
-            }
         }
     }
     /// The keyboard was taken from somebody for a shortcut, and nothing came of it that wants it.

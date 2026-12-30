@@ -536,7 +536,7 @@ pub struct Player {
     pub late: Duration,
 }
 
-/// Follow the beat of what a player plays, and of nothing else: 1 right on it, falling to 0 before the next.
+/// Follow the beat of what a player plays, and of nothing else. Each beat is reported once, with how strong it is, up to 1.
 /// Only that number leaves this function; the sound itself is thrown away.
 pub fn listen(to: Player, post: Post<f32>) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
@@ -551,7 +551,6 @@ pub fn listen(to: Player, post: Post<f32>) {
             }
             tries += 1;
             if LISTENING.load(Relaxed) == me {
-                post(0.0);
                 std::thread::sleep(Duration::from_millis(500));
             }
         }
@@ -640,8 +639,6 @@ fn sound_of(process: u32) -> Result<IAudioClient> {
 fn follow(me: u32, to: &Player, guess: bool, post: &Post<f32>) -> Result<bool> {
     const RATE: u32 = 48_000;
     const STEP: Duration = Duration::from_millis(12);
-    /// Smaller changes nobody sees.
-    const FINE: f32 = 0.02;
     /// So often in a row without a sound: is it somebody else by now?
     const QUIET: u32 = 160;
     let e = enumerator()?;
@@ -655,7 +652,7 @@ fn follow(me: u32, to: &Player, guess: bool, post: &Post<f32>) -> Result<bool> {
         c.Start()?;
         let mut pulse = Pulse::new(RATE as f32);
         let mut waiting: VecDeque<(Instant, f32)> = VecDeque::new();
-        let (mut told, mut quiet) = (0.0, 0u32);
+        let mut quiet = 0u32;
         while LISTENING.load(Relaxed) == me {
             std::thread::sleep(STEP);
             let mut any = false;
@@ -666,23 +663,14 @@ fn follow(me: u32, to: &Player, guess: bool, post: &Post<f32>) -> Result<bool> {
                 for i in 0..n as usize {
                     let s = if silent { 0.0 } else { (*(p as *const f32).add(i * 2) + *(p as *const f32).add(i * 2 + 1)) / 2.0 };
                     any |= s != 0.0;
-                    pulse.hear(s);
+                    waiting.extend(pulse.hear(s).map(|beat| (Instant::now() + late, beat)));
                 }
                 cap.ReleaseBuffer(n)?;
             }
-            if !any {
-                pulse.rest(STEP.as_secs_f32());
-            }
-            let now = Instant::now();
-            waiting.push_back((now + late, pulse.level()));
-            let mut due = None;
-            while waiting.front().is_some_and(|w| w.0 <= now) {
-                due = waiting.pop_front().map(|w| w.1);
-            }
-            if let Some(v) = due.map(|v| if v < FINE { 0.0 } else { v }) {
-                if ((v - told).abs() >= FINE || v == 0.0 && told != 0.0) && LISTENING.load(Relaxed) == me {
-                    told = v;
-                    post(v);
+            while let Some(&(_, beat)) = waiting.front().filter(|w| w.0 <= Instant::now()) {
+                waiting.pop_front();
+                if LISTENING.load(Relaxed) == me {
+                    post(beat);
                 }
             }
             quiet = if any { 0 } else { quiet + 1 };
@@ -737,7 +725,10 @@ struct Pulse {
     left: u32,
     every: u32,
     rate: f32,
-    out: f32,
+    /// The lowest since the last beat, the highest after that, and how long ago the last beat was.
+    low: f32,
+    high: f32,
+    since: f32,
 }
 impl Pulse {
     const EVERY: f32 = 0.01;
@@ -746,11 +737,12 @@ impl Pulse {
     fn new(rate: f32) -> Pulse {
         let range = |low, high| Range { filter: Filter::new(low, high, rate), usual: Pulse::FAINT, span: Pulse::LEAST, ..Default::default() };
         let every = (rate * Pulse::EVERY) as u32;
-        Pulse { ranges: [range(45.0, 130.0), range(150.0, 450.0)], left: every, every, rate, out: 0.0 }
+        Pulse { ranges: [range(45.0, 130.0), range(150.0, 450.0)], left: every, every, rate, low: 0.0, high: 0.0, since: 0.0 }
     }
     /// A range that changes less than this has no beat, in dB.
     const LEAST: f32 = 4.0;
-    fn hear(&mut self, s: f32) {
+    /// Returns how strong a beat was that is just over its height.
+    fn hear(&mut self, s: f32) -> Option<f32> {
         // Long enough for the slowest wave not to look like a beat of its own.
         let soft = 1.0 / (0.022 * self.rate);
         for r in &mut self.ranges {
@@ -758,12 +750,12 @@ impl Pulse {
             r.power += (y * y - r.power) * soft;
         }
         self.left -= 1;
-        if self.left == 0 {
+        (self.left == 0).then(|| {
             self.left = self.every;
-            self.look();
-        }
+            self.look()
+        })?
     }
-    fn look(&mut self) {
+    fn look(&mut self) -> Option<f32> {
         /// How long it takes to get used to another loudness, in seconds.
         const USED: f32 = 0.7;
         let dt = Pulse::EVERY;
@@ -780,15 +772,23 @@ impl Pulse {
         // The bass leads, unless there is hardly any.
         let bass = ((loud[0] - loud[1] + 20.0) / 10.0).clamp(0.0, 1.0);
         let now = (beats[0] * bass).max(beats[1] * (1.0 - 0.6 * bass));
-        // Up at once, down gently.
-        self.out = now.max(self.out * (-dt / 0.17f32).exp());
-    }
-    /// Nothing came for a while.
-    fn rest(&mut self, time: f32) {
-        self.out *= (-time / 0.17).exp();
-    }
-    fn level(&self) -> f32 {
-        self.out
+        /// How far it has to rise to be a beat, and how much time lies between two.
+        const RISE: f32 = 0.3;
+        const APART: f32 = 0.14;
+        self.since += dt;
+        self.high = self.high.max(now);
+        if self.high - self.low >= RISE && now < self.high - 0.02 {
+            let beat = (self.since >= APART).then_some(self.high);
+            (self.low, self.high) = (now, now);
+            if beat.is_some() {
+                self.since = 0.0;
+            }
+            return beat;
+        }
+        if now < self.low {
+            (self.low, self.high) = (now, now);
+        }
+        None
     }
 }
 
@@ -799,15 +799,11 @@ mod tests {
     fn tone(hz: f32, t: f32) -> f32 {
         (std::f32::consts::TAU * hz * t).sin()
     }
-    /// The level every 10 ms, after some seconds to get used to it.
-    fn levels(sound: impl Fn(f32) -> f32) -> Vec<f32> {
+    /// The beats, after some seconds to get used to it: when, and how strong.
+    fn beats(sound: impl Fn(f32) -> f32) -> Vec<(f32, f32)> {
         let mut p = Pulse::new(RATE);
-        (0..(8.0 * RATE) as usize)
-            .filter_map(|i| {
-                p.hear(sound(i as f32 / RATE));
-                (i % 480 == 479 && i as f32 > 4.0 * RATE).then(|| p.level())
-            })
-            .collect()
+        let all = (0..(8.0 * RATE) as usize).map(|i| i as f32 / RATE);
+        all.filter_map(|t| p.hear(sound(t)).map(|v| (t, v))).filter(|b| b.0 > 4.0).collect()
     }
     /// A drum twice a second, over a bass that never stops.
     fn drum(t: f32) -> f32 {
@@ -817,26 +813,24 @@ mod tests {
     #[test]
     fn it_beats_with_the_drum_whatever_the_volume() {
         for volume in [1.0, 0.05] {
-            let v = levels(|t| drum(t) * volume);
-            for beat in v.as_chunks::<50>().0 {
-                let (top, low) = (beat.iter().copied().fold(0.0, f32::max), beat.iter().copied().fold(1.0, f32::min));
-                assert!(top > 0.7 && low < 0.3, "{volume}: {top} {low}");
-            }
+            let v = beats(|t| drum(t) * volume);
+            assert_eq!(v.len(), 8, "{volume}: {v:?}");
+            // Soon enough to look as if it were at once.
+            assert!(v.iter().all(|(t, strong)| t % 0.5 < 0.08 && *strong > 0.6), "{volume}: {v:?}");
         }
     }
     #[test]
     fn a_song_without_drums_still_beats() {
         // A guitar.
-        let v = levels(|t| 0.3 * tone(220.0, t) * (-(t % 0.6) / 0.15).exp());
-        assert!(v.iter().copied().fold(0.0, f32::max) > 0.7 && v.iter().copied().fold(1.0, f32::min) < 0.3);
+        let v = beats(|t| 0.3 * tone(220.0, t) * (-(t % 0.6) / 0.15).exp());
+        assert!((6..=7).contains(&v.len()), "{v:?}");
     }
     #[test]
     fn what_goes_on_and_on_is_no_beat() {
         for hz in [50.0, 90.0, 300.0] {
-            let most = levels(|t| 0.6 * tone(hz, t)).into_iter().fold(0.0, f32::max);
-            assert!(most < 0.15, "{hz} Hz: {most}");
+            assert_eq!(beats(|t| 0.6 * tone(hz, t)), [], "{hz} Hz");
         }
-        assert!(levels(|_| 0.0).iter().all(|v| *v == 0.0));
+        assert_eq!(beats(|_| 0.0), []);
     }
     #[test]
     fn the_volume_is_that_of_what_is_heard() {

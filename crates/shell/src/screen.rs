@@ -880,10 +880,10 @@ impl Screen {
         }
         Ok(())
     }
-    /// What can be heard now, from the deep to the high.
-    pub fn beat(&self, deep: f32) {
+    /// The music beats.
+    pub fn beat(&self, strong: f32) {
         if !self.gone {
-            let _ = self.isles.iter().try_for_each(|i| i.sheet.beat(deep));
+            let _ = self.isles.iter().try_for_each(|i| i.sheet.beat(strong));
         }
     }
     fn plain(&self) -> Result<Glass> {

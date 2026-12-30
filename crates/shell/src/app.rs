@@ -1058,7 +1058,6 @@ impl App {
             }
             None => audio::stop_listening(),
         }
-        self.screens.iter().for_each(|s| s.beat(0.0));
     }
     /// Become one quiet piece once nobody has touched anything for a while, and come back as soon as somebody does.
     fn look_for_somebody(&mut self) {

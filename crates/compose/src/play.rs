@@ -82,6 +82,20 @@ pub fn hop(v: &Visual, y: f32, up: f32, time: Duration) -> Result<()> {
     move_through(h!("Scale.X"), &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
     move_through(h!("Scale.Y"), &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
 }
+/// Grow to that size with a beat, and breathe out again. From wherever it is, so that beats can follow each other quickly.
+pub fn beat(v: &Visual, size: f32) -> Result<()> {
+    const TIME: Duration = Duration::from_millis(460);
+    /// The share of it that it takes to get there.
+    const UP: f32 = 0.18;
+    let c = v.Compositor()?;
+    let rise = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 0.6 }, Vector2 { X: 0.4, Y: 1.0 })?;
+    let fall = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.35, Y: 0.0 }, Vector2 { X: 0.4, Y: 1.0 })?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrameWithEasingFunction(UP, size, &rise)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &fall)?;
+    a.SetDuration(span(TIME))?;
+    [h!("Scale.X"), h!("Scale.Y")].into_iter().try_for_each(|n| v.StartAnimation(n, &a))
+}
 /// Sink by about `down` pixels and come back up: what it stands for went away.
 pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     let Some(s) = on else { return Ok(()) };

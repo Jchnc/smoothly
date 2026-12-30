@@ -52,7 +52,7 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     /// Something was written in our own folder, by us or by somebody else.
     DataChanged,
-    /// The beat of what plays, from 0 to 1.
+    /// A beat of what plays, and how strong it is, up to 1.
     Beat(f32),
     /// A picture of the screen is on the clipboard, and in a file.
     Shot(Option<crate::toolbox::Taken>),

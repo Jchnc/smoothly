@@ -58,8 +58,6 @@ struct Mover {
     now: Live,
     thing: Moving,
 }
-const SWELL: Spring = Spring::new(45.0, 1.0);
-const SETTLE: Spring = Spring::new(16.0, 1.0);
 
 impl Moving {
     fn visual(&self) -> Result<Visual> {
@@ -98,7 +96,6 @@ pub struct Sheet {
     look: Option<Theme>,
     /// By how much of its size a part grows that beats with the music, at most.
     pub reach: f32,
-    beat: Cell<f32>,
     /// What is made anew stands where it belongs at once: it was there before, only in another size.
     pub settled: bool,
     pub motion: Motion,
@@ -144,7 +141,6 @@ impl Sheet {
             scrolled: 0.0,
             look: None,
             reach: 0.0,
-            beat: Cell::new(0.0),
             settled: false,
             motion: Motion::default(),
             edge: Edge::Bottom,
@@ -446,15 +442,9 @@ impl Sheet {
         s.layer.visual.SetCenterPoint(v3(at.w / 2.0 + EDGE, at.h + EDGE))?;
         play::hop(&s.layer.visual.cast()?, at.y - EDGE, 5.0 * k, time)
     }
-    /// How strong the deep part of the music is, 0 to 1. What beats grows with it around its middle.
-    pub fn beat(&self, deep: f32) -> Result<()> {
-        let was = self.beat.replace(deep);
-        if was == deep {
-            return Ok(());
-        }
-        // It swells with a beat, and takes its time to settle again. That way it breathes instead of trembling.
-        let pace = if deep > was { SWELL } else { SETTLE };
-        self.slots.iter().filter(|s| s.beats > 0.0).try_for_each(|s| scale(&s.layer.visual, None, 1.0 + deep * s.beats, Some(pace), Duration::ZERO))
+    /// The music beats, that strongly. What beats along grows around its middle, and settles by itself.
+    pub fn beat(&self, strong: f32) -> Result<()> {
+        self.slots.iter().filter(|s| s.beats > 0.0).try_for_each(|s| play::beat(&s.layer.visual.cast()?, 1.0 + strong * s.beats))
     }
     /// Icons come a little closer to the pointer.
     fn approach(&self, z: Option<&Zone>, m: Motion) -> Result<()> {

@@ -32,8 +32,6 @@ struct Shown {
     previews: Option<String>,
     switcher: bool,
     menu: Option<Menu>,
-    /// The size is being dragged.
-    sizing: bool,
 }
 type Step = (&'static str, fn(&mut Model, &mut Shown), &'static [u64]);
 
@@ -165,35 +163,59 @@ const SNIPS: &[Drag] = &[
     ("snip-zoom", Aim::Zoom, &[(880, 150)]),
 ];
 
-type Scene = (u64, fn(&mut Model, &mut Shown));
-/// What the film shows, and for how many milliseconds.
-const SCENES: [Scene; 21] = [
-    (900, |_, _| {}),
-    (1500, |_, s| s.panel = Some(Panel::Start)),
-    (1500, |_, s| s.panel = Some(Panel::Music)),
-    (1300, |_, s| s.panel = Some(Panel::Performance)),
-    (1300, |_, s| s.panel = Some(Panel::Ai)),
-    (1300, |_, s| s.panel = Some(Panel::Controls)),
-    (900, |m, s| {
+type Scene = (u64, &'static str, fn(&mut Model, &mut Shown));
+/// What the film shows: for how many milliseconds, and what is written over it from then on.
+const SCENES: &[Scene] = &[
+    (1500, "A taskbar made of islands", |_, _| {}),
+    (1900, "Apps, files and one search", |_, s| s.panel = Some(Panel::Start)),
+    (4300, "Lyrics that follow the song", |m, s| {
+        sample::sing(m, |l| Said::Found(Words::Timed(l)));
+        m.settings.lyrics.island = true;
+        // A line is about to end.
+        if let Some(t) = m.media.track.as_mut() {
+            (t.position, t.at) = (85.9, Instant::now());
+        }
+        s.panel = Some(Panel::Music);
+    }),
+    (3300, "Line by line on the bar, too", |m, s| {
+        if let Some(t) = m.media.track.as_mut() {
+            (t.position, t.at) = (99.4, Instant::now());
+        }
+        s.panel = None;
+    }),
+    (2400, "Will your AI limits last?", |m, s| {
+        m.settings.lyrics = Default::default();
+        s.panel = Some(Panel::Ai);
+    }),
+    (1000, "Notifications grow out of the bar", |m, s| {
         s.panel = None;
         m.notes.all = (1..=4).map(|i| sample::note(i, m.utc - 60)).collect();
         m.notes.toasts = vec![Toast { id: 3, left: 5000 }];
     }),
-    (1500, |m, _| m.notes.near = true),
-    (700, |m, _| (m.notes.near, m.notes.toasts) = (false, vec![])),
-    (1200, |m, _| m.settings.bar.joined = vec![vec![Island::Pill, Island::Performance, Island::Ai]]),
-    (900, |m, _| m.settings.bar.joined.clear()),
-    (900, |_, s| s.panel = Some(Panel::Settings)),
-    (150, |m, _| round(m, 18.0)),
-    (150, |m, _| round(m, 12.0)),
-    (150, |m, _| round(m, 6.0)),
-    (700, |m, _| round(m, 0.0)),
-    (150, |m, _| round(m, 8.0)),
-    (150, |m, _| round(m, 16.0)),
-    (700, |m, _| round(m, 24.0)),
-    (300, |_, s| s.sizing = true),
-    (900, |_, s| (s.sizing, s.panel) = (false, None)),
+    (1700, "", |m, _| m.notes.near = true),
+    (700, "", |m, _| (m.notes.near, m.notes.toasts) = (false, vec![])),
+    (1500, "Drop islands together, pull them apart", |m, _| m.settings.bar.joined = vec![vec![Island::Pill, Island::Performance, Island::Ai]]),
+    (1100, "", |m, _| m.settings.bar.joined.clear()),
+    (1900, "On any edge of every monitor", |m, _| dock(m, Edge::Left, Align::Spread)),
+    (1500, "", |m, _| dock(m, Edge::Top, Align::Center)),
+    (1300, "", |m, _| dock(m, Edge::Bottom, Align::Center)),
+    (900, "Yours down to the corners", |_, s| s.panel = Some(Panel::Settings)),
+    (800, "", |m, _| paint(m, "#22d3ee")),
+    (800, "", |m, _| paint(m, "#f472b6")),
+    (120, "", |m, _| round(m, 18.0)),
+    (120, "", |m, _| round(m, 12.0)),
+    (120, "", |m, _| round(m, 6.0)),
+    (900, "", |m, _| round(m, 0.0)),
+    (120, "", |m, _| round(m, 8.0)),
+    (120, "", |m, _| round(m, 16.0)),
+    (300, "", |m, _| round(m, 24.0)),
+    (700, "", |m, _| paint(m, "#facc15")),
+    (900, "", |_, s| s.panel = None),
 ];
+fn paint(m: &mut Model, accent: &str) {
+    m.settings.look.accent = accent.into();
+    round(m, m.settings.look.radius);
+}
 fn dock(m: &mut Model, edge: Edge, align: Align) {
     (m.settings.bar.edge, m.settings.bar.align) = (edge, align);
 }
@@ -202,7 +224,7 @@ fn round(m: &mut Model, r: f32) {
     m.theme = Theme::new(r, m.settings.look.accent(), m.settings.look.tint);
 }
 /// Between two pictures of the film.
-const FRAME: Duration = Duration::from_millis(40);
+const FRAME: Duration = Duration::from_millis(50);
 
 fn view<'v>(m: &'v Model, s: &'v Shown) -> View<'v> {
     View {
@@ -244,22 +266,18 @@ fn record(screen: &mut Screen, m: &mut Model, shown: &mut Shown, dir: &Path) -> 
     if let Some(t) = m.media.track.as_mut() {
         t.title = tr("Luz de invierno (sesión en directo)", "Winter light (live at the lake)").into();
     }
-    let mut frames = vec![];
+    let (mut frames, mut titles) = (vec![], String::new());
     let mut next = Instant::now();
     let at = screen.m.clone();
-    for (ms, step) in SCENES {
+    for (ms, title, step) in SCENES {
+        if !title.is_empty() {
+            titles += &format!("{}\t{title}\n", frames.len());
+        }
         step(m, shown);
         m.panel = shown.panel;
         m.pill.covered = matches!(shown.panel, Some(Panel::Start | Panel::Music | Panel::Performance));
-        let end = next + Duration::from_millis(ms);
-        // Up, and back to where it was.
-        let sizes: Vec<f32> = (0..=10).chain((0..10).rev()).map(|i| 1.0 + i as f32 * 0.015).collect();
-        let mut sizes = sizes.into_iter().filter(|_| shown.sizing).peekable();
-        while next < end || sizes.peek().is_some() {
-            if let Some(s) = sizes.next() {
-                m.settings.look.size = s;
-                screen.resize(m, sizes.peek().is_none())?;
-            }
+        let end = next + Duration::from_millis(*ms);
+        while next < end {
             // As much later as this picture is.
             m.media.now = (frames.len() as u128 * FRAME.as_millis()) as i64;
             screen.update(view(m, shown))?;
@@ -268,6 +286,8 @@ fn record(screen: &mut Screen, m: &mut Model, shown: &mut Shown, dir: &Path) -> 
             frames.extend(capture(at.x, at.y, at.w, at.h));
         }
     }
+    // From which picture on something is written over it, see `tools/pictures`.
+    let _ = std::fs::write(dir.join("titles.txt"), titles);
     for (i, p) in frames.iter().enumerate() {
         save_png(&dir.join(format!("{i:04}.png")), p)?;
     }

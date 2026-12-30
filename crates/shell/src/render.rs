@@ -113,7 +113,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let make = |screens: usize| {
         let mut m = sample::model(&s.gfx, screens);
         (m.settings.bar.edge, m.settings.bar.align) = (edge, align);
+        if !of(6).is_empty() {
+            m.settings.look.accent = of(6).into();
+        }
         if let Some(r) = radius {
+            m.settings.look.radius = r;
             m.theme = Theme::new(r, m.settings.look.accent(), m.settings.look.tint);
         }
         m
@@ -208,6 +212,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
     // Islands on one piece of glass, the pill among them.
     let mut m = make(2);
+    s.shot(dir, "rest", &m, None, nothing)?;
     m.settings.bar.joined = vec![vec![Island::Performance, Island::Ai, Island::Pill], vec![Island::Tray, Island::Controls, Island::Clock]];
     s.shot(dir, "joined", &m, None, nothing)?;
     m.notes.all = (1..=4).map(|i| sample::note(i, m.utc - 60)).collect();

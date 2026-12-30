@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": { "film": "node film.js", "stills": "node stills.js" },
+  "dependencies": { "sharp": "^0.35.6" }
+}

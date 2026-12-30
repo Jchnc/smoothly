@@ -2,60 +2,92 @@
 
 # Smoothly
 
-**The Windows 11 taskbar, as islands of glass.**
+**Your Windows 11 taskbar, as islands of glass.**
 
-A floating bar where every island opens one thing, and springs back when you are done with it.
+Each island opens one thing, does it well, and springs back.<br>Native, 5 MB, free, and yours down to the corners.
 
 [**Download for Windows 11**](https://github.com/Jchnc/smoothly/releases/latest/download/smoothly.exe) · [All releases](https://github.com/Jchnc/smoothly/releases) · [Report a problem](https://github.com/Jchnc/smoothly/issues)
 
-<img src="docs/smoothly.gif" width="100%" alt="The bar: Start, music, performance, controls and a notification open one after another, islands join, and the rounding changes live">
+<img src="docs/smoothly.gif" width="100%" alt="The bar at work: Start opens, lyrics follow a song in the panel and on the bar, AI limits, a notification grows out of its island, islands join and part, the bar moves to other edges, and colours and corners change live">
 
 </div>
 
-## What it does
+## What sets it apart
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/lyrics.webp" width="100%" alt="The music panel with the current line of a song highlighted, and the same line on the bar">
+<h3>Lyrics that follow the song</h3>
+Line by line in the panel, and on the bar if you like. Click a line to jump there. Works with Spotify, browsers and other
+players that use the media controls of Windows.
+</td>
+<td width="50%" valign="top">
+<img src="docs/ai.webp" width="100%" alt="The limits of Claude and Codex, one that is enough and one that runs out early">
+<h3>AI limits that look ahead</h3>
+Not only what is left of your Claude and Codex limits, but whether it lasts at this pace. Agents of T3 Code show there, too,
+and say when they need you.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<img src="docs/notices.webp" width="100%" alt="Three notifications in a card that grows out of the music island">
+<h3>Notifications that stay in the bar</h3>
+They arrive inside an island and grow only when you point at them. Codes come with a button to copy them.
+</td>
+<td valign="top">
+<img src="docs/islands.webp" width="100%" alt="Music and performance as two islands, and below as a single one">
+<h3>Islands you can join</h3>
+Drop one onto another and the two become a single piece of glass. Pull it, and it comes off again.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<img src="docs/edges.webp" width="100%" alt="The bar on the left, top, bottom and right edge of the screen">
+<h3>Any edge, any monitor</h3>
+Bottom, top, left or right; each monitor has its own place and its own islands. On the sides it is a slim column that tells
+more when you point at it.
+</td>
+<td valign="top">
+<img src="docs/looks.webp" width="100%" alt="The same panel in yellow and round, cyan and square, and pink in between">
+<h3>One look, all the way down</h3>
+Accent, rounding, glass and size change while you drag. Every inner corner follows the outer one, so it always fits.
+</td>
+</tr>
+</table>
+
+## Everything else a bar should do
 
 | | |
 |---|---|
 | **Start** | Apps, recent files and one search for apps, files, Windows settings, sums and your own commands |
-| **Music** | What is playing, a way to the window or browser tab it comes from, synced lyrics if you turn them on, volume with the wheel, and notifications that stay inside the bar |
+| **Music** | A way to the window or browser tab that plays, a cover that breathes with the bass, and volume with the wheel, for the PC or only for that app |
 | **Performance** | Processor, graphics, memory, disk and network. Pin the ones you want on the bar |
-| **AI assistants** | What is left of your Claude and Codex limits, and whether it lasts at this pace |
-| **Controls** | Sound, a mixer per app, brightness of every monitor, Bluetooth, night light |
+| **Controls** | Sound, a mixer per app, brightness of every monitor, Wi-Fi, Bluetooth, airplane mode, night light |
 | **Clock** | Notifications, calendar and a timer |
-| **Tools** | Pick a colour, measure, magnify, read text off the screen, record a piece of it, or keep the PC awake |
+| **Tools** | Capture or record the screen, copy text off it, pick a colour, measure, magnify, make a QR code, keep the PC awake |
+| **Tasks** | Downloads, copies and AI agents show their progress on the icon of their app |
 | **Alt + Tab** | Live windows; type to filter them |
 
 <p align="center">
-  <img src="docs/start.webp" width="32%" alt="Start">
-  <img src="docs/performance.webp" width="32%" alt="Performance">
-  <img src="docs/controls.webp" width="32%" alt="Controls">
-  <img src="docs/ai.webp" width="32%" alt="AI assistants">
-  <img src="docs/calendar.webp" width="32%" alt="Notifications and calendar">
-  <img src="docs/settings.webp" width="32%" alt="Settings">
+  <img src="docs/start.webp" width="49%" alt="Start">
+  <img src="docs/performance.webp" width="49%" alt="Performance">
+  <img src="docs/controls.webp" width="49%" alt="Controls, with the mixer open">
+  <img src="docs/calendar.webp" width="49%" alt="Notifications and calendar">
+  <img src="docs/tools.webp" width="49%" alt="Tools">
+  <img src="docs/settings.webp" width="49%" alt="Settings">
 </p>
 
-**Make it yours.** Accent, rounding, darkness and size change while you drag. Drop an island onto another one to make
-the two a single piece of glass, or between two to move it. Pull one up or outwards and it comes off again; hold **Shift**
-to move all of them. Each monitor has its own islands. English and Spanish.
-
-**It tells you quietly.** Downloads, copies and AI agents show their progress on the icon of their app. The cover breathes
-with the bass. When you leave, the bar becomes one small piece with the time, until you come back. All of it can be changed
-or switched off under *Settings → Effects*.
-
-**Wherever you want it.** The bar stands on any edge of the screen, at its start, in the middle, at its end or spread along all
-of it, and each monitor has its own place. On the left or right it is a slim column whose islands stretch when you point at
-them to tell you more: *Settings → Bar*.
-
-<img src="docs/column.jpg" width="100%" alt="The bar as a column on the left edge, with the panel of performance open beside it">
-
-**Out of the way.** Let the bar slide past the edge of the screen and come back when the pointer gets near. You choose how
-near, how long it waits, and on which monitors: *Settings → Effects → Hide*.
+**Out of the way.** The bar can slide past the edge of the screen and come back when the pointer gets near, or become one
+small piece with the time when you leave. You choose, for each monitor.
 
 **Light.** Native Rust, no browser inside. The Windows compositor moves everything, so the animations go on even while the
 program is busy.
 
 **It stays.** A small second process watches over the bar: if it ever fails or hangs, it starts again, and if it cannot,
 your Windows taskbar comes back.
+
+**Nothing is forced on you.** Effects, islands and notices can each be changed or switched off. English and Spanish.
 
 ## Install
 
@@ -66,7 +98,7 @@ It installs for your user alone and needs no administrator rights. Remove it lik
 
 > [!NOTE]
 > The program is not signed, so Windows may say *"Windows protected your PC"*. Choose **More info → Run anyway**.
-> Each release is built from this repository by [GitHub Actions](.github/workflows/release.yml) and lists its SHA-256.
+> Each release is built from the tag of its version in this repository and lists its SHA-256.
 
 It takes the place of the taskbar, so close other programs that do the same, such as Smooth, before you start it.
 
@@ -79,8 +111,11 @@ comes back by itself. You can switch this off in *Settings → System*.
 ### Privacy
 
 No account and no telemetry. By itself it connects to one place, GitHub, to look for updates.
-If you turn on lyrics, it also sends the title, the artist and the length of what plays to LRCLIB while they are to be seen,
-and leaves out what does not look like a song. What it gets is kept in memory only.
+
+Lyrics are off until you say yes. Then your PC sends the title, the artist and the length of what plays to
+[LRCLIB](https://lrclib.net), a free service. What does not look like a song is left out, and what comes
+back is kept in memory only.
+
 Your settings stay in `%LOCALAPPDATA%\Smoothly`.
 
 The first time you open the list of networks, Windows asks whether Smoothly may use your location. It asks that of every
@@ -91,11 +126,13 @@ program that looks for Wi-Fi networks. Smoothly uses it for nothing else, and wo
 - Right-click the bar for its menu and settings, an island to join, separate or hide it, and Start for the tools of Windows.
 - *Controls* has a card for the network: cables, and the Wi-Fi networks nearby. Airplane mode is a button above it.
   Windows prefers the cable for as long as one is plugged in.
+- Drop an island between two others to move it, and hold **Shift** to move all that are joined.
 - An island for the language of the keyboard is there from the start if you type with more than one. Otherwise add it in
   *Settings → Islands*. Turn the wheel over it to change to the next one.
 - The wheel over the music, or over its panel, changes the volume of the whole PC, or only of the app that plays: *Settings → Effects → Volume*.
-- The lyrics button in the panel of the music shows the words of the song, line by line; click a line to go there. They come from [LRCLIB](https://lrclib.net), which gets the title, the artist and the length and nothing else, and only once you have said yes. *Settings → Effects → Lyrics* puts the line that is sung on the island, too.
   Ctrl does the other one. Windows knows apps and not tabs, so a video in a browser takes the whole browser with it.
+- The button with the lines, in the panel of the music, shows the lyrics. *Settings → Effects → Lyrics* puts them on the
+  island, too, and moves them earlier or later. A version that lasts longer than the song gets its words without the times.
 - With SteelSeries Sonar the volume is that of your headphones, and not of the output Sonar puts in front of them. If it
   picks the wrong one, choose it in the same place.
 - Turn the wheel over the calendar to go through the months.
@@ -154,6 +191,8 @@ target\fast\smoothly.exe --try           # beside the Windows taskbar: hides not
 target\fast\smoothly.exe --render out    # every panel as a picture, with invented data
 target\fast\smoothly.exe --help
 ```
+
+The pictures on this page are made of invented data by the program itself; [`tools/pictures`](tools/pictures) says how.
 
 `SMOOTHLY_HOME` uses another folder for the settings, and `SMOOTHLY_SPLIT=3` cuts the main monitor into three to try
 several screens. To publish a version, set it in `Cargo.toml` and push a tag such as `v1.2.3`.

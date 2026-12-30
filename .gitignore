@@ -5,3 +5,5 @@
 *.local.md
 private.local.txt
 /design/
+/tools/pictures/node_modules/
+/tools/pictures/package-lock.json

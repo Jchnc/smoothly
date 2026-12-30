@@ -8,7 +8,7 @@ use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
 use smoothly_core::settings::{Alerts, Align, Dock, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tool, Turns, Which, Work};
 use smoothly_core::update::{State, Version};
-use smoothly_core::{rect, Rect};
+use smoothly_core::{rect, theme::ACCENTS, Rect};
 
 #[derive(Default)]
 pub struct Options {
@@ -19,9 +19,6 @@ pub struct Options {
     /// The panel they were opened from. They come out of the same island.
     pub from: Option<Panel>,
 }
-
-/// Accents that are easy to tell apart and can be read on dark glass.
-pub const ACCENTS: [u32; 9] = [0xfacc15, 0xfb923c, 0xf87171, 0xf472b6, 0xc084fc, 0x818cf8, 0x38bdf8, 0x34d399, 0xf3f2ef];
 
 impl Knob {
     /// From, to, and the step it moves in.
@@ -311,13 +308,14 @@ fn look<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
     let s = &cx.m.settings;
     let look = &s.look;
     let now = look.accent().hex();
-    page.part(row(y), now.clone(), move |ui| {
-        const EACH: f32 = 28.0;
+    const EACH: f32 = 28.0;
+    let in_a_row = ACCENTS.len() / 2;
+    page.part(Rect { h: ROW + EACH, ..row(y) }, now.clone(), move |ui| {
         let a = ui.area();
-        let w = ACCENTS.len() as f32 * EACH;
+        let w = in_a_row as f32 * EACH;
         words(ui, Icon::Drop, t("Acento", "Accent"), t("Lo que resalta", "What stands out"), w);
         for (i, c) in ACCENTS.into_iter().enumerate() {
-            let b = rect(a.w - 9.0 - w + i as f32 * EACH, 12.0, EACH, EACH);
+            let b = rect(a.w - 9.0 - w + (i % in_a_row) as f32 * EACH, 12.0 + (i / in_a_row) as f32 * EACH, EACH, EACH);
             let r = ui.t.r.pill(EACH / 2.0);
             if rgb(c).hex() == now {
                 ui.p.stroke(b.inset(1.0, 1.0), (r - 1.0).max(0.0), 2.0, ui.t.text);
@@ -328,7 +326,7 @@ fn look<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
             ui.zone(b, r, Act::Choose(Choice::Accent(c)), t("Color de acento", "Accent colour"));
         }
     });
-    y += STEP;
+    y += STEP + EACH;
     y = knob(page, y, Knob::Radius, s);
     let glass = |l, g| (l, look.glass == g, Choice::Glass(g));
     y = choice(

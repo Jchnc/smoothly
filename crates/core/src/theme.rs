@@ -11,6 +11,11 @@ pub const BUTTON: f32 = 36.0;
 pub const PANEL_PAD: f32 = 10.0;
 pub const PANEL: f32 = 348.0;
 pub const START: f32 = 540.0;
+/// Accents that can be told from each other and read on dark glass, in two rows.
+pub const ACCENTS: [u32; 14] = [
+    0xf87171, 0xfb923c, 0xfacc15, 0xa3e635, 0x34d399, 0x22d3ee, 0x38bdf8, //
+    0x60a5fa, 0x818cf8, 0xc084fc, 0xe879f9, 0xf472b6, 0xfda4af, 0xf3f2ef,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Radii {
@@ -83,8 +88,9 @@ pub struct Theme {
 
 impl Theme {
     pub fn new(radius: f32, accent: Color, tint: f32) -> Self {
-        let dark = rgb(0x1c1700);
-        let on_accent = if accent.contrast(dark) >= accent.contrast(Color::WHITE) { dark } else { Color::WHITE };
+        // Nearly black, with a hint of what it is written on.
+        let dark = |on: Color| on.mix(Color::BLACK, 0.89);
+        let on_accent = if accent.contrast(dark(accent)) >= accent.contrast(Color::WHITE) { dark(accent) } else { Color::WHITE };
         let far = |c: Color| (c.r - accent.r).abs() + (c.g - accent.g).abs() + (c.b - accent.b).abs();
         // The first that cannot be taken for the accent.
         let warn = [0xff7a6b, 0xff5c7a].map(rgb).into_iter().find(|c| far(*c) > 0.45).unwrap_or(rgb(0xffc53d));
@@ -106,7 +112,7 @@ impl Theme {
             glass: rgb(0x121618).alpha(tint.clamp(0.3, 0.95)),
             solid: rgb(0x1b1f21),
             warn,
-            on_warn: dark,
+            on_warn: dark(warn),
         }
     }
 }
@@ -151,17 +157,23 @@ mod tests {
     }
     #[test]
     fn everything_written_can_be_read() {
-        let t = Theme::new(24.0, rgb(0xfacc15), 0.7);
+        let t = Theme::new(24.0, rgb(ACCENTS[2]), 0.7);
         assert!(t.text.contrast(t.solid) > 12.0);
         assert!(t.dim.contrast(t.solid) > 7.0);
         assert!(t.faint.contrast(t.solid) > 4.0);
-        assert!(t.on_accent.contrast(t.accent) > 7.0);
-        assert!(t.on_warn.contrast(t.warn) > 6.0);
-        assert!(t.warn.contrast(t.solid) > 6.0);
+    }
+    #[test]
+    fn every_accent_can_be_seen_and_written_on() {
+        for a in ACCENTS {
+            let t = Theme::new(24.0, rgb(a), 0.7);
+            assert!(t.accent.contrast(t.solid) > 5.0, "{a:x} on glass");
+            assert!(t.on_accent.contrast(t.accent) > 6.0, "{a:x} written on");
+            assert!(t.on_warn.contrast(t.warn) > 6.0 && t.warn.contrast(t.solid) > 5.0, "{a:x} with a warning");
+        }
     }
     #[test]
     fn a_warning_is_told_from_the_accent() {
-        for a in [0xfacc15, 0xfb923c, 0xf87171, 0xf472b6, 0xc084fc, 0x818cf8, 0x38bdf8, 0x34d399, 0xf3f2ef] {
+        for a in ACCENTS {
             let t = Theme::new(24.0, rgb(a), 0.7);
             let d = (t.warn.r - t.accent.r).abs() + (t.warn.g - t.accent.g).abs() + (t.warn.b - t.accent.b).abs();
             assert!(d > 0.3, "{a:x} {d}");

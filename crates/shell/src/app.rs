@@ -72,6 +72,8 @@ pub enum Tick {
     Networks,
     /// See whether the menu of a program in the background is still open.
     Guest,
+    /// See whether the Start menu of Windows is open by now, to put ours in its place.
+    Instead,
     /// Look at the list of windows again.
     Windows,
     /// See whether something is in full screen.
@@ -188,6 +190,10 @@ pub struct App {
     pub game: bool,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
+    /// Who was in front last, apart from us and the Start menu of Windows.
+    front: isize,
+    /// Until when the Start menu of Windows gives way to ours, should it open.
+    instead: Option<Instant>,
     pub hover: Option<(isize, Hit)>,
     /// Which glass the pointer is on.
     pub over: Option<(isize, Id)>,
@@ -327,6 +333,8 @@ impl App {
             reaches: None,
             game: false,
             before: 0,
+            front: 0,
+            instead: None,
             hover: None,
             over: None,
             pointer: None,
@@ -1241,6 +1249,36 @@ impl App {
             None => self.close(false),
         }
     }
+    /// The keys of a program that runs as administrator do not reach us, so over one of those Win opens the Start menu of
+    /// Windows. Ours takes its place.
+    fn watch_start(&mut self) {
+        /// It has the keyboard a moment before it is open. In time for a slow computer too.
+        const OPENS: Duration = Duration::from_millis(400);
+        let front = wins::foreground();
+        if front == 0 || self.ours(front) {
+            return;
+        }
+        if !wins::start_host(front) {
+            (self.front, self.instead) = (front, None);
+            return;
+        }
+        if self.run.trial || !self.m.settings.keys.win || self.instead.is_some() || !wins::hides_keys(self.front) {
+            return;
+        }
+        self.instead = Some(Instant::now() + OPENS);
+        self.start_instead();
+    }
+    fn start_instead(&mut self) {
+        let Some(until) = self.instead else { return };
+        if wins::start_open() {
+            self.open(Panel::Start, self.here());
+        } else if Instant::now() < until {
+            self.after(Tick::Instead, 10);
+        } else {
+            // It was the search, which is no menu.
+            self.instead = None;
+        }
+    }
     fn shell(&mut self, code: u32, h: isize) {
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         /// The title or the icon of a window is another one.
@@ -1249,6 +1287,7 @@ impl App {
             // Nothing of ours goes above its menu.
             self.activated();
         } else if ACTIVATED.contains(&code) {
+            self.watch_start();
             self.activated();
             let front = wins::foreground();
             // A panel that never got the keyboard does not hear that it has gone elsewhere.
@@ -1395,6 +1434,7 @@ impl App {
             }
             Msg::Windows(wins::Change::List) => return self.after(Tick::Windows, 60),
             Msg::Windows(wins::Change::Foreground) => {
+                self.watch_start();
                 self.activated();
                 return self.after(Tick::Look, 60);
             }
@@ -1606,6 +1646,7 @@ impl App {
                 }
             }
             Tick::Guest => self.attend(),
+            Tick::Instead => self.start_instead(),
             Tick::Custom => {
                 let s = &self.m.settings;
                 let shows = self.visible && self.screens.iter().any(|x| s.islands(&x.m.name, x.m.primary).contains(&Island::Custom));
@@ -1696,13 +1737,16 @@ impl App {
         self.dirty = true;
     }
     pub fn toggle(&mut self, p: Panel, screen: isize) {
-        if self.shown.panel == Some((screen, p)) {
+        // Below the Start menu of Windows nobody sees it. Then it is meant to come out.
+        if self.shown.panel == Some((screen, p)) && !wins::start_open() {
             self.close(true);
         } else {
             self.open(p, screen);
         }
     }
     pub fn open(&mut self, p: Panel, screen: isize) {
+        let _right = wins::leave_start();
+        self.instead = None;
         self.end_switch();
         self.guest = None;
         match self.shown.panel {
@@ -1796,7 +1840,8 @@ impl App {
     pub fn remember(&mut self) {
         let front = wins::foreground();
         if !self.ours(front) {
-            self.before = front;
+            // Just after Start of Windows has closed nobody may be in front yet.
+            self.before = if front == 0 || wins::start_host(front) { self.front } else { front };
         }
     }
     pub fn open_menu(&mut self, screen: isize, menu: Menu) {

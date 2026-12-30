@@ -413,12 +413,11 @@ pub fn reveal(path: &str) {
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {
-        // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
-        // programs; then only the way Alt+Tab goes is open.
+        // Windows grants the right to do so to whoever sent the last input. It does not say when that input went nowhere, as
+        // over a program running as administrator. When it refuses, only the way Alt+Tab goes is open.
         let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
-        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 {
-            let _ = SetForegroundWindow(w);
-        } else if !SetForegroundWindow(w).as_bool() {
+        SendInput(&nothing, size_of::<INPUT>() as i32);
+        if !SetForegroundWindow(w).as_bool() {
             SwitchToThisWindow(w, true);
         }
     }

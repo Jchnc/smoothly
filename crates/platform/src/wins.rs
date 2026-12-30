@@ -233,6 +233,7 @@ pub fn minimized(h: isize) -> bool {
     unsafe { IsIconic(hwnd(h)).as_bool() }
 }
 pub fn activate(h: isize) {
+    let _right = leave_start();
     unsafe {
         let w = hwnd(h);
         // Windows refuses this for programs that run as administrator, but lets us switch to them,
@@ -252,6 +253,7 @@ pub fn front(h: isize) {
 
 /// Let whoever wants to come to the front, as far as this is ours to give.
 pub fn let_forward() {
+    let _right = leave_start();
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
@@ -424,6 +426,10 @@ pub fn elevated(pid: u32) -> bool {
         !ok || e.TokenIsElevated != 0
     }
 }
+/// Does Windows keep what is typed there from us? It does with programs that run as administrator, unless we do too.
+pub fn hides_keys(h: isize) -> bool {
+    h != 0 && elevated(pid(hwnd(h))) && !elevated(unsafe { GetCurrentProcessId() })
+}
 
 /// `exclusive`: Windows says that this window has the screen to itself. Asked only when the frame says otherwise.
 fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT, q: RECT, exclusive: impl FnOnce() -> bool) -> bool {
@@ -544,6 +550,22 @@ pub fn start_host(h: isize) -> bool {
 pub fn start_open() -> bool {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
     unsafe { CoCreateInstance::<_, IAppVisibility>(&AppVisibility, None, CLSCTX_ALL).and_then(|v| v.IsLauncherVisible()) }.is_ok_and(|v| v.as_bool())
+}
+/// Close the Start menu of Windows if it is open. As long as it is, it lies above everything of ours and Windows lets no
+/// window come to the front. What comes back is the right to do so afterwards, for as long as it is kept.
+pub fn leave_start() -> Option<crate::keys::Right> {
+    const LONGEST: Duration = Duration::from_millis(300);
+    if !start_open() {
+        return None;
+    }
+    // While Start has the keyboard: after it that may be a program running as administrator, and then it is too late.
+    let right = crate::keys::Right::earn();
+    crate::taskbar::close_start();
+    let since = Instant::now();
+    while start_open() && since.elapsed() < LONGEST {
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    Some(right)
 }
 
 /// Whether `h` belongs to a native Windows shell overlay (Start menu, Search, Task View, etc.).

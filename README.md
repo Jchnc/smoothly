@@ -17,7 +17,7 @@ A floating bar where every island opens one thing, and springs back when you are
 | | |
 |---|---|
 | **Start** | Apps, recent files and one search for apps, files, Windows settings, sums and your own commands |
-| **Music** | What is playing, volume with the wheel, and notifications that stay inside the bar |
+| **Music** | What is playing, a way to the window or browser tab it comes from, volume with the wheel, and notifications that stay inside the bar |
 | **Performance** | Processor, graphics, memory, disk and network. Pin the ones you want on the bar |
 | **AI assistants** | What is left of your Claude and Codex limits, and whether it lasts at this pace |
 | **Controls** | Sound, a mixer per app, brightness of every monitor, Bluetooth, night light |

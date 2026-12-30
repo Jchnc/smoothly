@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8,
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -68,6 +68,8 @@ static THREAD: AtomicU32 = AtomicU32::new(0);
 static OVER: AtomicIsize = AtomicIsize::new(0);
 /// The window that takes the keyboard from it, while there is one.
 static HOLDS: AtomicIsize = AtomicIsize::new(0);
+/// Who is to have the keyboard next, see `give`.
+static GIVING: AtomicIsize = AtomicIsize::new(0);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
@@ -536,6 +538,10 @@ unsafe fn pressed(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     mask_key();
                 }
                 if let Some(key) = v.key {
+                    if key == Key::Win {
+                        // Start opens again and wants to keep the keyboard.
+                        GIVING.store(0, Relaxed);
+                    }
                     // Before the shell gets to it, so the next key already goes to the switcher.
                     if matches!(key, Key::Switch(_)) {
                         SWITCHING.store(true, Relaxed);
@@ -581,6 +587,7 @@ pub fn start(post: Post<Key>) {
                 }
                 (true, LOOK) => above.look(),
                 (true, WM_HOTKEY) => crate::util::shield((), || win_pressed((m.lParam.0 >> 16) as u16)),
+                (true, GIVE) => crate::util::shield((), given),
                 (false, SWITCH) => crate::util::shield((), || switch_pressed(m.wParam.0 != 0)),
                 _ => {
                     DispatchMessageW(&m);
@@ -596,6 +603,7 @@ pub fn start(post: Post<Key>) {
 }
 const RENEW: u32 = WM_APP + 1;
 const LOOK: u32 = WM_APP + 2;
+const GIVE: u32 = WM_APP + 3;
 /// Explorer was asked for Alt+Tab; `wparam`: backwards. It and the class are written down in `explorer/explorer.rs` too.
 const SWITCH: u32 = WM_APP + 0x51;
 const HOLDER: PCWSTR = w!("SmoothlyKeys");
@@ -682,7 +690,7 @@ fn win_pressed(vk: u16) {
     }
     let h = Held::now();
     if h.win {
-        STATE.with_borrow_mut(|(m, _)| m.win_began(vk, h, unsafe { windows::Win32::System::SystemInformation::GetTickCount() }));
+        STATE.with_borrow_mut(|(m, _)| m.win_began(vk, h, unsafe { GetTickCount() }));
     } else {
         // Gone again already.
         FROM.set(0);
@@ -695,7 +703,7 @@ fn switch_pressed(back: bool) {
         tell(Key::Switch(back));
         return tell(Key::SwitchDone);
     }
-    STATE.with_borrow_mut(|(m, _)| m.switch_began(back, unsafe { windows::Win32::System::SystemInformation::GetTickCount() }));
+    STATE.with_borrow_mut(|(m, _)| m.switch_began(back, unsafe { GetTickCount() }));
     FROM.set(0);
     SWITCHING.store(true, Relaxed);
     tell(Key::Switch(back));
@@ -732,6 +740,39 @@ fn hand_back(vk: u16, down: bool, v: &Verdict) {
             // From here on the hook is deaf again.
             STATE.with_borrow_mut(|(m, _)| *m = Machine::default());
         }
+    }
+}
+
+/// Give the keyboard back to a program that hides its keys. Not while Win is down: it would be let go of out of our sight,
+/// and Windows would open its Start. This thread hears the keys too, so none is pressed unheard in between.
+/// False if `h` is no such program, or this is not all it takes.
+pub fn give(h: isize) -> bool {
+    let t = THREAD.load(Relaxed);
+    if h == 0 || h != OVER.load(Relaxed) || HOLDS.load(Relaxed) == 0 || t == 0 || wins::minimized(h) || wins::start_open() {
+        return false;
+    }
+    GIVING.store(h, Relaxed);
+    unsafe { PostThreadMessageW(t, GIVE, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+fn given() {
+    let to = GIVING.swap(0, Relaxed);
+    let front = wins::foreground();
+    if to == 0 || front != 0 && wins::pid(hwnd(front)) != unsafe { GetCurrentProcessId() } {
+        // Somebody else has come forward since.
+        return;
+    }
+    // Windows knows of a key only after the hook does.
+    const LATE: u32 = 100;
+    let pressed = STATE.with_borrow(|(m, _)| m.win && unsafe { GetTickCount() }.wrapping_sub(m.win_at) < LATE);
+    if pressed || Held::now().win {
+        // The same as if it had been pressed over that program: `hand_back` does the rest.
+        let _ = unsafe { SetForegroundWindow(hwnd(HOLDS.load(Relaxed))) };
+        return FROM.set(to);
+    }
+    wins::front(to);
+    // Pressed at this very moment, while the hotkey still found us in front.
+    if let Some(v) = [VK_LWIN, VK_RWIN].into_iter().find(|v| held(*v)) {
+        win_pressed(v.0);
     }
 }
 

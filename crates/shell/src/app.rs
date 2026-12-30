@@ -1276,7 +1276,7 @@ impl App {
     /// The keyboard was taken from somebody for a shortcut, and nothing came of it that wants it.
     fn hand_back(&mut self) {
         let h = wins::foreground();
-        if h != 0 && h == keys::holder() && self.shown.panel.is_none() && self.shown.switcher.is_none() && self.m.switcher.windows.is_empty() {
+        if h != 0 && h == keys::holder() && self.shown.panel.is_none() && self.shown.switcher.is_none() && self.m.switcher.windows.is_empty() && !keys::give(self.front) {
             wins::front(self.front);
         }
     }
@@ -1889,7 +1889,7 @@ impl App {
             // The window that was in front may be the one that was just closed.
             let there = |w: &wins::Win| !w.minimized && wins::exists(w.hwnd);
             let next = Some(before).filter(|w| *w != 0 && wins::exists(*w)).or_else(|| self.m.apps.windows.iter().find(|w| there(w)).map(|w| w.hwnd));
-            if let Some(w) = next {
+            if let Some(w) = next.filter(|w| !keys::give(*w)) {
                 wins::activate(w);
             }
         }

@@ -1,7 +1,12 @@
 //! Invented data, for pictures of the interface and for looking at it without touching anything real.
 use crate::icon::{self, Icon};
 use crate::lang::t;
-use crate::modules::{controls::Screen, notes::Item, start::Recent, Model};
+use crate::modules::{
+    controls::Screen,
+    notes::{Item, FILM},
+    start::Recent,
+    Model,
+};
 use smoothly_compose::{Bitmap, Gfx, Painter, Path, TextStyle};
 use smoothly_core::agents::{Agent, Phase};
 use smoothly_core::color::{rgb, Color};
@@ -299,6 +304,24 @@ pub fn note(which: u32, at: i64) -> Item {
         _ => (t("Correo", "Mail"), t("Tu código de acceso", "Your sign-in code"), t("Tu código es 482913", "Your code is 482913"), None, None),
     };
     Item::new(Note { id: which, app: app.into(), aumid: app.into(), title: title.into(), body: body.into(), at, face, link: None, source: source.map(str::to_string), tray: None })
+}
+
+/// What is told of a film that has been made.
+pub fn film(which: u32, at: i64) -> Item {
+    let (title, body) = (t("Grabación guardada", "Film saved"), t("0:24 · 12,4 MB · Vídeos", "0:24 · 12.4 MB · Videos"));
+    let face = Some(Face { path: "nr".into(), round: false });
+    Item::new(Note {
+        id: which,
+        app: t("la grabación", "the film").into(),
+        aumid: FILM.into(),
+        title: title.into(),
+        body: body.into(),
+        at,
+        face,
+        link: Some("film.mp4".into()),
+        source: None,
+        tray: None,
+    })
 }
 
 pub fn shared(b: Pixels) -> Rc<Bitmap> {

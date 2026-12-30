@@ -60,9 +60,10 @@ pub enum Msg {
     Words(Option<String>),
     /// What a code on the screen says.
     Code(Option<String>),
-    /// Where the film is, if there is one.
-    /// Which one, by its number, and where it is.
-    Filmed(u32, Option<PathBuf>),
+    /// Which film it was, by its number, and what became of it.
+    Filmed(u32, Option<os::film::Made>),
+    /// The window that plays.
+    Source(isize),
     /// How far a new version has come, and whether somebody asked for it.
     Update(smoothly_core::update::State, bool),
     /// Something nobody waits for.

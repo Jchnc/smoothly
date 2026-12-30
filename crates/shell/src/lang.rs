@@ -47,6 +47,17 @@ pub fn day_short(w: usize, letters: usize) -> &'static str {
     let d = day(w);
     d.char_indices().nth(letters).map_or(d, |(i, _)| &d[..i])
 }
+/// `840 KB`, `12,4 MB`, `1,2 GB`.
+pub fn size(bytes: u64) -> String {
+    let mb = bytes as f64 / 1e6;
+    let s = match mb {
+        m if m < 1.0 => format!("{:.0} KB", (m * 1000.0).max(1.0)),
+        m if m < 100.0 => format!("{m:.1} MB"),
+        m if m < 1000.0 => format!("{m:.0} MB"),
+        m => format!("{:.1} GB", m / 1000.0),
+    };
+    t(s.replace('.', ","), s.clone())
+}
 /// `2 h 10 min`, `45 min`; less than a minute counts as one.
 pub fn span(secs: i64) -> String {
     let m = ((secs + 59) / 60).max(1);

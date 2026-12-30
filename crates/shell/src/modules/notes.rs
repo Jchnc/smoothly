@@ -16,6 +16,10 @@ pub const CARD: f32 = 400.0;
 const PAD: f32 = 8.0;
 /// The card shows so many at once; the panel has them all.
 const AT_ONCE: usize = 3;
+/// Who tells that a film is finished: ourselves.
+pub const FILM: &str = "smoothly:film";
+/// The buttons below one that offers something to do.
+const BUTTONS: f32 = 32.0;
 
 #[derive(Clone)]
 pub struct Item {
@@ -28,6 +32,10 @@ impl Item {
     pub fn new(note: Note) -> Item {
         let code = codes::find(&format!("{}\n{}", note.title, note.body));
         Item { note, code, copied: false }
+    }
+    /// It tells of a film, which can be looked at or found in its folder.
+    pub fn film(&self) -> bool {
+        self.note.aumid == FILM
     }
 }
 
@@ -68,8 +76,8 @@ impl Notes {
         }
         for id in fresh.iter().filter(|f| self.all.iter().any(|n| n.note.id == **f)) {
             self.toasts.retain(|t| t.id != *id);
-            // A code takes a moment to be used.
-            let more = if self.find(*id).is_some_and(|n| n.code.is_some()) { 3 } else { 1 };
+            // A code takes a moment to be used, and what to do with a film one to be decided.
+            let more = self.find(*id).map_or(1, |n| if n.code.is_some() { 3 } else { 1 + n.film() as i64 });
             self.toasts.insert(0, Toast { id: *id, left: millis * more });
         }
         !fresh.is_empty()
@@ -120,7 +128,8 @@ pub struct Face {
 impl Face {
     pub fn of(cx: Cx, n: &Note) -> Face {
         let person = n.face.as_ref().and_then(|f| Some((cx.m.pictures.get(&format!("face:{}", f.path))?, f.round)));
-        Face { person, app: cx.m.pictures.art(&n.aumid) }
+        let app = if n.aumid == FILM { Art::Tile(Icon::Film, rgb(0x43474a)) } else { cx.m.pictures.art(&n.aumid) };
+        Face { person, app }
     }
     pub fn key(&self) -> (usize, usize) {
         (self.person.as_ref().map_or(0, |p| Rc::as_ptr(&p.0) as usize), self.app.key())
@@ -171,13 +180,17 @@ fn measure(cx: Cx, n: &Item, w: f32, card: bool) -> Place {
         let one = cx.fonts.measure("X", 13.0, 400, None).1;
         cx.fonts.measure(&n.note.body, 13.0, 400, Some(words)).1.min(one * 2.0 + 0.5).ceil()
     };
-    Place { h: (16.0 + 20.0 + body).max(if card { 60.0 } else { 54.0 }), body, words }
+    let below = if card && n.film() { BUTTONS + 10.0 } else { 0.0 };
+    Place { h: (16.0 + 20.0 + body).max(if card { 60.0 } else { 54.0 }) + below, body, words }
 }
 
 /// One notification. In the card it has a cross at its end; in the list the cross takes the place of the time.
 fn note<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: (f32, f32), w: f32, n: &'a Item, card: bool) -> f32 {
     let place = measure(cx, n, w, card);
-    let (h, body, words) = (place.h, place.body, place.words);
+    let (body, words) = (place.body, place.words);
+    let film = card && n.film();
+    let whole = place.h;
+    let h = if film { whole - BUTTONS - 10.0 } else { whole };
     let id = n.note.id;
     let face = Face::of(cx, &n.note);
     let over = matches!(cx.hot, Some(Act::Note(i) | Act::Dismiss(i)) if *i == id);
@@ -186,7 +199,7 @@ fn note<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: (f32, f32), w: f32, n: &'a Item
     let time = cx.wide(&when, 12.0, 400);
     let name = cx.wide(&title, 14.0, 600);
     let depends = (id, face.key(), over && !card, when.clone(), (title.clone(), &n.note.body), &n.code, n.copied, &n.note.source);
-    let r = rect(at.0, at.1, w, h);
+    let r = rect(at.0, at.1, w, whole);
     let draw = move |ui: &mut Ui| {
         let (a, th) = (ui.area(), ui.t);
         let radius = if card { (th.r.panel - PAD).max(th.r.floor) } else { th.r.card };
@@ -207,6 +220,20 @@ fn note<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: (f32, f32), w: f32, n: &'a Item
             None => ui.text(&n.note.body, rect(left, top + 20.0, words, body + 1.0), TextStyle::new(13.0, 400, th.text.alpha(0.78)).wrap()),
         }
         ui.zone(a, radius, Act::Note(id), &format!("{title}. {}", n.note.body));
+        if film {
+            let each = (w - 20.0 - 6.0) / 2.0;
+            let q = th.r.within(radius, 10.0).max(th.r.inner).min(BUTTONS / 2.0);
+            let all = [
+                (t("Ver", "Watch"), Act::Note(id), th.accent, TextStyle::new(13.0, 600, th.on_accent)),
+                (t("Mostrar en la carpeta", "Show in folder"), Act::Reveal(id), th.fill, TextStyle::new(13.0, 500, th.text)),
+            ];
+            for (i, (label, act, ground, style)) in all.into_iter().enumerate() {
+                let b = rect(10.0 + i as f32 * (each + 6.0), h, each, BUTTONS);
+                ui.p.fill(b, q, ground);
+                ui.text(label, b, style.center());
+                ui.zone(b, q, act, label);
+            }
+        }
         if let (true, Some(_)) = (card, &n.code) {
             let b = rect(w - 44.0 - 80.0, (h - 32.0) / 2.0, 80.0, 32.0);
             let q = th.r.pill(16.0).min(radius);
@@ -228,7 +255,7 @@ fn note<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: (f32, f32), w: f32, n: &'a Item
     } else {
         page.scrolled(r, depends, draw);
     }
-    h
+    whole
 }
 
 /// The card that grows out of the pill, or nothing when there is nothing to say in full.

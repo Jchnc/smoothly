@@ -274,6 +274,7 @@ fn whole<'a>(cx: Cx<'a>, w: f32) -> Page<'a> {
                 let more = m.notes.toasts.len() - 1;
                 let right = match &n.code {
                     Some(_) => tag(&mut page, if n.copied { t("Copiado", "Copied") } else { t("Copiar", "Copy") }),
+                    None if n.film() => tag(&mut page, t("Ver", "Watch")),
                     None if more > 0 => {
                         page.part(rect(6.0 + inner - END - 24.0, 6.0, 24.0, 36.0), more, move |ui| ui.text(&format!("+{more}"), ui.area(), TextStyle::new(12.0, 400, ui.t.dim).right()));
                         END + 32.0

@@ -22,6 +22,7 @@ pub mod search;
 pub mod settings;
 pub mod store;
 pub mod sun;
+pub mod tabs;
 pub mod tasks;
 pub mod theme;
 pub mod toast;

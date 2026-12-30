@@ -184,6 +184,8 @@ pub enum Act {
     Next,
     Previous,
     Seek,
+    /// To the window that plays, and the tab in it.
+    Source,
     TimerMinutes,
     TimerStart,
     TimerPause,
@@ -230,6 +232,8 @@ pub enum Act {
     Draw,
     // Notifications.
     Note(u32),
+    /// Show the file it is about in its folder.
+    Reveal(u32),
     Dismiss(u32),
     Copy(u32),
     ClearNotes,

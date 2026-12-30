@@ -1,4 +1,5 @@
 //! Films of the screen, written by what Windows has for that.
+use crate::image::Pixels;
 use crate::screen::{Area, Camera};
 use crate::Post;
 use std::path::PathBuf;
@@ -12,6 +13,14 @@ use windows::Win32::System::Com::*;
 /// Pictures a second.
 const RATE: u32 = 30;
 
+/// One that is finished.
+pub struct Made {
+    pub file: PathBuf,
+    pub seconds: i64,
+    pub bytes: u64,
+    /// A small picture of how it begins.
+    pub small: Option<Pixels>,
+}
 /// One that is being made. It ends when this goes.
 pub struct Film(Arc<AtomicBool>);
 impl Drop for Film {
@@ -34,8 +43,8 @@ pub fn end_all(time: Duration) {
     }
 }
 
-/// Film a part of the desktop. `done` hears where the film is once it is finished, or that there is none.
-pub fn start(a: Area, to: PathBuf, done: Post<Option<PathBuf>>) -> Film {
+/// Film a part of the desktop. `done` hears of the film once it is finished, or that there is none.
+pub fn start(a: Area, to: PathBuf, done: Post<Option<Made>>) -> Film {
     let over = Arc::new(AtomicBool::new(false));
     let end = over.clone();
     crate::util::thread("film", move || {
@@ -47,7 +56,7 @@ pub fn start(a: Area, to: PathBuf, done: Post<Option<PathBuf>>) -> Film {
             let _ = std::fs::remove_file(&to);
         }
         BUSY.fetch_sub(1, SeqCst);
-        done(made.is_ok().then_some(to));
+        done(made.ok().map(|(time, small)| Made { seconds: (time.as_secs_f64().round() as i64).max(1), bytes: std::fs::metadata(&to).map_or(0, |m| m.len()), small, file: to }));
     });
     Film(over)
 }
@@ -68,7 +77,7 @@ unsafe fn picture(kind: GUID, w: u32, h: u32) -> Result<IMFMediaType> {
         Ok(t)
     }
 }
-unsafe fn make(a: Area, to: &std::path::Path, end: &AtomicBool) -> Result<()> {
+unsafe fn make(a: Area, to: &std::path::Path, end: &AtomicBool) -> Result<(Duration, Option<Pixels>)> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
@@ -77,7 +86,7 @@ unsafe fn make(a: Area, to: &std::path::Path, end: &AtomicBool) -> Result<()> {
         made
     }
 }
-unsafe fn write(a: Area, to: &std::path::Path, end: &AtomicBool) -> Result<()> {
+unsafe fn write(a: Area, to: &std::path::Path, end: &AtomicBool) -> Result<(Duration, Option<Pixels>)> {
     unsafe {
         // The format wants even sizes.
         let (w, h) = (a.w & !1, a.h & !1);
@@ -99,9 +108,14 @@ unsafe fn write(a: Area, to: &std::path::Path, end: &AtomicBool) -> Result<()> {
         let each = Duration::from_secs(1) / RATE;
         let since = Instant::now();
         let mut next = since;
+        let mut small = None;
         while !end.load(Relaxed) && !ENDS.load(Relaxed) {
             camera.look(a.x, a.y, true);
             let bytes = camera.bytes();
+            if small.is_none() {
+                let k = (320.0 / w.max(h) as f32).min(1.0);
+                small = Some(camera.pixels().shrink((w as f32 * k) as u32, (h as f32 * k) as u32));
+            }
             let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
             let mut at = std::ptr::null_mut();
             buffer.Lock(&mut at, None, None)?;
@@ -117,7 +131,9 @@ unsafe fn write(a: Area, to: &std::path::Path, end: &AtomicBool) -> Result<()> {
             next = (next + each).max(Instant::now());
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
-        writer.Finalize()
+        let time = since.elapsed();
+        writer.Finalize()?;
+        Ok((time, small))
     }
 }
 
@@ -133,7 +149,8 @@ mod tests {
         let film = start(Area::new(0, 0, 321, 200), to.clone(), Arc::new(move |f| drop(tx.lock().unwrap().send(f))));
         std::thread::sleep(Duration::from_millis(1200));
         drop(film);
-        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap().as_ref(), Some(&to));
+        let made = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert!(made.file == to && made.seconds == 1 && made.bytes > 1000 && made.small.is_some_and(|s| s.w == 320));
         unsafe {
             MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(to.as_os_str()), None).unwrap();

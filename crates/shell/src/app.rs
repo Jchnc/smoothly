@@ -1315,6 +1315,7 @@ impl App {
             Msg::Words(s) => self.words(s),
             Msg::Code(s) => self.code(s),
             Msg::Filmed(n, f) => self.filmed(n, f),
+            Msg::Source(h) => wins::activate(h),
             Msg::Key(k) => return self.key_of_windows(k),
             // One may still be on its way when nobody listens any more.
             Msg::Beat(v) => return self.screens.iter().filter(|_| self.hears.is_some()).for_each(|s| s.beat(v)),
@@ -1420,11 +1421,7 @@ impl App {
             Msg::Tray(tray::Event::Balloon { hwnd, title, body, icon }) => {
                 let exe = util::process_path(tray::window_pid(hwnd)).unwrap_or_default();
                 let app = self.m.apps.installed.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
-                let note = notify::Note { id: self.balloon(), app: self.m.apps.name(&app), aumid: app, title, body, at: util::now(), face: None, link: None, source: None, tray: icon };
-                let mut all: Vec<_> = self.m.notes.all.iter().map(|n| n.note.clone()).collect();
-                let id = note.id;
-                all.push(note);
-                return self.message(Msg::Notes(notify::Event::All(all, vec![id])));
+                return self.notify(notify::Note { id: 0, app: self.m.apps.name(&app), aumid: app, title, body, at: util::now(), face: None, link: None, source: None, tray: icon });
             }
             Msg::Windows(wins::Change::List) => return self.after(Tick::Windows, 60),
             Msg::Windows(wins::Change::Foreground) => {
@@ -1504,6 +1501,13 @@ impl App {
         self.dirty = true;
     }
     /// A number for a message Windows has none for.
+    /// Tell something that Windows knows nothing of.
+    pub fn notify(&mut self, note: notify::Note) {
+        let id = self.balloon();
+        let mut all: Vec<_> = self.m.notes.all.iter().map(|n| n.note.clone()).collect();
+        all.push(notify::Note { id, ..note });
+        self.message(Msg::Notes(notify::Event::All(all, vec![id])));
+    }
     fn balloon(&self) -> u32 {
         let top = u32::MAX;
         (0..).map(|i| top - i).find(|id| self.m.notes.find(*id).is_none()).unwrap_or(top)

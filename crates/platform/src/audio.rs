@@ -278,7 +278,7 @@ fn speaks_of(app: &str, exe: &str) -> bool {
     stem.len() > 2 && app.to_lowercase().contains(&stem)
 }
 /// Which program makes the sound of a player: one of `exes`, or one its name speaks of, or the only one that makes any.
-fn maker<'a>(app: &str, exes: &[String], all: &'a [Session]) -> Option<&'a str> {
+pub fn maker<'a>(app: &str, exes: &[String], all: &'a [Session]) -> Option<&'a str> {
     let all: Vec<&Session> = all.iter().filter(|s| !s.exe.is_empty()).collect();
     let mut playing = all.iter().filter(|s| s.playing);
     let known = |s: &Session| exes.iter().any(|e| e.eq_ignore_ascii_case(&s.exe));

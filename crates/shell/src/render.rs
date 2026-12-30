@@ -273,9 +273,15 @@ pub fn run(args: &[String]) -> Result<()> {
     s.shot(dir, "pill-note", &m, None, nothing)?;
     m.notes.toasts = vec![toast(4), toast(3)];
     s.shot(dir, "pill-code", &m, None, nothing)?;
+    m.notes.all.push(sample::film(5, m.utc));
+    m.notes.toasts = vec![toast(5)];
+    s.shot(dir, "pill-film", &m, None, nothing)?;
     m.notes.near = true;
     m.notes.toasts = vec![toast(3), toast(4), toast(1), toast(2)];
     s.shot(dir, "card", &m, None, nothing)?;
+    m.notes.toasts = vec![toast(5)];
+    s.shot(dir, "card-film", &m, None, nothing)?;
+    m.notes.toasts.push(toast(3));
     m.ai.agents[0].phase = smoothly_core::agents::Phase::Approval;
     s.shot(dir, "card-agent", &m, None, nothing)?;
     m.notes.near = false;

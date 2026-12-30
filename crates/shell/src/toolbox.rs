@@ -2,8 +2,9 @@
 use crate::act::{Panel, Shot};
 use crate::app::{App, Tick};
 use crate::icon::Icon;
-use crate::lang::t;
+use crate::lang::{self, t};
 use crate::link::{Link, Msg};
+use crate::modules::notes;
 use crate::modules::pill::Flash;
 use crate::modules::tools::Last;
 use crate::snip::{self, Aim, Edge, Got, Snip, Use};
@@ -11,7 +12,9 @@ use crate::win::Ev;
 use smoothly_compose::Bitmap;
 use smoothly_core::date::Date;
 use smoothly_core::settings::{Island, Tool};
+use smoothly_core::toast::Face;
 use smoothly_platform::image::{self, Pixels};
+use smoothly_platform::notify::Note;
 use smoothly_platform::screen::{self, Area};
 use smoothly_platform::util::{self, Monitor};
 use smoothly_platform::{clipboard, film, power, read, wins};
@@ -268,17 +271,38 @@ impl App {
             None => self.say(Icon::Qr, t("Copia antes un texto corto", "Copy a short text first")),
         }
     }
-    pub fn filmed(&mut self, n: u32, file: Option<PathBuf>) {
+    pub fn filmed(&mut self, n: u32, made: Option<film::Made>) {
         // The next one may have begun already.
         if n == self.overlay.films {
             (self.overlay.film, self.m.tools.film) = (None, None);
         }
-        match file {
-            Some(f) => {
-                self.m.tools.last = Some(Last { file: Some(f), small: None });
-                self.say(Icon::Film, t("Grabación guardada", "The film is saved"));
-            }
-            None => self.say(Icon::Offline, t("No se pudo grabar", "It could not be filmed")),
+        let Some(f) = made else {
+            self.say(Icon::Offline, t("No se pudo grabar", "It could not be filmed"));
+            return self.later(Tick::Flash, SAYS);
+        };
+        self.m.tools.last = Some(Last { file: Some(f.file.clone()), small: None });
+        let face = f.small.map(|p| {
+            let path = f.file.to_string_lossy().into_owned();
+            self.m.pictures.put(format!("face:{path}"), Some(p));
+            Face { path, round: false }
+        });
+        let folder = f.file.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        self.notify(Note {
+            id: 0,
+            app: t("la grabación", "the film").into(),
+            aumid: notes::FILM.into(),
+            title: t("Grabación guardada", "Film saved").into(),
+            body: format!("{} · {} · {folder}", lang::clock(f.seconds), lang::size(f.bytes)),
+            at: util::now(),
+            face,
+            link: Some(f.file.to_string_lossy().into()),
+            source: None,
+            tray: None,
+        });
+        // Whoever is not to be disturbed still wants to know that it went well.
+        if self.m.notes.toasts.is_empty() && self.shown.panel.is_none_or(|p| p.1 != Panel::Calendar) {
+            self.say(Icon::Film, t("Grabación guardada", "Film saved"));
+            self.later(Tick::Flash, SAYS);
         }
     }
     pub fn again(&mut self, which: Tool) {

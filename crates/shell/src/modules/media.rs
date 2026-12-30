@@ -73,6 +73,9 @@ pub fn panel(cx: Cx) -> Page {
     let (can_prev, can_next, playing, there) = (track.is_some_and(|t| t.can_prev), track.is_some_and(|t| t.can_next), m.playing(), track.is_some());
     let which = cover.as_ref().map(|c| Rc::as_ptr(c) as usize);
     let y = super::title(&mut page, if playing { t("Reproduciendo", "Now playing") } else { t("Música", "Music") }.into(), None);
+    if there {
+        page.part(rect(page.w - 42.0, 10.0, 32.0, 32.0), "source", |ui| ui.round(Icon::Go, ui.area(), 18.0, Act::Source, t("Ir a donde suena", "Go to where it plays")));
+    }
     let card = rect(10.0, y, 328.0, 140.0);
     let words = [rect(148.0, 13.0, 168.0, 24.0), rect(148.0, 37.0, 168.0, 19.0)];
     let styles = [TextStyle::new(17.0, 600, cx.t().text), TextStyle::new(13.0, 400, cx.t().text.alpha(0.8))];

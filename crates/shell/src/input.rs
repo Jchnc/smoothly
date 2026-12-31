@@ -1236,22 +1236,24 @@ impl App {
         }
         self.dirty = true;
     }
+    /// A click on a notification opens the program that sent it, and nothing in it. Only what comes from no program, such
+    /// as the parts of Windows, leads to what it is about.
     fn open_note(&mut self, id: u32) {
         let Some(n) = self.m.notes.find(id).map(|n| n.note.clone()) else { return };
         self.dismiss(id);
         self.close(false);
-        if let Some(l) = n.link {
+        // Some programs send theirs under a name of their own.
+        let app = self.m.apps.of_sender(&n.aumid, &n.app);
+        let windows: Vec<isize> = self.m.apps.windows_of(&app).iter().map(|w| w.hwnd).collect();
+        if let Some(l) = n.link.filter(|_| windows.is_empty() && !self.m.apps.installed.iter().any(|a| a.id == app)) {
             return self.open_file(l);
         }
         if n.tray.as_ref().is_some_and(tray::balloon_clicked) || n.aumid.is_empty() {
             return;
         }
-        // Some programs send theirs under a name of their own.
-        let known = self.m.apps.installed.iter().find(|a| a.id == n.aumid || !n.app.is_empty() && a.name.eq_ignore_ascii_case(&n.app)).map(|a| a.id.clone());
-        let windows: Vec<isize> = self.m.apps.windows_of(known.as_deref().unwrap_or(&n.aumid)).iter().map(|w| w.hwnd).collect();
         match tasks::to_show(&windows, self.m.apps.active) {
             Some(w) => wins::activate(w),
-            None => self.launch(known.unwrap_or(n.aumid)),
+            None => self.launch(app),
         }
     }
 

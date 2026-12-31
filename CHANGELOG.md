@@ -3,6 +3,20 @@
 Versions follow [Semantic Versioning](https://semver.org). While Smoothly is below 1.0, a minor version adds features and
 a patch version fixes or refines what is there. The section of a version is also the text of its release.
 
+## [0.7.0] - 2026-12-31
+
+### Added
+
+- Immersive mode: the windows of all your apps get the rounding of the bar. Maximised, they keep round lower corners or
+  float with some room around them. A glass frame and an accent line are optional. Turn it on in *Settings → Windows*.
+- Search in the settings.
+- *Remove* in the menu of each island, and a way from there to its settings.
+
+### Changed
+
+- The settings are now short pages in four groups, and options only show when they apply.
+- Panels, islands and highlights change shape more smoothly.
+
 ## [0.6.1] - 2026-12-31
 
 ### Fixed
@@ -84,6 +98,7 @@ a patch version fixes or refines what is there. The section of a version is also
 
 First public version.
 
+[0.7.0]: https://github.com/Jchnc/smoothly/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Jchnc/smoothly/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Jchnc/smoothly/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Jchnc/smoothly/compare/v0.5.1...v0.5.2

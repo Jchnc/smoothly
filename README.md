@@ -66,7 +66,7 @@ Accent, rounding, glass and size change while you drag. Every inner corner follo
 | **Controls** | Sound, a mixer per app, brightness of every monitor, Wi-Fi, Bluetooth, airplane mode, night light |
 | **Clock** | Notifications, calendar and a timer |
 | **Tools** | Capture or record the screen, copy text off it, pick a colour, measure, magnify, make a QR code, keep the PC awake |
-| **Tasks** | Downloads, copies and AI agents show their progress on the icon of their app |
+| **Tasks** | Unread badges on app icons, and the progress of downloads, copies and AI agents |
 | **Alt + Tab** | Live windows; type to filter them |
 
 <p align="center">

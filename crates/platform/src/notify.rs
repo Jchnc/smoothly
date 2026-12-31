@@ -60,6 +60,8 @@ pub enum Cmd {
 /// How long to wait before looking again when there is something to wait for, and when there is not.
 const TURN: Duration = Duration::from_millis(1500);
 const IDLE: Duration = Duration::from_secs(60);
+/// How often to see whether anything was written when nobody says so. That is one look at the time of two files.
+const GLANCE: Duration = Duration::from_millis(800);
 
 /// Windows counts tenths of a microsecond since 1601.
 const SECOND: i64 = 10_000_000;
@@ -158,8 +160,9 @@ fn still_gone(gone: &mut HashSet<u32>, present: &[u32]) {
     gone.retain(|id| present.contains(id));
 }
 
-/// Windows tells when something is written to the folder of the list, so nobody has to go and see. If it does not, this
-/// is a clock.
+/// Windows tells when something is written to the folder of the list, but not always: once the second file has grown as
+/// large as it gets, it is written over in place, and that is only told when somebody closes it. If it cannot tell at all,
+/// this is a clock.
 fn watch(tx: Sender<Cmd>) {
     crate::util::thread("notifications-watch", move || unsafe {
         let what = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_FILE_NAME;
@@ -204,7 +207,7 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         loop {
             // The change event only works for packaged apps, so see whether something was written. Now and then look
             // anyway: some run out.
-            match rx.recv_timeout(if looks.quiet() { IDLE.saturating_sub(before.elapsed()) } else { TURN }) {
+            match rx.recv_timeout(GLANCE) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
                     gone.insert(id);
@@ -293,6 +296,24 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
 mod tests {
     use super::*;
 
+    /// What comes in within a while, and how long after it was sent, without the words: `cargo test -p smoothly-platform
+    /// what_comes_in -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "looks at the notifications of this computer"]
+    fn what_comes_in() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ask = start(std::sync::Arc::new(move |e| {
+            let _ = tx.send(e);
+        }));
+        let from = Instant::now();
+        while let Ok(e) = rx.recv_timeout(Duration::from_secs(14).saturating_sub(from.elapsed())) {
+            match e {
+                Event::Denied => println!("{:?} denied", from.elapsed()),
+                Event::All(all, new) => println!("{:?} at {} all {:?} new {new:?}", from.elapsed(), crate::util::now(), all.iter().map(|n| (n.id, n.at, n.aumid.as_str())).collect::<Vec<_>>()),
+            }
+        }
+        let _ = ask.send(Cmd::Stop);
+    }
     #[test]
     fn only_current_toasts_are_read() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();

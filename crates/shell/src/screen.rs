@@ -283,6 +283,10 @@ pub struct Screen {
     boxes: Vec<(i32, i32, i32, i32, i32)>,
     bounds: (i32, i32, i32, i32),
     strip: Option<Strip>,
+    /// Maximised windows keep away from the other edges too, and what reserves the room for that: a strip needs a window
+    /// that stands for it.
+    pub float: bool,
+    pegs: Vec<(isize, Strip, Edge)>,
     /// What makes a screen darker that cannot do so itself.
     veil: Option<isize>,
     gone: bool,
@@ -364,6 +368,8 @@ impl Screen {
             boxes: vec![],
             bounds: (0, 0, 1, 1),
             strip: None,
+            float: false,
+            pegs: vec![],
             veil: None,
             gone: true,
             slide: Animated::new(0.0),
@@ -397,9 +403,7 @@ impl Screen {
             self.room.gap = m.settings.bar.gap;
             // It is made to fit again once the bar has its new place.
             self.grow_window();
-            if self.strip.is_some() {
-                self.reserve(true);
-            }
+            self.reserve(self.strip.is_some());
         }
         Ok(())
     }
@@ -425,8 +429,8 @@ impl Screen {
             // All of it is somewhere else at once.
             self.fresh = true;
         }
-        if done && self.strip.is_some() {
-            self.reserve(true);
+        if done {
+            self.reserve(self.strip.is_some());
         }
         Ok(())
     }
@@ -445,6 +449,7 @@ impl Screen {
 
     /// Keep maximised windows off the bar.
     pub fn reserve(&mut self, on: bool) {
+        self.reserve_rest(on);
         if !on {
             self.strip = None;
             return;
@@ -453,11 +458,42 @@ impl Screen {
         let strip = self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP));
         strip.set(&self.m, self.room.dock.edge, thick);
     }
+    /// The same room as the bar has around it, along every edge that has no bar.
+    fn reserve_rest(&mut self, bar: bool) {
+        let gap = self.gap();
+        let wanted = |e: Edge| gap > 0 && !(bar && e == self.room.dock.edge);
+        let (keep, go): (Vec<_>, Vec<_>) = self.pegs.drain(..).partition(|p| wanted(p.2));
+        go.into_iter().for_each(unpeg);
+        self.pegs = keep;
+        for edge in Edge::ALL.into_iter().filter(|e| wanted(*e)) {
+            if !self.pegs.iter().any(|p| p.2 == edge) {
+                let Ok(h) = win::peg() else { continue };
+                self.pegs.push((h, Strip::new(h, win::STRIP), edge));
+            }
+        }
+        for (_, strip, edge) in &self.pegs {
+            strip.set(&self.m, *edge, gap);
+        }
+    }
+    fn gap(&self) -> i32 {
+        if self.float {
+            (self.room.gap * self.k).round() as i32
+        } else {
+            0
+        }
+    }
+    /// Give all of them back. A new Explorer has to be asked for new ones.
+    pub fn forget_strips(&mut self) {
+        self.strip = None;
+        self.pegs.drain(..).for_each(unpeg);
+    }
     /// Explorer has worked out anew what windows may use. It forgets us at times.
     pub fn reserve_again(&mut self) {
-        let thick = self.thick();
-        if self.strip.is_some() && taskbar::work_area(self.m.id).is_some_and(|w| taskbar::strip_uncovered(w, &self.m, self.room.dock.edge, thick)) {
-            self.reserve(true);
+        let Some(work) = taskbar::work_area(self.m.id) else { return };
+        let open = |edge, thick| taskbar::strip_uncovered(work, &self.m, edge, thick);
+        let bar = self.strip.is_some();
+        if bar && open(self.room.dock.edge, self.thick()) || self.pegs.iter().any(|p| open(p.2, self.gap())) {
+            self.reserve(bar);
         }
     }
     /// How much of the screen the bar takes with the space on both sides, in pixels.
@@ -631,9 +667,7 @@ impl Screen {
         self.slide.set(if self.tucked { far[side] } else { 0.0 });
         put(&self.bars, SIDES[side], self.slide.target())?;
         put(&self.bars, SIDES[1 - side], 0.0)?;
-        if self.strip.is_some() {
-            self.reserve(true);
-        }
+        self.reserve(self.strip.is_some());
         Ok(())
     }
     /// Paint a panel before anybody asks for it.
@@ -1396,9 +1430,16 @@ impl Drop for Screen {
         let _ = self.desk.SetIsVisible(false);
         crate::drop::refuse(self.input);
         self.veil.take().into_iter().for_each(win::destroy);
+        self.forget_strips();
         win::destroy(self.input);
         win::destroy(self.show);
     }
+}
+
+/// The strip first: it is known by its window.
+fn unpeg((h, strip, _): (isize, Strip, Edge)) {
+    drop(strip);
+    win::destroy(h);
 }
 
 /// The sides of a place, by their number.

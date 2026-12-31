@@ -1,6 +1,7 @@
 //! The program itself: it hears what happens, keeps the model up to date and has the screens show it.
 //! One thread does all of this and never waits for anything slow; that is done by the threads in `link`.
 use crate::act::{Act, Fold, Panel};
+use crate::frames;
 use crate::icon::Icon;
 use crate::install;
 use crate::lang::{self, t};
@@ -15,7 +16,7 @@ use crate::win::{self, Call, Ev};
 use smoothly_compose::{Bitmap, Gfx};
 use smoothly_core::agents::Phase;
 use smoothly_core::jobs::{work_of, Said};
-use smoothly_core::settings::{Alerts, Feel, Glimpse, Island, Language, Pace, Row, Settings, Stat, Which};
+use smoothly_core::settings::{Alerts, Feel, Glimpse, Island, Language, Outline, Pace, Row, Settings, Stat, Which};
 use smoothly_core::store::{self, KeptTimer, Writer};
 use smoothly_core::theme::Theme;
 use smoothly_core::unread::{self, Told, Unread};
@@ -720,7 +721,11 @@ impl App {
             return;
         }
         let hides: Vec<bool> = self.screens.iter().map(|s| self.hides(s.m.id)).collect();
-        self.screens.iter_mut().zip(hides).for_each(|(s, h)| s.reserve(!h));
+        let float = self.m.settings.windows.on && self.m.settings.windows.float;
+        self.screens.iter_mut().zip(hides).for_each(|(s, h)| {
+            s.float = float;
+            s.reserve(!h);
+        });
     }
     /// Whether this is one of those screens.
     fn among(&self, which: Which, screen: isize) -> bool {
@@ -841,6 +846,22 @@ impl App {
             reduced: !util::system_look().animations,
         };
         self.m.calendar.place = s.clock.place.or_else(util::home_place);
+        self.frame_windows();
+    }
+    /// Have the windows of all apps look as the settings say.
+    fn frame_windows(&self) {
+        let (s, th) = (&self.m.settings, &self.m.theme);
+        let w = &s.windows;
+        let soft = (w.outline != Outline::None).then(|| th.text.alpha(0.2));
+        frames::set(w.on.then(|| frames::Style {
+            radius: s.look.radius,
+            size: s.look.size,
+            ring: w.frame.width(),
+            glass: th.glass,
+            line: soft,
+            front: if w.outline == Outline::Accent { Some(th.accent) } else { soft },
+            float: w.float && !self.run.trial,
+        }));
     }
     /// Change the settings, and keep them.
     pub fn set(&mut self, change: impl FnOnce(&mut Settings)) {
@@ -888,6 +909,7 @@ impl App {
         let named = names(now) != names(before);
         let tasks = now.tasks != before.tasks;
         let hides = now.hide != before.hide;
+        let windows = now.windows != before.windows;
         let tools = now.tools != before.tools || now.bar.islands != before.bar.islands || now.monitors != before.monitors;
         if now.volume.output != before.volume.output {
             let _ = self.to.audio.send(audio::Cmd::Control(now.volume.output.clone()));
@@ -924,7 +946,10 @@ impl App {
         self.after(Tick::Idle, 0);
         self.after(Tick::Hide, 0);
         self.after(Tick::Typing, 0);
-        if hides {
+        if windows {
+            self.frame_windows();
+        }
+        if hides || windows {
             self.reserve();
         }
         self.listen();
@@ -1311,7 +1336,7 @@ impl App {
                 // A new taskbar knows nothing about the old one, nor about our strips.
                 if !self.run.trial {
                     taskbar::cover_again();
-                    self.screens.iter_mut().for_each(|s| s.reserve(false));
+                    self.screens.iter_mut().for_each(|s| s.forget_strips());
                     self.reserve();
                     self.after(Tick::Cover, 1500);
                 }

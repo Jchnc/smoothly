@@ -10,6 +10,7 @@ pub mod date;
 pub mod edit;
 pub mod flow;
 pub mod follow;
+pub mod frames;
 pub mod habits;
 pub mod hush;
 pub mod i18n;

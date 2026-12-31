@@ -3,6 +3,7 @@ mod act;
 mod app;
 mod asking;
 mod drop;
+mod frames;
 mod guard;
 mod icon;
 mod input;
@@ -42,6 +43,7 @@ const HELP: &str = "smoothly [option]
   --render <folder> [scale] [radius] [es|en]   pictures of the interface
   --stage <folder> [scale] [radius] [es|en]    pictures of the real glass as it moves
   --film <folder> [scale] [radius] [es|en]     the same as a film: a picture for each frame
+  --frames [seconds] [thin|wide]               only the round corners of all windows, for so long
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -74,6 +76,10 @@ fn main() {
         "--render" => prepare().and_then(|_queue| render::run(&args[1..])),
         "--stage" => prepare().and_then(|_queue| stage::run(&args[1..], false)),
         "--bench" => prepare().and_then(|_queue| stage::bench()),
+        "--frames" => {
+            frames::trial(arg(1).parse().unwrap_or(20), arg(2));
+            Ok(())
+        }
         "--film" => prepare().and_then(|_queue| stage::run(&args[1..], true)),
         "--guard" => {
             guard::detach(arg(1).parse().unwrap_or(0), arg(2) == "--try");

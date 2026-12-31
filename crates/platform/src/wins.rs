@@ -554,6 +554,81 @@ fn seen(w: HWND) -> Option<RECT> {
     }
     Some(q)
 }
+/// A window as it lies on the desktop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lying {
+    pub hwnd: isize,
+    pub at: Rect,
+    /// It has edges and corners as an app has, and no shape of its own.
+    pub plain: bool,
+    pub maximised: bool,
+    /// Put beside others by Windows.
+    pub arranged: bool,
+    pub topmost: bool,
+    pub monitor: isize,
+}
+/// All windows of others that can be seen, from the front to the back. The desktop itself is not among them.
+pub fn lying() -> Vec<Lying> {
+    let own = unsafe { GetCurrentProcessId() };
+    all().into_iter().filter_map(|h| lies(h, own)).collect()
+}
+fn lies(h: HWND, own: u32) -> Option<Lying> {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || pid(h) == own || cloaked(h) {
+            return None;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        let style = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
+        let class = class(h);
+        if click_through(ex) || matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            return None;
+        }
+        let q = seen(h)?;
+        let at = rect(q.left as f32, q.top as f32, (q.right - q.left) as f32, (q.bottom - q.top) as f32);
+        if at.w < 1.0 || at.h < 1.0 {
+            return None;
+        }
+        let framed = style.contains(WS_CAPTION) || style.contains(WS_THICKFRAME);
+        let made = !style.contains(WS_CHILD) && !ex.contains(WS_EX_TOOLWINDOW) && !ex.contains(WS_EX_NOACTIVATE);
+        let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize;
+        let large = at.w >= 160.0 && at.h >= 100.0;
+        let plain = framed && made && large && !shaped(h) && !clear(h, ex) && fullscreen(id(h)).is_none();
+        Some(Lying { hwnd: id(h), at, plain, maximised: IsZoomed(h).as_bool(), arranged: arranged(h), topmost: ex.contains(WS_EX_TOPMOST), monitor })
+    }
+}
+/// It has a region, so it is not a rectangle.
+fn shaped(h: HWND) -> bool {
+    unsafe { GetWindowRgnBox(h, &mut RECT::default()) != RGN_ERROR }
+}
+/// Each of its pixels says itself how much is seen through it.
+fn clear(h: HWND, ex: WINDOW_EX_STYLE) -> bool {
+    ex.contains(WS_EX_LAYERED) && unsafe { GetLayeredWindowAttributes(h, None, None, None) }.is_err()
+}
+/// Snapped to a side or a corner. Older ones cannot tell.
+fn arranged(h: HWND) -> bool {
+    type Ask = unsafe extern "system" fn(HWND) -> BOOL;
+    static ASK: std::sync::OnceLock<Option<Ask>> = std::sync::OnceLock::new();
+    let ask = ASK.get_or_init(|| unsafe {
+        let user = windows::Win32::System::LibraryLoader::GetModuleHandleW(w!("user32.dll")).ok()?;
+        GetProcAddress(user, s!("IsWindowArranged")).map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Ask>(f))
+    });
+    ask.is_some_and(|f| unsafe { f(h) }.as_bool())
+}
+/// Where the whole of a window is, with the edges nobody sees.
+pub fn whole(h: isize) -> Option<Rect> {
+    let mut q = RECT::default();
+    unsafe { GetWindowRect(hwnd(h), &mut q).ok()? };
+    Some(rect(q.left as f32, q.top as f32, (q.right - q.left) as f32, (q.bottom - q.top) as f32))
+}
+/// Where what is seen of a window is.
+pub fn place(h: isize) -> Option<Rect> {
+    seen(hwnd(h)).map(|q| rect(q.left as f32, q.top as f32, (q.right - q.left) as f32, (q.bottom - q.top) as f32))
+}
+/// The window that has the wallpaper and the icons.
+pub fn desktop() -> Option<isize> {
+    unsafe { FindWindowW(w!("Progman"), None) }.ok().map(id)
+}
+
 fn covers(r: RECT, q: RECT) -> bool {
     r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
 }

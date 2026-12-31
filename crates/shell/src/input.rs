@@ -749,7 +749,10 @@ impl App {
     pub fn act(&mut self, a: Act, screen: isize) {
         self.dirty = true;
         // What opens a panel keeps the keyboard.
-        self.close_menu(!matches!(a, Act::Toggle(_) | Act::Settings(_)));
+        // One that goes from one way to the next is often clicked twice.
+        if !matches!(a, Act::Badge(_)) {
+            self.close_menu(!matches!(a, Act::Toggle(_) | Act::Settings(_)));
+        }
         match a {
             Act::Field | Act::Days => {}
             // The mouse says where it was clicked. This is the keyboard.
@@ -796,6 +799,10 @@ impl App {
                     None => pins.push(id),
                 }
                 self.set(|s| s.bar.pins = Some(pins));
+            }
+            Act::Badge(app) => {
+                let next = self.m.settings.notices.badge(&app).next();
+                self.set(|s| s.notices.set_badge(&app, next));
             }
             Act::Another(id) => {
                 self.close(false);
@@ -1003,6 +1010,7 @@ impl App {
             }
             Act::ClearNotes => {
                 self.m.notes.all.clear();
+                self.count();
                 self.m.notes.toasts.clear();
                 let _ = self.to.notes.send(notify::Cmd::Clear);
             }
@@ -1058,6 +1066,10 @@ impl App {
             Choice::AppName => s.bar.app_name ^= true,
             Choice::Marquee => s.look.marquee ^= true,
             Choice::Alerts(a) => s.notices.alerts = a,
+            Choice::Badges(b) => {
+                s.notices.badges = b;
+                s.notices.badge_of.retain(|_, o| *o != b);
+            }
             Choice::H24(on) => s.clock.h24 = on,
             Choice::Language(l) => s.look.language = l,
             Choice::WinKey => s.keys.win ^= true,
@@ -1217,6 +1229,7 @@ impl App {
     }
     fn dismiss(&mut self, id: u32) {
         self.m.notes.drop(id);
+        self.count();
         let _ = self.to.notes.send(notify::Cmd::Remove(id));
         if self.m.notes.toasts.is_empty() {
             self.m.notes.near = false;

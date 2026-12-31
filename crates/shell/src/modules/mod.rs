@@ -2,6 +2,7 @@
 //! its island and its panel look like. None of them knows about windows, screens or painting.
 pub mod ai;
 pub mod apps;
+pub mod badges;
 pub mod calendar;
 pub mod controls;
 pub mod custom;
@@ -107,6 +108,7 @@ pub struct Model {
     pub keyboard: smoothly_platform::keyboard::Now,
     pub options: options::Options,
     pub notes: notes::Notes,
+    pub badges: badges::Badges,
     pub calendar: calendar::Calendar,
     pub start: start::Start,
     pub pill: pill::Pill,
@@ -147,6 +149,7 @@ impl Model {
             keyboard: Default::default(),
             options: Default::default(),
             notes: Default::default(),
+            badges: Default::default(),
             calendar: Default::default(),
             start: Default::default(),
             pill: Default::default(),

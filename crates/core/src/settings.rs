@@ -56,6 +56,25 @@ pub enum Alerts {
     /// Only the dot next to the clock.
     Dot,
 }
+/// What the icon of an app says about what has not been read in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Badge {
+    #[default]
+    Number,
+    /// That there is something, but not how much.
+    Dot,
+    Off,
+}
+impl Badge {
+    pub fn next(self) -> Badge {
+        match self {
+            Badge::Number => Badge::Dot,
+            Badge::Dot => Badge::Off,
+            Badge::Off => Badge::Number,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Island {
@@ -377,10 +396,28 @@ pub struct Notices {
     pub do_not_disturb: bool,
     /// Seconds one stays in the pill.
     pub seconds: f32,
+    #[serde(deserialize_with = "lenient")]
+    pub badges: Badge,
+    /// Apps that have it another way.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
+    pub badge_of: BTreeMap<String, Badge>,
+}
+impl Notices {
+    pub fn badge(&self, app: &str) -> Badge {
+        self.badge_of.get(app).copied().unwrap_or(self.badges)
+    }
+    /// One app has it this way. Like all others is no exception.
+    pub fn set_badge(&mut self, app: &str, b: Badge) {
+        if b == self.badges {
+            self.badge_of.remove(app);
+        } else {
+            self.badge_of.insert(app.into(), b);
+        }
+    }
 }
 impl Default for Notices {
     fn default() -> Self {
-        Notices { alerts: Default::default(), do_not_disturb: false, seconds: 5.0 }
+        Notices { alerts: Default::default(), do_not_disturb: false, seconds: 5.0, badges: Default::default(), badge_of: Default::default() }
     }
 }
 

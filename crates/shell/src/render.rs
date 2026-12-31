@@ -10,6 +10,7 @@ use smoothly_core::color::Color;
 use smoothly_core::lyrics::Words;
 use smoothly_core::settings::{Alerts, Align, Dock, Edge, Island, Language, Stat, Tool};
 use smoothly_core::theme::Theme;
+use smoothly_core::unread::Told;
 use smoothly_core::{rect, Rect};
 use smoothly_platform::image::{save_png, Pixels};
 use std::path::Path;
@@ -139,6 +140,13 @@ pub fn run(args: &[String]) -> Result<()> {
         m.panel = Some(p);
         s.shot(dir, name, &m, None, nothing)?;
     }
+    // What has not been read, on the bar and behind it.
+    m.panel = Some(Panel::Tray);
+    m.badges.now = [("Chrome", Told::Something), ("Discord", Told::Count(3)), ("Steam", Told::Count(27)), ("T3 Code", Told::Count(1)), ("Spotify", Told::Count(5))].map(|(a, n)| (a.into(), n)).into();
+    m.badges.tray = vec![None, Some("Spotify".into())];
+    s.shot(dir, "badges", &m, None, nothing)?;
+    m.badges = Default::default();
+    m.panel = Some(Panel::Settings);
     for (tab, name) in [(Tab::Islands, "settings-islands"), (Tab::Bar, "settings-bar"), (Tab::Notices, "settings-notices"), (Tab::System, "settings-system")] {
         m.options.tab = tab;
         s.shot(dir, name, &m, None, nothing)?;

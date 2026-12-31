@@ -428,6 +428,10 @@ pub fn foreground(w: HWND) {
 pub fn shield<T>(otherwise: T, f: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(otherwise)
 }
+/// When Windows started. Seconds since 1970, UTC.
+pub fn booted() -> i64 {
+    crate::privacy::boot() as i64 / 10_000_000 - 11_644_473_600
+}
 /// Keep a note of something that went wrong, with the ones before it as long as they are not too many.
 pub fn note(file: &str, text: &str) {
     const MOST: usize = 64 << 10;

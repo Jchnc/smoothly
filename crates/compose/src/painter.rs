@@ -414,7 +414,24 @@ impl<'a> Painter<'a> {
             let q = radius.min(a.w / 2.0).min(a.h / 2.0);
             let shape = D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q };
             let mask = self.gfx.factory.cast::<ID2D1Factory>().and_then(|f| f.CreateRoundedRectangleGeometry(&shape));
-            let Ok(mask) = mask.and_then(|m| m.cast::<ID2D1Geometry>()) else { return draw(self) };
+            self.masked(a, mask.and_then(|m| m.cast()), draw);
+        }
+    }
+    /// Everything drawn inside `draw`, which stays within `a`, leaves out a rounded box.
+    pub fn round_hole(&mut self, a: Rect, hole: Rect, radius: f32, draw: impl FnOnce(&mut Self)) {
+        unsafe {
+            let mask = self.gfx.factory.cast::<ID2D1Factory>().and_then(|f| {
+                let all: ID2D1Geometry = f.CreateRectangleGeometry(&r(a))?.cast()?;
+                let hole: ID2D1Geometry = f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: r(hole), radiusX: radius, radiusY: radius })?.cast()?;
+                // What lies in both is out.
+                f.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(all), Some(hole)])?.cast()
+            });
+            self.masked(a, mask, draw);
+        }
+    }
+    unsafe fn masked(&mut self, a: Rect, mask: Result<ID2D1Geometry>, draw: impl FnOnce(&mut Self)) {
+        unsafe {
+            let Ok(mask) = mask else { return draw(self) };
             let layer = D2D1_LAYER_PARAMETERS1 {
                 contentBounds: r(a),
                 geometricMask: std::mem::ManuallyDrop::new(Some(mask)),

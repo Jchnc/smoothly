@@ -1,7 +1,7 @@
 //! The apps: those that are pinned and those that run.
 use super::Cx;
 use crate::act::Act;
-use crate::ui::{Art, Line, Live, Page, Tone};
+use crate::ui::{paint_art, Art, Line, Live, Page, Tone};
 use smoothly_compose::TextStyle;
 use smoothly_core::settings::Edge;
 use smoothly_core::tasks::{self, Shortcut, Task};
@@ -81,6 +81,32 @@ impl Apps {
         (self.windows, self.owner) = (windows, owner);
         unknown
     }
+    /// The app that a program is, by one of its windows or by its file.
+    pub fn of_program(&self, window: isize, exe: &str) -> String {
+        if let Some(o) = self.owner.get(&window) {
+            return o.clone();
+        }
+        self.known_as("", exe)
+    }
+    /// The app that a notification is from. Some programs send theirs under a name of their own.
+    pub fn of_sender(&self, aumid: &str, name: &str) -> String {
+        let same = |a: &str| a.eq_ignore_ascii_case(aumid);
+        if let Some(o) = self.windows.iter().find(|w| !aumid.is_empty() && same(&w.aumid)).and_then(|w| self.owner.get(&w.hwnd)) {
+            return o.clone();
+        }
+        if self.installed.iter().any(|a| same(&a.id) || same(&a.target)) {
+            return self.known_as(aumid, aumid);
+        }
+        let named = self.installed.iter().find(|a| !name.is_empty() && a.name.eq_ignore_ascii_case(name));
+        named.map_or_else(|| self.known_as(aumid, aumid), |a| self.known_as(&a.id, ""))
+    }
+    fn known_as(&self, aumid: &str, exe: &str) -> String {
+        let list: Vec<(&str, &str)> = self.installed.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+        let id = tasks::match_app(aumid, exe, &list).map_or(if aumid.is_empty() { exe } else { aumid }, |i| list[i].0);
+        // Pinned by a shortcut of its own, it has the name of that one.
+        let pins: Vec<String> = self.tasks.iter().map(|t| t.id.clone()).collect();
+        tasks::pinned_as(id, &pins, &self.shortcuts).to_string()
+    }
     pub fn is_active(&self, t: &Task) -> bool {
         t.windows.contains(&self.active)
     }
@@ -145,9 +171,13 @@ pub fn island(cx: Cx) -> Page {
         Some(p) => Page::new(p.1.right() + ISLAND_PAD, p.1.bottom() + ISLAND_PAD),
         None => Page::new(0.0, BAR),
     };
+    // After all the lines, so that those stay in their order when an app starts.
+    let mut badges = vec![];
     for (task, at) in places {
         let art = cx.m.pictures.art(&task.id);
         let name = cx.m.apps.short(&task.id);
+        let says = super::badges::says(cx.m, &task.id).map(|s| (super::badges::wide(cx, &s), s));
+        badges.push((task.id.clone(), (at.x + 18.0, at.y + 18.0), says.as_ref().map(|s| s.1.clone())));
         let (active, running) = (cx.m.apps.is_active(&task), !task.windows.is_empty());
         let several = task.windows.len() > 1;
         let named = active && names(cx);
@@ -159,18 +189,21 @@ pub fn island(cx: Cx) -> Page {
         if let Some(l) = super::jobs::of_app(cx.m, &task.id).or(rests) {
             page.live.push((mark(cx.edge, at), Live::Line(l)));
         }
-        page.part(at, (task.id.clone(), art.key(), name.clone(), active, (named, passes)), move |ui| {
+        page.part(at, (task.id.clone(), art.key(), name.clone(), active, (named, passes), says.as_ref().map(|s| s.1.clone())), move |ui| {
             let (a, t) = (ui.area(), ui.t);
             if active {
                 ui.p.fill(a, t.r.button, t.fill);
             }
             let mark = rect(7.0, 7.0, 22.0, 22.0);
-            ui.art(&art, mark, t.r.icon);
+            super::badges::beside(ui.p, (18.0, 18.0), says.as_ref().map(|s| (s.1.as_str(), s.0)), |p| paint_art(p, &art, mark, t.r.icon));
             if named && !passes {
                 ui.text(&name, rect(38.0, 0.0, a.w - 48.0, a.h), TextStyle::new(13.0, 500, t.text));
             }
             ui.zone(a, t.r.button, Act::App(task.id.clone()), &name);
         });
+    }
+    for (id, middle, says) in badges {
+        super::badges::put(cx, &mut page, &id, middle, says);
     }
     page
 }

@@ -2,7 +2,7 @@
 use crate::sqlite::Db;
 use crate::Post;
 use smoothly_core::looks::{Asks, Looks};
-use smoothly_core::toast::{face, lines, link, session, source, Face};
+use smoothly_core::toast::{badge, face, lines, link, session, source, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::fs::File;
@@ -39,12 +39,16 @@ impl Note {
         self.source.as_ref().map_or_else(|| self.app.clone(), |s| format!("{} · {s}", self.app))
     }
 }
+/// The badges of apps, by the name Windows has for them.
+pub type Signs = Vec<(String, String)>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Windows does not let us read them.
     Denied,
     /// Everything there is, and which of it is new.
     All(Vec<Note>, Vec<u32>),
+    /// The badges of the apps that have one, by the app: a number, or the name of a sign.
+    Badges(Signs),
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
@@ -88,8 +92,16 @@ fn stamp() -> Option<(Stamp, Option<Stamp>)> {
 /// when it is long, and the official way to the words of a notification brings some builds of Windows 11 down, along with
 /// whoever asked, as soon as there are three of them. It also leaves out the pictures. `None` when the list cannot be
 /// read or looks different than expected. `known` are those from the last time.
-fn read(known: &[Note]) -> Option<Vec<Note>> {
-    notes(&Db::open(&database()?)?, crate::util::now(), crate::privacy::boot() as i64, known)
+fn read(known: &[Note]) -> Option<(Vec<Note>, Signs)> {
+    let db = Db::open(&database()?)?;
+    let now = crate::util::now();
+    Some((notes(&db, now, crate::privacy::boot() as i64, known)?, badges(&db, now)))
+}
+/// The badges that apps have given themselves. They are in the same list. None at all if they cannot be read.
+fn badges(db: &Db, now: i64) -> Signs {
+    const ALL: &CStr = c"SELECT h.PrimaryId, n.Payload FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'badge' AND (coalesce(n.ExpiryTime, 0) = 0 OR n.ExpiryTime > ?1) ORDER BY n.Id DESC";
+    let rows = db.rows(ALL, (now + EPOCH) * SECOND).unwrap_or_default();
+    rows.into_iter().filter_map(|r| <[String; 2]>::try_from(r).ok()).filter_map(|[app, xml]| Some((app, badge(&xml)?))).collect()
 }
 fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
     // One that has run out stays there for a while. Some are only good until Windows starts anew.
@@ -198,6 +210,7 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             post(Event::Denied);
         }
         let mut last: Vec<Note> = vec![];
+        let mut signs: Signs = vec![];
         // Since when it cannot be read, and when to ask Windows instead.
         let (mut late, mut asks): (Option<Instant>, _) = (None, Asks::default());
         let mut seen: Option<HashSet<u32>> = None;
@@ -243,8 +256,12 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 continue;
             }
             let (ids, mut now): (Vec<u32>, Vec<Note>) = match read(&last) {
-                Some(v) => {
+                Some((v, b)) => {
                     late = None;
+                    if b != signs {
+                        signs = b.clone();
+                        post(Event::Badges(b));
+                    }
                     (v.iter().map(|n| n.id).collect(), v)
                 }
                 // Windows may be busy with it.
@@ -309,6 +326,7 @@ mod tests {
         while let Ok(e) = rx.recv_timeout(Duration::from_secs(14).saturating_sub(from.elapsed())) {
             match e {
                 Event::Denied => println!("{:?} denied", from.elapsed()),
+                Event::Badges(b) => println!("{:?} badges {}", from.elapsed(), b.len()),
                 Event::All(all, new) => println!("{:?} at {} all {:?} new {new:?}", from.elapsed(), crate::util::now(), all.iter().map(|n| (n.id, n.at, n.aumid.as_str())).collect::<Vec<_>>()),
             }
         }
@@ -331,6 +349,9 @@ mod tests {
         let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, link: None, source: None, tray: None };
         let all = notes(&db, 1000, 500 * SECOND, std::slice::from_ref(&known)).unwrap();
         assert_eq!(all.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3, 4, 8], "2 has run out, 5 is no toast, 6 and 7 are from before the restart");
+        assert!(badges(&db, 1000).is_empty(), "that text is no badge");
+        db.rows(c"UPDATE Notification SET Payload = '<badge value=\"7\"/>' WHERE Type = 'badge'", 0).unwrap();
+        assert_eq!((badges(&db, 1000), badges(&db, 1001)), (vec![("Some.App".to_string(), "7".to_string())], vec![]));
         assert_eq!(all[0], Note { id: 1, title: "Hi".into(), body: "there".into(), at: 900, ..known });
         for sql in [
             c"CREATE TEMP TABLE NotificationData (NotificationId, Key, Value)",

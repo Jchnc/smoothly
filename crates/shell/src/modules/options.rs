@@ -6,7 +6,7 @@ use crate::lang::t;
 use crate::ui::{Live, Page, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
-use smoothly_core::settings::{Alerts, Align, Dock, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tool, Turns, Which, Work};
+use smoothly_core::settings::{Alerts, Align, Badge, Dock, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tool, Turns, Which, Work};
 use smoothly_core::update::{State, Version};
 use smoothly_core::{rect, theme::ACCENTS, Rect};
 
@@ -748,7 +748,10 @@ fn notices<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
         y += STEP;
     }
     let stay = |l, s: u8| (l, n.seconds.round() as u8 == s, Choice::Stay(s));
-    choice(cx, page, y + 4.0, Icon::Timer, (t("Duración", "Duration"), t("Antes de irse", "Before they go")), vec![stay("3 s", 3), stay("5 s", 5), stay("10 s", 10)]);
+    y = choice(cx, page, y + 4.0, Icon::Timer, (t("Duración", "Duration"), t("Antes de irse", "Before they go")), vec![stay("3 s", 3), stay("5 s", 5), stay("10 s", 10)]);
+    let badge = |l, b| (l, n.badges == b, Choice::Badges(b));
+    let names = (t("En los iconos", "On the icons"), t("Lo que no has leído", "What you have not read"));
+    choice(cx, page, y, Icon::Apps, names, vec![badge(t("Número", "Number"), Badge::Number), badge(t("Punto", "Dot"), Badge::Dot), badge(t("Nada", "Nothing"), Badge::Off)]);
 }
 
 fn system<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {

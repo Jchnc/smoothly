@@ -104,6 +104,13 @@ pub enum Live {
     },
     /// In the middle of its place, which can stand on its end.
     Line(Line),
+    /// How much there is that has not been read, at the corner of the icon of an app, which is `of`.
+    Badge {
+        of: u64,
+        /// Not there: nothing. Without words it is a dot.
+        says: Option<String>,
+        wide: f32,
+    },
     /// The knob of a switch, which is `well`.
     Knob {
         well: Rect,
@@ -297,11 +304,22 @@ impl<'a> Page<'a> {
                     }
                     p.fill(along(0.0, (l.w * l.share.unwrap_or(if l.busy { 0.4 } else { 1.0 })).max(thick)), r, col);
                 }
+                Live::Badge { says: None, .. } => {}
+                Live::Badge { says: Some(words), wide, .. } => {
+                    draw_badge(p, t, at, words, *wide);
+                }
                 Live::Thumb { radius, soft, .. } => p.fill(at, *radius, if *soft { t.open } else { t.accent }),
                 Live::Knob { radius, on, .. } => p.fill(at, *radius, if *on { t.on_accent } else { t.text }),
             }
         }
     }
+}
+
+/// The sign of what has not been read, in its place.
+pub fn draw_badge(p: &Painter, t: &Theme, at: Rect, words: &str, wide: f32) {
+    let b = live::badge(words, wide).offset(at.x, at.y);
+    p.fill(b, b.h / 2.0, t.accent);
+    p.text(words, b, TextStyle::new(live::BADGE_TEXT, 700, t.on_accent).center());
 }
 
 /// The colours of a theme by what they say.

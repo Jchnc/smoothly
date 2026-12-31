@@ -1,9 +1,9 @@
 //! Programs that work in the background: a sign on the bar, and all of them behind it.
-use super::{framed, title, Cx};
+use super::{badges, framed, title, Cx};
 use crate::act::{Act, Panel, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
-use crate::ui::{Art, Page};
+use crate::ui::{draw_badge, paint_art, Art, Page};
 use smoothly_compose::TextStyle;
 use smoothly_core::theme::{BAR, PANEL};
 use smoothly_core::{rect, search};
@@ -30,6 +30,8 @@ pub fn island(cx: Cx) -> Page {
         (away, _) => away,
     };
     page.part(rect(14.0, 14.0, 20.0, 20.0), icon, move |ui| ui.icon(icon, ui.area(), 20.0, ui.t.text));
+    // Just a dot: how much it is, is said behind it.
+    badges::put(cx, &mut page, "", (24.0, 24.0), badges::behind(cx.m).then(String::new));
     page
 }
 
@@ -88,19 +90,29 @@ pub fn panel(cx: Cx) -> Page {
     let mut all: Vec<(usize, String)> = (0..c.tray.len()).map(|i| (i, called(cx, i))).collect();
     all.sort_by_cached_key(|a| search::plain(&a.1));
     for (n, (i, name)) in all.into_iter().enumerate() {
-        let art = c.tray_art.get(i).cloned().flatten();
+        let news = badges::hidden(cx.m, i).and_then(|app| Some((badges::says(cx.m, app)?, cx.m.pictures.get(app))));
+        // Some draw a number of their own into that icon. Then the plain one of the app is there instead.
+        let art = news.as_ref().and_then(|n| n.1.clone()).or_else(|| c.tray_art.get(i).cloned().flatten());
         let at = rect(10.0 + (n % COLUMNS) as f32 * TILE.0, y + (n / COLUMNS) as f32 * TILE.1, TILE.0, TILE.1);
         // Two lines are enough for most. The others pass by when they are pointed at.
         let words = rect(4.0, 45.0, at.w - 8.0, 33.0);
         let two = cx.fonts.measure(&name, 12.0, 400, Some(words.w)).1 > cx.fonts.measure("X", 12.0, 400, None).1 * 2.0 + 0.5;
         let line = rect(at.x + words.x, at.y + words.y, words.w, 17.0);
         let passes = cx.pass_scrolled(&mut page, line, &name, TextStyle::new(12.0, 400, cx.t().text), two && cx.over(&Act::Tray(i)));
-        page.scrolled(at, (i, art.as_ref().map(|b| Rc::as_ptr(b) as usize), name.clone(), passes), move |ui| {
+        let says = news.map(|n| (badges::wide(cx, &n.0), n.0));
+        page.scrolled(at, (i, says.as_ref().map(|s| s.1.clone()), art.as_ref().map(|b| Rc::as_ptr(b) as usize), name.clone(), passes), move |ui| {
             let a = ui.area();
             let mark = rect(0.0, 14.0, a.w, 24.0);
+            let middle = (mark.cx() + 1.0, mark.cy() - 1.0);
             match &art {
-                Some(b) => ui.art(&Art::Image(b.clone()), mark.center(24.0, 24.0), 0.0),
+                Some(b) => {
+                    let icon = Art::Image(b.clone());
+                    badges::beside(ui.p, middle, says.as_ref().map(|s| (s.1.as_str(), s.0)), |p| paint_art(p, &icon, mark.center(24.0, 24.0), 0.0));
+                }
                 None => ui.icon(Icon::Apps, mark, 20.0, ui.t.dim),
+            }
+            if let Some((wide, words)) = &says {
+                draw_badge(ui.p, ui.t, badges::corner(middle.0, middle.1), words, *wide);
             }
             if !passes {
                 ui.text(&name, words, TextStyle::new(12.0, 400, ui.t.text).center().wrap());

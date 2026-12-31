@@ -18,12 +18,14 @@ use smoothly_core::jobs::{work_of, Said};
 use smoothly_core::settings::{Alerts, Feel, Glimpse, Island, Language, Pace, Row, Settings, Stat, Which};
 use smoothly_core::store::{self, KeptTimer, Writer};
 use smoothly_core::theme::Theme;
+use smoothly_core::unread::{self, Told, Unread};
 use smoothly_core::update::{State, Version};
 use smoothly_core::{rect, tasks};
 use smoothly_motion::{Motion, Speed, Style};
 use smoothly_platform::film;
 use smoothly_platform::util::{self, hwnd, Monitor};
-use smoothly_platform::{agents, audio, image, keyboard, keys, media, net, night, notify, power, taskbar, tray, wins};
+use smoothly_platform::{agents, audio, image, keyboard, keys, media, net, night, notify, power, taskbar, tray, who, wins};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
@@ -44,6 +46,8 @@ pub enum Tick {
     Minute,
     /// The hand of a timer or of a song.
     Second,
+    /// See what has not been read.
+    Count,
     Stats,
     /// The pointer has rested on an app, or left it.
     Preview,
@@ -243,6 +247,8 @@ pub struct App {
 const SETTINGS: &str = "settings.toml";
 const TIMER: &str = "timer.json";
 const HABITS: &str = "habits.json";
+/// What has not been read, from one of us to the next.
+const NEWS: &str = "unread.json";
 /// What went wrong, for whoever is to put it right.
 pub const CRASH: &str = "crash.txt";
 /// So often within a minute.
@@ -302,6 +308,10 @@ impl App {
         (m.start.comma, m.start.points) = (util::decimal_comma(), util::thousand_points());
         (m.now, m.utc) = (util::local_now(), util::now());
         m.notes.seen = true;
+        // One on trial leaves it to the one that is really in use.
+        let kept = if run.trial { Unread::default() } else { store::load(&file(NEWS)) };
+        m.badges.unread = Unread::new(kept, m.utc, util::booted());
+        m.badges.unread.signs.retain(|s| wins::exists(s.window) && wins::pid(hwnd(s.window)) == s.process);
         m.timer.wake(&store::load::<KeptTimer>(&file(TIMER)), 0, m.utc);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -798,6 +808,10 @@ impl App {
         self.put_away();
         film::end_all(Duration::from_secs(5));
         self.keep_timer();
+        // For whoever takes over: programs say it once, and not again to the next one.
+        if !self.run.trial {
+            let _ = store::save(&file(NEWS), &self.m.badges.unread.to_keep(util::now()));
+        }
         self.writer.finish();
         let _ = self.to.notes.send(notify::Cmd::Stop);
         audio::stop_listening();
@@ -1004,6 +1018,7 @@ impl App {
         }
         self.m.apps.recent.retain(|h| wins::exists(*h));
         self.activated();
+        self.count();
         if self.shown.previews.as_ref().is_some_and(|p| !self.shows(&p.1)) {
             self.shown.previews = None;
         }
@@ -1015,6 +1030,60 @@ impl App {
             jobs::bubbles(&self.m)
         } else {
             !self.m.apps.windows_of(id).is_empty()
+        }
+    }
+    /// See what has not been read in which app.
+    pub fn count(&mut self) {
+        let m = &mut self.m;
+        let now = util::now();
+        let (a, b) = (&m.apps, &mut m.badges);
+        // What comes in while one looks at it has been seen.
+        if let Some(front) = a.owner.get(&a.active) {
+            b.unread.looked(front, now);
+        }
+        b.unread.signs.retain(|s| wins::exists(s.window));
+        let programs: Vec<u32> = m.controls.tray.iter().map(tray::owner_pid).collect();
+        let titles = wins::titles(&programs);
+        if !self.run.trial {
+            titles.iter().filter(|w| !b.greeted.contains(&w.0)).for_each(|w| wins::has_button(w.0));
+        }
+        b.greeted = titles.iter().map(|w| w.0).collect();
+        b.tray = m.controls.tray_of.iter().map(|exe| (!exe.is_empty()).then(|| a.of_program(0, exe))).collect();
+        let signs: Vec<(String, unread::Sign)> = b.unread.signs.iter().map(|s| (a.of_program(s.window, &s.exe), s.clone())).collect();
+        let kept: Vec<(String, Told)> = b.kept.iter().map(|(app, t)| (a.of_sender(app, ""), *t)).collect();
+        let mut senders: HashMap<&str, String> = HashMap::new();
+        let mut notes: Vec<(String, i64)> = vec![];
+        for n in m.notes.all.iter().map(|n| &n.note).filter(|n| !n.aumid.is_empty()) {
+            notes.push((senders.entry(&n.aumid).or_insert_with(|| a.of_sender(&n.aumid, &n.app)).clone(), n.at));
+        }
+        let mut apps: Vec<&String> = a.tasks.iter().map(|t| &t.id).chain(b.tray.iter().flatten()).collect();
+        apps.sort();
+        apps.dedup();
+        let mut all = HashMap::new();
+        for app in apps {
+            let name = a.name(app);
+            let behind = b.tray.iter().zip(&programs).filter(|(t, _)| t.as_ref() == Some(app)).flat_map(|(_, p)| titles.iter().filter(move |t| t.1 == *p)).map(|t| &t.2);
+            let title = a.windows_of(app).into_iter().map(|w| &w.title).chain(behind).filter_map(|t| unread::of_title(t, &name)).max();
+            let title = title.filter(|_| {
+                let exes = || a.windows_of(app).iter().map(|w| w.exe.clone()).collect::<Vec<_>>();
+                !*b.browsers.entry(app.clone()).or_insert_with(|| who::is_browser(&name, &exes()))
+            });
+            if title.is_some() {
+                b.titled.insert(app.clone());
+            } else if b.titled.remove(app) {
+                // It was read, here or on the phone.
+                b.unread.looked(app, now);
+            }
+            let own = signs.iter().filter(|s| s.0 == *app).map(|s| &s.1);
+            let badge = kept.iter().filter(|k| k.0 == *app).map(|k| k.1).max();
+            let told = b.unread.of(app, own, badge, title, notes.iter().filter(|n| n.0 == *app).map(|n| n.1));
+            if told != Told::Nothing {
+                all.insert(app.clone(), told);
+            }
+        }
+        if b.now != all {
+            b.now = all;
+            self.dirty = true;
         }
     }
     /// A program says how far one of its windows is.
@@ -1138,7 +1207,14 @@ impl App {
         if known != 0 {
             tasks::used(&mut a.recent, known);
         }
-        if std::mem::replace(&mut a.active, known) != known {
+        let was = std::mem::replace(&mut a.active, known);
+        if was != known {
+            let of = |h| a.owner.get(&h).cloned();
+            // Until now, and from now on.
+            for app in [of(was), of(known)].into_iter().flatten() {
+                self.m.badges.unread.looked(&app, util::now());
+            }
+            self.count();
             self.dirty = true;
         }
         self.look_at_keyboard();
@@ -1436,6 +1512,22 @@ impl App {
                     }
                     self.after(Tick::Toasts, TOASTS);
                 }
+                self.count();
+            }
+            Msg::Notes(notify::Event::Badges(all)) => {
+                self.m.badges.kept = all.into_iter().filter_map(|(app, v)| Some((app, unread::of_badge(&v)?))).collect();
+                self.count();
+            }
+            Msg::Tray(tray::Event::Sign(h, words)) => {
+                let window = wins::root_owner(h);
+                let process = wins::pid(hwnd(window));
+                let exe = util::process_path(process).unwrap_or_default();
+                let told = words.map_or(Some(Told::Nothing), |w| unread::of_sign(&w, &exe));
+                if self.m.badges.unread.sign(window, process, exe.clone(), told) {
+                    let app = self.m.apps.of_program(window, &exe);
+                    self.m.badges.unread.looked(&app, util::now());
+                }
+                self.count();
             }
             Msg::Tray(tray::Event::Progress(h, said)) => return self.progress(h, said),
             Msg::Tray(tray::Event::Icons(all)) => {
@@ -1457,6 +1549,8 @@ impl App {
                         link::describe(&self.link, exe);
                     }
                 }
+                // Many draw a number into their icon. What they write in their title comes at about the same time.
+                self.after(Tick::Count, 250);
             }
             Msg::Tray(tray::Event::Balloon { hwnd, title, body, icon }) => {
                 let exe = util::process_path(tray::window_pid(hwnd)).unwrap_or_default();
@@ -1555,6 +1649,7 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::Count => self.count(),
             Tick::Minute => {
                 (self.m.now, self.m.utc) = (util::local_now(), util::now());
                 self.m.rest.shift = if self.m.settings.rest.oled { Rest::wander(self.m.now / 60) } else { 0.0 };

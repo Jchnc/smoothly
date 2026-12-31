@@ -1,13 +1,16 @@
 //! Small things that keep moving on their own: bars that dance, a wave that flows, columns that
 //! rise. The compositor runs them; the program only says when something changes. Physical pixels.
 use crate::blob::composed;
-use crate::gfx::Gfx;
-use crate::glass::{put, span, ui_color};
+use crate::gfx::{Gfx, Layer};
+use crate::glass::{fade, put, scale, span, ui_color};
+use crate::painter::TextStyle;
 use crate::parts::Frame;
 use crate::path::Path;
 use smoothly_motion::Spring;
 use smoothly_shapes::color::Color;
 use smoothly_shapes::{rect, Rect};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::Duration;
 use windows::core::*;
 use windows::UI::Composition::*;
@@ -79,6 +82,98 @@ impl Line {
         }
         let share = l.share.unwrap_or(if l.busy { 0.4 } else { 1.0 });
         self.full.go(rect(all.x, 0.0, (all.w * share).clamp(h, all.w.max(h)), h), l.radius, on, time)
+    }
+}
+
+/// A little sign at the corner of an icon: a dot, or a number that makes it wider. It grows out of its own middle, and
+/// everything it can become is one shape that changes.
+pub struct Badge {
+    pub visual: ContainerVisual,
+    full: Frame,
+    words: Layer,
+    says: RefCell<String>,
+    there: Cell<bool>,
+}
+/// Sizes are units, `k` pixels each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BadgeLook<'a> {
+    /// Nothing in it: a dot.
+    pub words: &'a str,
+    pub wide: f32,
+    pub k: f32,
+    pub color: Color,
+    pub on: Color,
+}
+/// How large the place for one is.
+pub const BADGE: (f32, f32) = (24.0, 18.0);
+const BADGE_TALL: f32 = 14.0;
+const BADGE_DOT: f32 = 8.0;
+const BADGE_EDGE: f32 = 2.0;
+pub const BADGE_TEXT: f32 = 9.5;
+/// Where it lies within its place. A number grows to the left, away from what is beside the icon.
+pub fn badge(words: &str, wide: f32) -> Rect {
+    let (right, middle) = (BADGE.0 - BADGE_EDGE, BADGE.1 / 2.0);
+    if words.is_empty() {
+        let (x, half) = (right - BADGE_TALL / 2.0, BADGE_DOT / 2.0);
+        return rect(x - half, middle - half, BADGE_DOT, BADGE_DOT);
+    }
+    let w = (wide + 7.0).clamp(BADGE_TALL, right - BADGE_EDGE);
+    rect(right - w, middle - BADGE_TALL / 2.0, w, BADGE_TALL)
+}
+/// What it takes out of the icon below it, so that the two are apart on any ground.
+pub fn badge_edge(r: Rect) -> Rect {
+    r.inset(-BADGE_EDGE, -BADGE_EDGE)
+}
+impl Badge {
+    pub fn new(gfx: &Rc<Gfx>, k: f32) -> Result<Badge> {
+        let visual = gfx.compositor.CreateContainerVisual()?;
+        let size = ((BADGE.0 * k).ceil(), (BADGE.1 * k).ceil());
+        visual.SetSize(v2(size.0, size.1))?;
+        visual.SetCenterPoint(v3((BADGE.0 - BADGE_EDGE - BADGE_TALL / 2.0) * k, BADGE.1 / 2.0 * k))?;
+        visual.SetOpacity(0.0)?;
+        let clear = Color::WHITE.alpha(0.0);
+        let (full, words) = (Frame::new(gfx, size, 0.0, clear)?, gfx.layer()?);
+        for v in [full.visual.cast::<Visual>()?, words.visual.cast()?] {
+            visual.Children()?.InsertAtTop(&v)?;
+        }
+        Ok(Badge { visual, full, words, says: RefCell::default(), there: Cell::new(false) })
+    }
+    pub fn place(&self, r: Rect) -> Result<()> {
+        self.visual.SetOffset(v3(r.x, r.y))
+    }
+    /// The picture of the words was lost with the graphics card.
+    pub fn stale(&self) -> bool {
+        self.there.get() && self.words.stale()
+    }
+    /// `time` is zero for one that has always been there.
+    pub fn set(&self, gfx: &Gfx, look: Option<BadgeLook>, on: Option<Spring>, time: Duration) -> Result<()> {
+        let on = on.filter(|_| !time.is_zero());
+        let Some(l) = look else {
+            if self.there.replace(false) {
+                scale(&self.visual, None, if on.is_some() { 0.2 } else { 1.0 }, on, Duration::ZERO)?;
+                fade(&self.visual, None, 0.0, time, Duration::ZERO)?;
+            }
+            return Ok(());
+        };
+        let was = self.there.replace(true);
+        let at = badge(l.words, l.wide);
+        // Round at any size: nothing of it is on a whole unit when the screen is at 125 %.
+        let px = |r: Rect| rect(r.x * l.k, r.y * l.k, r.w * l.k, r.h * l.k);
+        self.full.color(gfx, l.color)?;
+        self.full.go(px(at), at.h / 2.0 * l.k, on.filter(|_| was), Duration::ZERO)?;
+        let other = self.says.replace(l.words.to_string()) != l.words;
+        if other || !was || self.words.stale() {
+            self.words.paint(BADGE.0, BADGE.1, l.k, |p| p.text(l.words, at, TextStyle::new(BADGE_TEXT, 700, l.on).center()))?;
+            fade(&self.words.visual, (was && other).then_some(0.0), 1.0, time, Duration::ZERO)?;
+        }
+        if !was {
+            scale(&self.visual, on.map(|_| 0.2), 1.0, on, Duration::ZERO)?;
+            fade(&self.visual, None, 1.0, time, Duration::ZERO)?;
+        } else if other && on.is_some() {
+            // One more: it jumps a little, so it is noticed.
+            scale(&self.visual, Some(1.22), 1.0, on, Duration::ZERO)?;
+        }
+        Ok(())
     }
 }
 

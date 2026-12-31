@@ -99,6 +99,12 @@ pub fn face(xml: &str) -> Option<Face> {
     None
 }
 
+/// What the badge of an app says: a number, or the name of a sign.
+pub fn badge(xml: &str) -> Option<String> {
+    let rest = &xml[xml.find("<badge")? + 6..];
+    attr(&rest[..end_of_tag(rest)?], "value")
+}
+
 /// Where a click on it leads, if that is an address anybody can open. Everything else in `launch` is
 /// for the program that sent it.
 pub fn link(xml: &str) -> Option<String> {
@@ -192,6 +198,11 @@ fn decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_badges() {
+        assert_eq!(["<badge value=\"12\"/>", "<?xml version='1.0'?><badge version='1' value='newMessage'></badge>"].map(badge), [Some("12".into()), Some("newMessage".into())]);
+        assert_eq!(["", "<badge/>", "<badge value=", "<toast value='1'/>"].map(badge), [None, None, None, None]);
+    }
     #[test]
     fn reads_the_words() {
         let xml = &r#"<toast launch="a>b"><visual><binding template="ToastGeneric"><text hint-maxLines="1"> Ola &amp; Jan </text><text/><text></text>

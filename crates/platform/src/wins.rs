@@ -67,6 +67,28 @@ pub fn title(h: isize) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
+/// The windows of these processes that have a title, also those that are hidden: a program in the background goes on
+/// writing there how much there is.
+pub fn titles(of: &[u32]) -> Vec<(isize, u32, String)> {
+    if of.is_empty() {
+        return vec![];
+    }
+    let own = all().into_iter().map(|h| (id(h), pid(h))).filter(|w| of.contains(&w.1));
+    own.map(|(h, p)| (h, p, title(h))).filter(|w| !w.2.is_empty()).collect()
+}
+/// Tell a window that it has a button on the taskbar, if it is one that could. Windows says so when one is shown, and only
+/// then do some programs begin to put signs there. One that starts in the background would never hear it.
+pub fn has_button(h: isize) {
+    let h = hwnd(h);
+    unsafe {
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        let said = RegisterWindowMessageW(w!("TaskbarButtonCreated"));
+        if said != 0 && GetWindow(h, GW_OWNER).is_err() && !ex.contains(WS_EX_TOOLWINDOW) && !ex.contains(WS_EX_NOACTIVATE) {
+            let _ = PostMessageW(Some(h), said, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 /// A transparent window that lets clicks through.
 fn click_through(ex: WINDOW_EX_STYLE) -> bool {
     ex.contains(WS_EX_TRANSPARENT | WS_EX_LAYERED)

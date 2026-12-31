@@ -28,6 +28,7 @@ pub mod tabs;
 pub mod tasks;
 pub mod theme;
 pub mod toast;
+pub mod unread;
 pub mod update;
 pub mod usage;
 pub mod valve;

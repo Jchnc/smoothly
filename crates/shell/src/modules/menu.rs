@@ -94,6 +94,7 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
         out.push((Icon::Shield, t("Abrir como administrador", "Run as administrator").into(), Act::Admin(id.clone())));
     }
     out.push((Icon::Pin, if pinned { t("Quitar de la barra", "Unpin from the bar") } else { t("Fijar en la barra", "Pin to the bar") }.into(), Act::Pin(id.clone())));
+    out.push(super::badges::entry(m, id));
     match open {
         0 => {}
         1 => out.push((Icon::Close, t("Cerrar la ventana", "Close the window").into(), Act::CloseApp(id.clone()))),
@@ -137,11 +138,11 @@ mod tests {
     fn it_offers_only_what_is_possible() {
         let mut m = Model::new(Settings::default());
         let acts = |m: &Model, id: &str| rows(m, &Of::App(id.into())).into_iter().map(|r| r.2).collect::<Vec<_>>();
-        assert_eq!(acts(&m, "Store!App"), [Act::Another("Store!App".into()), Act::Pin("Store!App".into())]);
+        assert_eq!(acts(&m, "Store!App"), [Act::Another("Store!App".into()), Act::Pin("Store!App".into()), Act::Badge("Store!App".into())]);
         let win = |h| smoothly_platform::wins::Win { hwnd: h, ..Default::default() };
         m.apps.windows = vec![win(1), win(2)];
         m.apps.owner = [(1, r"C:\a.exe".to_string()), (2, r"C:\a.exe".to_string())].into();
         assert_eq!(acts(&m, r"C:\a.exe").last(), Some(&Act::CloseApp(r"C:\a.exe".into())));
-        assert_eq!(acts(&m, r"C:\a.exe").len(), 4);
+        assert_eq!(acts(&m, r"C:\a.exe").len(), 5);
     }
 }

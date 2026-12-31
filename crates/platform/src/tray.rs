@@ -4,7 +4,7 @@ use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
 use smoothly_core::jobs::Said;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
@@ -13,6 +13,8 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::*;
@@ -91,6 +93,9 @@ pub enum Event {
     Icons(Vec<Icon>),
     /// A program says to the taskbar how far one of its windows is.
     Progress(isize, Said),
+    /// A program puts a sign over the button of one of its windows, and says in words what it means. Without words it
+    /// takes it away.
+    Sign(isize, Option<String>),
     /// An old-style balloon: icon owner, title, text.
     Balloon {
         hwnd: isize,
@@ -501,6 +506,9 @@ static TASKS: AtomicIsize = AtomicIsize::new(0);
 /// What `ITaskbarList3` sends: how far a window is as a share of 65535, and in what state.
 const PROGRESS: u32 = WM_USER + 64;
 const STATE: u32 = WM_USER + 65;
+/// The sign over a button, and right after it the words for it.
+const SIGN: u32 = WM_USER + 79;
+const WORDS: u32 = WM_USER + 85;
 fn said(m: u32, l: isize) -> Option<Said> {
     match (m, l) {
         (PROGRESS, _) => Some(Said::Share(l.clamp(0, 0xffff) as f32 / 65535.0)),
@@ -517,20 +525,73 @@ unsafe extern "system" fn ear(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         if m < WM_USER && m != WM_COPYDATA {
             return DefWindowProcW(h, m, w, l);
         }
-        if let Some(s) = said(m, l.0) {
-            let post = HOST.with_borrow(|host| host.as_ref().map(|h| h.post.clone()));
-            if let Some(p) = post {
-                p(Event::Progress(w.0 as isize, s));
+        let real = hwnd(TASKS.load(Relaxed));
+        let mut l = l;
+        let mut lent = None;
+        let event = match m {
+            SIGN => {
+                SIGNED.set((w.0 as isize, l.0 != 0));
+                (l.0 == 0).then_some(Event::Sign(w.0 as isize, None))
             }
+            WORDS => {
+                let words = take_shared(l.0);
+                if let Some(v) = &words {
+                    lent = share(v, crate::wins::pid(real));
+                }
+                l = LPARAM(lent.map_or(0, |h: HANDLE| h.0 as isize));
+                (SIGNED.take() == (w.0 as isize, true)).then(|| Event::Sign(w.0 as isize, Some(text(&words.unwrap_or_default()))))
+            }
+            _ => said(m, l.0).map(|s| Event::Progress(w.0 as isize, s)),
+        };
+        let post = HOST.with_borrow(|host| host.as_ref().map(|h| h.post.clone()));
+        if let (Some(p), Some(e)) = (post, event) {
+            p(e);
         }
         // Explorer keeps its own books, and is right as soon as we are gone.
         let mut out = 0usize;
-        let real = hwnd(TASKS.load(Relaxed));
         if !real.is_invalid() {
             SendMessageTimeoutW(real, m, w, l, SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG, 1500, Some(&mut out));
         }
         LRESULT(out as isize)
     })
+}
+thread_local! {
+    /// The window whose sign came last, and whether that was a new one.
+    static SIGNED: Cell<(isize, bool)> = const { Cell::new((0, false)) };
+}
+/// The most letters that are read of what a program says about its sign.
+const LETTERS: usize = 512;
+/// Words travel in memory that is made for the one process they are sent to, and that one has to clear it away.
+unsafe fn take_shared(handle: isize) -> Option<Vec<u16>> {
+    if handle == 0 {
+        return None;
+    }
+    unsafe {
+        let (h, own) = (HANDLE(handle as _), GetCurrentProcessId());
+        let p = SHLockShared(h, own);
+        let words = (!p.is_null()).then(|| {
+            // Nobody says how long they are, but never read past what is there.
+            let mut about = MEMORY_BASIC_INFORMATION::default();
+            let known = VirtualQuery(Some(p), &mut about, size_of::<MEMORY_BASIC_INFORMATION>()) != 0 && about.State == MEM_COMMIT;
+            let room = if known { (about.BaseAddress as usize + about.RegionSize).saturating_sub(p as usize) / 2 } else { 0 };
+            let at = p as *const u16;
+            (0..room.min(LETTERS)).map(|i| at.add(i).read_unaligned()).take_while(|c| *c != 0).collect()
+        });
+        if !p.is_null() {
+            let _ = SHUnlockShared(p);
+            let _ = SHFreeShared(h, own);
+        }
+        words
+    }
+}
+/// The same words for another process, which clears them away.
+unsafe fn share(words: &[u16], process: u32) -> Option<HANDLE> {
+    if process == 0 {
+        return None;
+    }
+    let all: Vec<u16> = words.iter().copied().chain([0]).collect();
+    let h = unsafe { SHAllocShared(Some(all.as_ptr() as _), all.len() as u32 * 2, process) };
+    (!h.is_invalid()).then_some(h)
 }
 /// Make that window. It lives as long as this thread, which has to be the one of the icons.
 unsafe fn listen(hi: HINSTANCE) {

@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Align, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tool, Turns, Which, Work};
+use smoothly_core::settings::{Alerts, Align, Badge, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tool, Turns, Which, Work};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,6 +112,7 @@ pub enum Choice {
     AppName,
     Marquee,
     Alerts(Alerts),
+    Badges(Badge),
     H24(bool),
     Language(Language),
     WinKey,
@@ -167,6 +168,8 @@ pub enum Act {
     /// A file, a folder or an address.
     Open(String),
     Pin(String),
+    /// What the icon of that app says of what has not been read: the next way.
+    Badge(String),
     /// Start it again beside what is open.
     Another(String),
     Admin(String),

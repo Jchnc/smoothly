@@ -1,5 +1,5 @@
 //! `--render <folder>`: every piece of the interface as a picture, over an invented desktop.
-use crate::act::{Effect, Fold, Panel, Tab};
+use crate::act::{Fold, Panel, Tab};
 use crate::modules::{self, apps, lyrics::Said, notes::Toast, pill, switcher, Cx, Model};
 use crate::ui::Page;
 use crate::{look, place, sample, screen};
@@ -147,23 +147,32 @@ pub fn run(args: &[String]) -> Result<()> {
     s.shot(dir, "badges", &m, None, nothing)?;
     m.badges = Default::default();
     m.panel = Some(Panel::Settings);
-    for (tab, name) in [(Tab::Islands, "settings-islands"), (Tab::Bar, "settings-bar"), (Tab::Notices, "settings-notices"), (Tab::System, "settings-system")] {
+    for (tab, name) in [
+        (Tab::Place, "settings-place"),
+        (Tab::Islands, "settings-islands"),
+        (Tab::Apps, "settings-apps"),
+        (Tab::Music, "settings-music"),
+        (Tab::Performance, "settings-performance"),
+        (Tab::Tools, "settings-tools"),
+        (Tab::Notices, "settings-notices"),
+        (Tab::Rest, "settings-rest"),
+        (Tab::Hide, "settings-hide"),
+        (Tab::Windows, "settings-windows"),
+        (Tab::System, "settings-system"),
+    ] {
         m.options.tab = tab;
         s.shot(dir, name, &m, None, nothing)?;
     }
-    m.options.tab = Tab::Effects;
-    for (effect, name) in [
-        (Effect::Tasks, "effects-tasks"),
-        (Effect::Rest, "effects-rest"),
-        (Effect::Cover, "effects-cover"),
-        (Effect::Lyrics, "effects-lyrics"),
-        (Effect::Hide, "effects-hide"),
-        (Effect::Sound, "effects-volume"),
-        (Effect::Tools, "effects-tools"),
-    ] {
-        m.options.effect = effect;
+    // Where what depends on a switch is seen, and what is found.
+    (m.settings.rest.on, m.settings.hide.on, m.settings.windows.on) = (true, true, true);
+    for (tab, name) in [(Tab::Rest, "settings-rest-on"), (Tab::Hide, "settings-hide-on"), (Tab::Windows, "settings-windows-on")] {
+        m.options.tab = tab;
         s.shot(dir, name, &m, None, nothing)?;
     }
+    (m.settings.rest.on, m.settings.hide.on, m.settings.windows.on) = (false, false, false);
+    m.options.field.set("vol");
+    s.shot(dir, "settings-found", &m, None, nothing)?;
+    m.options.field.set("");
     m.panel = Some(Panel::Performance);
     let usual = std::mem::replace(&mut m.settings.bar.stats, Stat::ALL.to_vec());
     s.shot(dir, "performance-all", &m, None, nothing)?;

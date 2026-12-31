@@ -101,6 +101,8 @@ impl Row {
 pub const FIELD: f32 = 46.0;
 /// Where the words in it begin.
 const TEXT_X: f32 = 43.0;
+/// The same in one that is only as large as a row of a list.
+const SMALL_X: f32 = 34.0;
 /// A field to type into, with its caret.
 pub struct Field<'f> {
     pub text: &'f TextBox,
@@ -114,11 +116,17 @@ pub struct Field<'f> {
 impl Field<'_> {
     /// `right`: so much of its end belongs to something else.
     pub fn lay<'a>(self, cx: Cx<'a>, page: &mut Page<'a>, a: Rect, right: f32) {
+        self.sized(cx, page, a, right, TEXT_X, 15.0);
+    }
+    pub fn small<'a>(self, cx: Cx<'a>, page: &mut Page<'a>, a: Rect) {
+        self.sized(cx, page, a, 0.0, SMALL_X, 13.0);
+    }
+    fn sized<'a>(self, cx: Cx<'a>, page: &mut Page<'a>, a: Rect, right: f32, left: f32, size: f32) {
         let (f, icon, hint, name, secret) = (self.text, self.icon, self.hint, self.name, self.secret);
         let seen = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
         let shown = seen(f.display_text());
-        let (before, room) = (seen(f.before(f.display_caret())), a.w - TEXT_X - 14.0 - right);
-        let wide = |s: &str| if s.is_empty() { 0.0 } else { cx.fonts.measure(s, 15.0, 400, None).0 };
+        let (before, room) = (seen(f.before(f.display_caret())), a.w - left - 14.0 - right);
+        let wide = |s: &str| if s.is_empty() { 0.0 } else { cx.fonts.measure(s, size, 400, None).0 };
         // Long texts move along, so that the caret stays in sight.
         let shift = (wide(&before) - room + 2.0).max(0.0);
         let (from, to) = f.selection();
@@ -126,23 +134,23 @@ impl Field<'_> {
         page.part(a, (shown.clone(), from, to, f.display_caret(), icon, hint), move |ui| {
             let (a, th) = (ui.area(), ui.t);
             ui.p.fill(a, th.r.card, th.text.alpha(0.09));
-            ui.p.stroke(a, th.r.card, 1.5, th.accent);
-            ui.icon(icon, rect(14.0, 0.0, 18.0, a.h), 18.0, th.text);
-            let words = rect(TEXT_X, 0.0, room, a.h);
+            ui.p.stroke(a, th.r.card, 1.5, if size > 14.0 || !shown.is_empty() { th.accent } else { th.card_line });
+            ui.icon(icon, rect(left - 29.0 * size / 15.0, 0.0, 18.0, a.h), size + 3.0, th.text);
+            let words = rect(left, 0.0, room, a.h);
             if shown.is_empty() {
                 // Room for the caret in front of it.
-                ui.text(hint, rect(TEXT_X + 4.0, 0.0, room, a.h), TextStyle::new(15.0, 400, th.dim));
+                ui.text(hint, rect(left + 4.0, 0.0, room, a.h), TextStyle::new(size, 400, th.dim));
             } else {
                 ui.p.clip(words);
                 if let Some((x0, x1)) = chosen {
-                    ui.p.fill(rect(TEXT_X + x0 - shift, 12.0, x1 - x0, a.h - 24.0), th.r.upto(3.0), th.accent.alpha(0.35));
+                    ui.p.fill(rect(left + x0 - shift, 12.0, x1 - x0, a.h - 24.0), th.r.upto(3.0), th.accent.alpha(0.35));
                 }
-                ui.text(&shown, rect(TEXT_X - shift, 0.0, 4000.0, a.h), TextStyle::new(15.0, 400, th.text));
+                ui.text(&shown, rect(left - shift, 0.0, 4000.0, a.h), TextStyle::new(size, 400, th.text));
                 ui.p.unclip();
             }
             ui.quiet(a, Act::Field, name);
         });
-        let x = (a.x + TEXT_X + wide(&before) - shift).round();
-        page.live.push((rect(x, a.y + 14.0, 1.5, 18.0), Live::Caret));
+        let x = (a.x + left + wide(&before) - shift).round();
+        page.live.push((rect(x, a.cy() - 9.0, 1.5, 18.0), Live::Caret));
     }
 }

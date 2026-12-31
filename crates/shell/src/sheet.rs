@@ -1,7 +1,7 @@
 //! A page on screen: one picture for each part, painted again only when what it shows has changed.
 use crate::act::Act;
 use crate::ui::{Live, Page, Passing, Roll, Tones, Ui, Zone, TRACK};
-use smoothly_compose::glass::{fade, go, put, scale};
+use smoothly_compose::glass::{fade, fade_late, go, put, scale};
 use smoothly_compose::live::{Badge, BadgeLook, Columns, Dance, Flow, Line, LineLook, Meter, Ring};
 use smoothly_compose::parts::{Caret, Frame, Marquee, Soft};
 use smoothly_compose::play;
@@ -64,6 +64,8 @@ enum Moving {
 }
 struct Mover {
     at: Rect,
+    /// It lies in what scrolls.
+    rides: bool,
     now: Live,
     thing: Moving,
 }
@@ -92,7 +94,14 @@ pub struct Sheet {
     still: ContainerVisual,
     moving: ContainerVisual,
     view: ContainerVisual,
+    /// What scrolls, and its layers from below: grounds, thumbs, parts, and what moves above them.
     scroller: ContainerVisual,
+    floors: [ContainerVisual; 4],
+    topic: u64,
+    /// Rows that are gone, until they can no longer be seen: since when, what each lies in, and itself.
+    ghosts: Vec<(Instant, ContainerVisual, Visual)>,
+    /// Rows are on their way out at the end of what scrolls.
+    leaving: bool,
     slots: Vec<Slot>,
     movers: Vec<Mover>,
     passing: Vec<(Passing, Marquee)>,
@@ -132,6 +141,8 @@ impl Sheet {
         let glow = Frame::new(gfx, (1.0, 1.0), 0.0, t.hover)?;
         view.SetClip(&c.CreateInsetClip()?)?;
         view.Children()?.InsertAtTop(&scroller)?;
+        let floors = [make()?, make()?, make()?, make()?];
+        floors.iter().try_for_each(|f| scroller.Children()?.InsertAtTop(f))?;
         let kids = root.Children()?;
         kids.InsertAtTop(&ground)?;
         kids.InsertAtTop(&under)?;
@@ -148,6 +159,10 @@ impl Sheet {
             moving,
             view,
             scroller,
+            floors,
+            topic: 0,
+            ghosts: vec![],
+            leaving: false,
             slots: vec![],
             movers: vec![],
             passing: vec![],
@@ -172,9 +187,18 @@ impl Sheet {
     }
     fn home(&self, scrolls: bool, ground: bool) -> &ContainerVisual {
         match (scrolls, ground) {
-            (true, _) => &self.scroller,
+            (true, true) => &self.floors[0],
+            (true, false) => &self.floors[2],
             (_, true) => &self.ground,
             _ => &self.still,
+        }
+    }
+    fn home_of(&self, l: &Live, rides: bool) -> &ContainerVisual {
+        match (rides, matches!(l, Live::Thumb { .. })) {
+            (true, true) => &self.floors[1],
+            (true, false) => &self.floors[3],
+            (_, true) => &self.under,
+            _ => &self.moving,
         }
     }
     /// Where a part goes within its container, in pixels.
@@ -198,6 +222,20 @@ impl Sheet {
         self.k = k;
         self.look = Some(*t);
         let moved = self.window.map(|w| w.0) != page.scroll.map(|w| w.0);
+        let out = self.motion.content_in();
+        let (gone, there): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ghosts).into_iter().partition(|g| g.0.elapsed() > out);
+        self.ghosts = there;
+        for (_, home, v) in gone {
+            home.Children()?.Remove(&v)?;
+        }
+        // Rows of the same page come and go. The first of them, and how much longer it all is for that.
+        let grown = match (self.window, page.scroll) {
+            (Some(a), Some(b)) if page.topic != 0 && page.topic == self.topic && !anew && !moved && !self.motion.reduced => b.1 - a.1,
+            _ => 0.0,
+        };
+        let before: Vec<Rect> = if grown == 0.0 { vec![] } else { self.slots.iter().filter(|s| s.scrolls).map(|s| s.at).collect() };
+        let first = page.parts.iter().filter(|p| p.scrolls && grown != 0.0 && !before.contains(&p.at)).map(|p| p.at.y).reduce(f32::min);
+        self.leaving = grown < 0.0 && first.is_none();
         self.window = page.scroll;
         if self.size != (page.w, page.h) || anew {
             self.size = (page.w, page.h);
@@ -209,6 +247,10 @@ impl Sheet {
             let w = px(w, k);
             self.view.SetOffset(v3(w.x, w.y))?;
             self.view.SetSize(Vector2 { X: w.w, Y: w.h })?;
+        }
+        let turned = std::mem::replace(&mut self.topic, page.topic) != page.topic;
+        if turned {
+            (self.scrolled, self.rewound) = (0.0, true);
         }
         self.view.SetIsVisible(page.scroll.is_some())?;
         self.soften(page.soft * k)?;
@@ -307,7 +349,8 @@ impl Sheet {
             (s.at, s.key) = (part.at, part.key);
         }
         for s in self.slots.split_off(page.parts.len().min(self.slots.len())) {
-            self.home(s.scrolls, s.ground).Children()?.Remove(&s.layer.visual)?;
+            let home = self.home(s.scrolls, s.ground).clone();
+            self.let_go(home, s.layer.visual.cast()?, s.scrolls)?;
         }
         let other = self.roll.map(|r| r.song) != page.roll.map(|r| r.song);
         self.follow(page.roll, anew)?;
@@ -322,7 +365,53 @@ impl Sheet {
             // These are where they belong at once, and come to be seen when the rest has all but arrived.
             fade(&self.moving, Some(0.0), 1.0, self.motion.content_in().mul_f32(1.6), Duration::from_millis(60))?;
         }
+        if turned && !resized {
+            self.come_in(true)?;
+        }
+        if let Some(first) = first {
+            self.unfold(first, grown)?;
+        }
         Ok(any)
+    }
+    /// Take away what is no longer on the page, at once or little by little.
+    fn let_go(&mut self, home: ContainerVisual, v: Visual, scrolls: bool) -> Result<()> {
+        if !(self.leaving && scrolls) {
+            return home.Children()?.Remove(&v);
+        }
+        fade_late(&v, 0.0, self.motion.content_in(), Duration::ZERO)?;
+        self.ghosts.push((Instant::now(), home, v));
+        Ok(())
+    }
+    /// Rows have come between the others, or have gone. Those below it make room, and the new ones come in one after the
+    /// other.
+    fn unfold(&mut self, first: f32, grown: f32) -> Result<()> {
+        let (k, on, time) = (self.k, self.motion.panel(), self.motion.content_in());
+        // Where one comes from, whether it is new, and how long it waits.
+        let way = |at: Rect| {
+            let new = grown > 0.0 && at.y < first + grown;
+            let from = if new { -10.0 } else { -grown };
+            (at.y >= first).then(|| ((from * k).round(), new, if new { time.mul_f32(0.9 * (at.y - first) / grown) } else { Duration::ZERO }))
+        };
+        let places: Vec<Rect> = self.slots.iter().map(|s| self.place(s.at, s.scrolls)).collect();
+        for (s, to) in self.slots.iter_mut().zip(places).filter(|(s, _)| s.scrolls) {
+            let Some((from, new, wait)) = way(s.at) else { continue };
+            if new {
+                fade(&s.layer.visual, Some(0.0), 1.0, time, wait)?;
+            }
+            let y = to.y - EDGE;
+            go(&s.layer.visual, h!("Offset.Y"), Some(y + from), y, on, wait)?;
+            s.flown = true;
+        }
+        for m in self.movers.iter().filter(|m| m.rides) {
+            let Moving::Slab(f) = &m.thing else { continue };
+            let row = self.slots.iter().rev().filter(|s| s.scrolls).map(|s| s.at).find(|r| r.contains(m.at.cx(), m.at.cy())).unwrap_or(m.at);
+            let Some((from, new, wait)) = way(row) else { continue };
+            if new {
+                fade(&f.visual, Some(0.0), 1.0, time, wait)?;
+            }
+            go(&f.visual, h!("Offset.Y"), Some(from), 0.0, on, wait)?;
+        }
+        Ok(())
     }
     /// Give the window soft edges, or hard ones.
     fn soften(&mut self, soft: f32) -> Result<()> {
@@ -396,7 +485,7 @@ impl Sheet {
     }
     fn passing_home(&self, w: &Passing) -> &ContainerVisual {
         if w.scrolls {
-            &self.scroller
+            &self.floors[2]
         } else {
             &self.moving
         }
@@ -407,6 +496,7 @@ impl Sheet {
         // How long it takes a value to get to where it is now.
         let time = |fresh: bool, ms: u64| Duration::from_millis(if lively && !(fresh && self.settled) { ms } else { 0 });
         for (i, (at, l)) in page.live.iter().enumerate() {
+            let rides = i >= page.riding;
             let fits = |m: &Mover| {
                 let same = std::mem::discriminant(&m.now) == std::mem::discriminant(l);
                 let count = match (&m.now, l) {
@@ -424,11 +514,11 @@ impl Sheet {
                     (Live::Badge { of: a, .. }, Live::Badge { of: b, .. }) => a == b && !matches!(&m.thing, Moving::Badge(b) if b.stale()),
                     _ => m.at == *at,
                 };
-                same && count && !anew && home
+                same && count && !anew && home && m.rides == rides
             };
             let mut fresh = false;
             if !self.movers.get(i).is_some_and(fits) {
-                let p = px(*at, k);
+                let p = self.place(*at, rides);
                 let thing = match l {
                     Live::Dance { .. } => Moving::Dance(Dance::new(&self.gfx, p, k)?),
                     Live::Flow { .. } => Moving::Flow(Flow::new(&self.gfx, p, k, t.accent)?),
@@ -440,17 +530,19 @@ impl Sheet {
                     Live::Badge { .. } => Moving::Badge(Badge::new(&self.gfx, k)?),
                     Live::Thumb { .. } | Live::Knob { .. } => Moving::Slab(Frame::new(&self.gfx, (self.size.0 * k, self.size.1 * k), 0.0, t.accent)?),
                 };
-                let below = |l: &Live| if matches!(l, Live::Thumb { .. }) { &self.under } else { &self.moving };
-                below(l).Children()?.InsertAtTop(&thing.visual()?)?;
-                let m = Mover { at: *at, now: l.clone(), thing };
+                self.home_of(l, rides).Children()?.InsertAtTop(&thing.visual()?)?;
+                let m = Mover { at: *at, now: l.clone(), rides, thing };
                 if i < self.movers.len() {
                     let old = std::mem::replace(&mut self.movers[i], m);
-                    below(&old.now).Children()?.Remove(&old.thing.visual()?)?;
+                    self.home_of(&old.now, old.rides).Children()?.Remove(&old.thing.visual()?)?;
                 } else {
                     self.movers.push(m);
                 }
                 fresh = true;
             }
+            let p = self.place(*at, rides);
+            // A frame can only be seen within its own size.
+            let whole = (self.size.0 * k, self.window.map_or(self.size.1, |w| w.1.max(self.size.1)) * k);
             let m = &mut self.movers[i];
             if !fresh && m.now == *l && m.at == *at {
                 continue;
@@ -458,12 +550,12 @@ impl Sheet {
             (m.at, m.now) = (*at, l.clone());
             match (&m.thing, l) {
                 (Moving::Line(v), Live::Line(l)) => {
-                    v.place(px(*at, k))?;
+                    v.place(p)?;
                     let look = LineLook { wide: l.w * k, radius: t.r.upto(at.w.min(at.h) / 2.0) * k, share: l.share, busy: l.busy, color: t.tone(l.tone), track: t.text.alpha(TRACK) };
                     v.set(&self.gfx, look, self.motion.follow().filter(|_| lively), time(fresh, 160))?;
                 }
                 (Moving::Badge(b), Live::Badge { says, wide, .. }) => {
-                    b.place(px(*at, k))?;
+                    b.place(p)?;
                     let look = says.as_ref().map(|s| BadgeLook { words: s, wide: *wide, k, color: t.accent, on: t.on_accent });
                     b.set(&self.gfx, look, self.motion.follow().filter(|_| lively), time(fresh, 160))?;
                 }
@@ -477,13 +569,13 @@ impl Sheet {
                     // New ones rise from the ground.
                     c.set(&self.gfx, &v, least * k, time(fresh, 600))?;
                 }
-                (Moving::Caret(c), _) => c.place(px(*at, k))?,
+                (Moving::Caret(c), _) => c.place(p)?,
                 (Moving::Ring(r), Live::Ring { share, hot, .. }) => r.set(&self.gfx, *share, if *hot { t.warn } else { t.accent }, time(fresh, 700))?,
                 (Moving::Meter(b), Live::Meter { share, hot }) => {
                     b.set(&self.gfx, *share, if *hot { t.warn } else { t.accent }, time(fresh, if fresh { 700 } else { 220 }))?;
                 }
                 (Moving::Slab(f), Live::Thumb { radius, .. } | Live::Knob { radius, .. }) => {
-                    f.resize((self.size.0 * k, self.size.1 * k))?;
+                    f.resize(whole)?;
                     let col = match l {
                         Live::Knob { on: false, .. } => t.text,
                         Live::Knob { .. } => t.on_accent,
@@ -491,14 +583,14 @@ impl Sheet {
                         _ => t.accent,
                     };
                     f.color(&self.gfx, col)?;
-                    f.go(px(*at, k), radius * k, self.motion.follow(), Duration::ZERO)?;
+                    f.go(p, radius * k, self.motion.follow(), Duration::ZERO)?;
                 }
                 _ => {}
             }
         }
         for m in self.movers.split_off(page.live.len().min(self.movers.len())) {
-            let home = if matches!(m.now, Live::Thumb { .. }) { &self.under } else { &self.moving };
-            home.Children()?.Remove(&m.thing.visual()?)?;
+            let home = self.home_of(&m.now, m.rides).clone();
+            self.let_go(home, m.thing.visual()?, m.rides)?;
         }
         Ok(())
     }
@@ -528,6 +620,10 @@ impl Sheet {
     }
     /// Come in one after the other, those next to the bar first.
     pub fn enter(&mut self) -> Result<()> {
+        self.come_in(false)
+    }
+    /// `part`: only what scrolls.
+    fn come_in(&mut self, part: bool) -> Result<()> {
         let m = self.motion;
         if m.reduced {
             return Ok(());
@@ -546,7 +642,7 @@ impl Sheet {
             fade(&self.view, Some(0.0), 1.0, time.mul_f32(1.6), after(0.5))?;
         }
         // Lines of a song have a brightness of their own.
-        for (s, to) in self.slots.iter_mut().zip(places).filter(|(s, _)| s.line.is_none()) {
+        for (s, to) in self.slots.iter_mut().zip(places).filter(|(s, _)| s.line.is_none() && (s.scrolls || !part)) {
             let at = match window.filter(|_| s.scrolls) {
                 // What cannot be seen need not come in.
                 Some((w, _)) if s.at.y - scrolled > w.bottom() => continue,
@@ -559,12 +655,15 @@ impl Sheet {
             s.flown = true;
         }
         // Thumbs and knobs come in with the row they are in, or they would hang above it for a moment.
-        for m in &self.movers {
+        for m in self.movers.iter().filter(|m| m.rides || !part) {
             let Moving::Slab(f) = &m.thing else { continue };
             let row = self.slots.iter().rev().map(|s| s.at).find(|r| r.contains(m.at.cx(), m.at.cy())).unwrap_or(m.at);
             let wait = after(near(row));
             fade(&f.visual, Some(0.0), 1.0, time, wait)?;
             go(&f.visual, name, Some(by), 0.0, self.motion.panel(), wait)?;
+        }
+        if part {
+            return Ok(());
         }
         fade(&self.moving, Some(0.0), 1.0, time.mul_f32(1.6), after(0.5))
     }

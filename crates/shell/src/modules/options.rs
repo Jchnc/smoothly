@@ -1,23 +1,46 @@
 //! The settings, as a panel. Everything takes effect while it is being changed.
-use super::{heading, Cx};
-use crate::act::{Act, Choice, Effect, Knob, Panel, Switch, Tab};
+//!
+//! Every page is a list of [`Bit`]s, which know their name, what they do and how they are set. The same lists are
+//! searched, so nothing can be set that cannot be found.
+use super::parts::Field;
+use super::{Cx, Model};
+use crate::act::{Act, Choice, Knob, Panel, Switch, Tab};
 use crate::icon::Icon;
 use crate::lang::t;
 use crate::ui::{Live, Page, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
-use smoothly_core::settings::{Alerts, Align, Badge, Dock, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Row, Settings, Spot, Stat, Tool, Turns, Which, Work};
+use smoothly_core::edit::TextBox;
+use smoothly_core::settings::{Alerts, Align, Badge, Dock, Edge, Feel, Frame, GlassKind, Glimpse, Island, Language, Look, Outline, Pace, Row, Settings, Spot, Stat, Tool, Turns, Which, Work};
 use smoothly_core::update::{State, Version};
-use smoothly_core::{rect, theme::ACCENTS, Rect};
+use smoothly_core::{rect, search, theme::ACCENTS, Rect};
 
-#[derive(Default)]
 pub struct Options {
     pub tab: Tab,
-    pub effect: Effect,
+    /// What is being looked for among all settings.
+    pub field: TextBox,
     /// Whose islands they are about. Not there: those of the screen the panel is on.
     pub screen: Option<isize>,
     /// The panel they were opened from. They come out of the same island.
     pub from: Option<Panel>,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Options { tab: Tab::default(), field: TextBox::new(""), screen: None, from: None }
+    }
+}
+
+/// The page about an island. Not there: it has nothing of its own to be set.
+pub fn about(i: Island) -> Option<Tab> {
+    match i {
+        Island::Apps | Island::Bubble => Some(Tab::Apps),
+        Island::Pill => Some(Tab::Music),
+        Island::Performance => Some(Tab::Performance),
+        Island::Tools => Some(Tab::Tools),
+        Island::Clock => Some(Tab::System),
+        Island::Rest => Some(Tab::Rest),
+        _ => None,
+    }
 }
 
 impl Knob {
@@ -114,33 +137,38 @@ impl Knob {
     }
 }
 
-const WIDE: f32 = 480.0;
-/// Every page is as high as the longest one, so the tabs stay under the pointer.
-const TALL: f32 = 466.0;
-const ROW: f32 = 52.0;
-const STEP: f32 = ROW + 4.0;
-/// The same for those that are half as wide.
-const TILE: f32 = 46.0;
+/// How wide the list of pages is, and what is set on one of them.
+const SIDE: f32 = 172.0;
+const W: f32 = 460.0;
+const X: f32 = 10.0 + SIDE + 12.0;
+const WIDE: f32 = X + W + 10.0;
+/// Every page is as high as the list of them, so nothing moves away from under the pointer. What is longer scrolls.
+const TALL: f32 = 532.0;
+/// Where what is on a page begins, below its name.
+const TOP: f32 = 54.0;
+const ROW: f32 = 48.0;
+/// Between two rows.
+const SPACE: f32 = 5.0;
 /// Where the words of a row begin.
 const WORDS: f32 = 46.0;
+/// How far in the ones are that only matter while the one above is on.
+const KID: f32 = 18.0;
 
 /// The ground of a row, its sign and its words. `right` is how much of it belongs to what is set there.
 fn words(ui: &mut Ui, icon: Icon, title: &str, detail: &str, right: f32) {
     let (a, th) = (ui.area(), ui.t);
     ui.card(a);
-    ui.icon(icon, rect(14.0, 0.0, 20.0, a.h), 19.0, th.text);
+    // In one that is higher, what is set there is below them.
+    let h = if right > 0.0 { a.h } else { a.h.min(ROW) };
+    ui.icon(icon, rect(14.0, 0.0, 20.0, h), 19.0, th.text);
     let w = a.w - WORDS - right - 12.0;
     if detail.is_empty() {
-        ui.text(title, rect(WORDS, 0.0, w, a.h), TextStyle::new(13.0, 500, th.text));
+        ui.text(title, rect(WORDS, 0.0, w, h), TextStyle::new(13.0, 500, th.text));
     } else {
-        ui.text(title, rect(WORDS, a.cy() - 17.0, w, 18.0), TextStyle::new(13.0, 500, th.text));
-        ui.text(detail, rect(WORDS, a.cy() + 1.0, w, 16.0), TextStyle::new(12.0, 400, th.dim));
+        ui.text(title, rect(WORDS, h / 2.0 - 17.0, w, 18.0), TextStyle::new(13.0, 500, th.text));
+        ui.text(detail, rect(WORDS, h / 2.0 + 1.0, w, 16.0), TextStyle::new(12.0, 400, th.dim));
     }
 }
-fn row(y: f32) -> Rect {
-    rect(10.0, y, WIDE - 20.0, ROW)
-}
-type Labels = (&'static str, &'static str);
 
 /// Several side by side in a well, one of which is chosen. What marks it glides from one to the other.
 struct Tabs {
@@ -150,13 +178,6 @@ struct Tabs {
 impl Tabs {
     fn even(names: Vec<(Option<Icon>, String, bool, Act)>, w: f32) -> Tabs {
         let widths = vec![(w - 2.0 * Self::PAD) / names.len().max(1) as f32; names.len()];
-        Tabs { names, widths }
-    }
-    /// As wide as their words ask for, with the rest shared out.
-    fn fair(cx: Cx, names: Vec<(Option<Icon>, String, bool, Act)>, w: f32) -> Tabs {
-        let mut widths: Vec<f32> = names.iter().map(|n| cx.wide(&n.1, 13.0, 500) + if n.0.is_some() { 21.0 } else { 0.0 }).collect();
-        let spare = (w - 2.0 * Self::PAD - widths.iter().sum::<f32>()) / names.len().max(1) as f32;
-        widths.iter_mut().for_each(|x| *x += spare);
         Tabs { names, widths }
     }
     /// Between the well and what is in it.
@@ -195,61 +216,9 @@ impl Tabs {
     }
 }
 
-fn choice<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, icon: Icon, (title, detail): Labels, all: Vec<(&'static str, bool, Choice)>) -> f32 {
-    let widths: Vec<f32> = all.iter().map(|o| cx.wide(o.0, 13.0, 500) + 24.0).collect();
-    let w = widths.iter().sum::<f32>() + 2.0 * Tabs::PAD;
-    let at = row(y);
-    let well = rect(at.right() - w - 10.0, at.y + 9.0, w, 34.0);
-    page.ground(at, (title, detail, w as i32), move |ui| {
-        words(ui, icon, title, detail, w);
-        ui.p.fill(well.offset(-at.x, -at.y), ui.t.r.card.min(well.h / 2.0), ui.t.fill);
-    });
-    let names = all.into_iter().map(|(l, on, c)| (None, l.to_string(), on, Act::Choose(c))).collect();
-    Tabs { names, widths }.lay(page, cx.t(), well, true);
-    y + STEP
-}
-/// Between chips that are side by side.
-const CHIP: f32 = 4.0;
-/// Any of these can be on, each for itself.
-fn several<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, icon: Icon, (title, detail): Labels, all: Vec<(&'static str, bool, Choice)>) -> f32 {
-    let widths: Vec<f32> = all.iter().map(|o| cx.wide(o.0, 13.0, 500) + 24.0).collect();
-    let w = widths.iter().sum::<f32>() + CHIP * (all.len() as f32 - 1.0);
-    let at = row(y);
-    page.ground(at, (title, detail, w as i32), move |ui| words(ui, icon, title, detail, w));
-    let mut x = at.right() - w - 10.0;
-    for ((name, on, c), w) in all.into_iter().zip(widths) {
-        chip(page, rect(x, at.y + 9.0, w, 34.0), None, name, on, Act::Choose(c));
-        x += w + CHIP;
-    }
-    y + STEP
-}
-fn chip<'a>(page: &mut Page<'a>, at: Rect, icon: Option<Icon>, name: &'static str, on: bool, act: Act) {
-    page.part(at, (name, on), move |ui| {
-        let (a, th) = (ui.area(), ui.t);
-        let r = th.r.card.min(a.h / 2.0);
-        ui.p.fill(a, r, if on { th.accent } else { th.fill });
-        let ink = if on { th.on_accent } else { th.text };
-        match icon {
-            Some(i) => ui.icon(i, a, 18.0, ink),
-            None => ui.text(name, a, TextStyle::new(13.0, 500, ink).center()),
-        }
-        ui.zone(a, r, act.clone(), name);
-    });
-}
-/// A row that is switched on or off, wherever it is clicked.
-fn switch<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, icon: Icon, (title, detail): Labels, on: bool, act: Act) {
-    page.part(at, (icon, title, detail, on), move |ui| switch_ground(ui, icon, title, detail, on, act.clone()));
-    page.live.push(switch_knob(cx, at, on));
-}
 /// Where the switch itself is in a row like that.
 fn track(at: Rect) -> Rect {
     rect(at.w - 48.0, at.h / 2.0 - 10.0, 36.0, 20.0)
-}
-fn switch_ground(ui: &mut Ui, icon: Icon, title: &str, detail: &str, on: bool, act: Act) {
-    let a = ui.area();
-    words(ui, icon, title, detail, 46.0);
-    ui.p.fill(track(a), ui.t.r.pill(10.0), if on { ui.t.accent } else { ui.t.fill });
-    ui.zone(a, ui.t.r.card, act, title);
 }
 fn switch_knob(cx: Cx, at: Rect, on: bool) -> (Rect, Live) {
     let r = cx.t().r;
@@ -267,29 +236,721 @@ fn mark(ui: &mut Ui, ring: Rect, on: bool) {
         ui.p.stroke(ring, r, 1.6, ui.t.dim);
     }
 }
-/// Two of these side by side.
-fn half(i: usize, y: f32) -> Rect {
-    let w = (WIDE - 24.0) / 2.0;
-    rect(10.0 + (i % 2) as f32 * (w + 4.0), y + (i / 2) as f32 * TILE, w, TILE - 4.0)
+
+/// One of several: its name, whether it is chosen, and what chooses it.
+type One = (String, bool, Act);
+fn one(name: &str, on: bool, c: Choice) -> One {
+    (name.to_string(), on, Act::Choose(c))
 }
-fn knob<'a>(page: &mut Page<'a>, y: f32, k: Knob, s: &Settings) -> f32 {
-    let (share, text) = (k.share(s), k.text(s));
+/// How something is set.
+enum How {
+    Switch(bool, Act),
+    /// One that excludes the others.
+    Of(Vec<One>),
+    /// Each for itself.
+    Any(Vec<One>),
+    /// The same with signs instead of words.
+    Signs(Vec<(Icon, One)>),
+    /// A row that is one of several.
+    Mark(bool, Act),
+    Turn(Knob),
+    Accent,
+    Do(Vec<One>),
+    /// It is on another page.
+    Go(Tab),
+}
+struct Item {
+    icon: Icon,
+    title: String,
+    detail: String,
+    /// Other words for it.
+    also: &'static str,
+    kid: bool,
+    /// The page with more about it.
+    more: Option<Tab>,
+    how: How,
+}
+impl Item {
+    fn new(icon: Icon, title: &str, detail: &str, how: How) -> Item {
+        Item { icon, title: title.into(), detail: detail.into(), also: "", kid: false, more: None, how }
+    }
+    fn also(mut self, words: &'static str) -> Item {
+        self.also = words;
+        self
+    }
+}
+enum Bit {
+    Head(&'static str),
+    Item(Item),
+    /// A few lines that explain something.
+    Note(&'static str),
+    Screens,
+    Docks,
+    Order,
+}
+/// What a page is made of, in its order.
+#[derive(Default)]
+struct List {
+    bits: Vec<Bit>,
+    /// Also what does not matter at the moment.
+    all: bool,
+}
+impl List {
+    fn head(&mut self, text: &'static str) {
+        self.bits.push(Bit::Head(text));
+    }
+    fn add(&mut self, i: Item) {
+        self.bits.push(Bit::Item(i));
+    }
+    fn knob(&mut self, k: Knob) {
+        self.add(knob(k));
+    }
+    fn switch(&mut self, icon: Icon, title: &str, detail: &str, on: bool, c: Choice) {
+        self.add(Item::new(icon, title, detail, How::Switch(on, Act::Choose(c))));
+    }
+    /// What only matters while `on`.
+    fn under(&mut self, on: bool, add: impl FnOnce(&mut List)) {
+        if !on && !self.all {
+            return;
+        }
+        let from = self.bits.len();
+        add(self);
+        for b in &mut self.bits[from..] {
+            if let Bit::Item(i) = b {
+                i.kid = true;
+            }
+        }
+    }
+}
+fn knob(k: Knob) -> Item {
     let (icon, title, detail) = k.label();
-    page.part(row(y), (title, text.clone()), move |ui| {
-        let a = ui.area();
-        words(ui, icon, title, detail, 224.0);
-        ui.track(rect(a.w - 224.0, 10.0, 160.0, 32.0), share, true, Act::Turn(k), title);
-        ui.text(&text, rect(a.w - 62.0, 0.0, 48.0, a.h), TextStyle::new(13.0, 500, ui.t.text).right());
-    });
-    y + STEP
+    Item::new(icon, title, detail, How::Turn(k))
 }
-/// A button in the corner of a heading.
-fn aside<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, label: &'static str, act: Act) {
-    let w = cx.wide(label, 13.0, 500) + 20.0;
-    page.part(rect(WIDE - 10.0 - w, y - 2.0, w, 26.0), label, move |ui| {
-        ui.text(label, ui.area(), TextStyle::new(13.0, 500, ui.t.text).center());
-        ui.zone(ui.area(), ui.t.r.card.min(13.0), act.clone(), label);
+/// Which screens something is for.
+fn screens(now: Which, act: fn(Which) -> Choice) -> Item {
+    let all = [(t("Todos", "All"), Which::All), (t("Principal", "Main"), Which::Main), (t("Los demás", "Others"), Which::Others)];
+    Item::new(Icon::Desktop, t("Monitores", "Screens"), "", How::Of(all.map(|(l, w)| one(l, now == w, act(w))).to_vec()))
+}
+
+fn look(s: &Settings, l: &mut List) {
+    let look = &s.look;
+    l.add(Item::new(Icon::Drop, t("Acento", "Accent"), t("Lo que resalta", "What stands out"), How::Accent).also(t("color tema", "color theme")));
+    l.add(knob(Knob::Radius).also(t("esquinas bordes", "corners round")));
+    let glass = |n, g| one(n, look.glass == g, Choice::Glass(g));
+    let how = How::Of(vec![glass(t("Translúcido", "Clear"), GlassKind::Live), glass(t("Sólido", "Solid"), GlassKind::Solid)]);
+    l.add(Item::new(Icon::Glass, t("Cristal", "Glass"), t("Si se ve lo de detrás", "Whether it shows what is behind"), how).also(t("transparencia fondo", "transparency background")));
+    l.add(knob(Knob::Tint).also(t("transparencia opacidad", "transparency opacity")));
+    l.head(t("Animaciones", "Animations"));
+    let feel = |n, f| one(n, look.motion == f, Choice::Feel(f));
+    let how = How::Of(vec![feel(t("Elástico", "Springy"), Feel::Springy), feel(t("Calmado", "Calm"), Feel::Calm)]);
+    l.add(Item::new(Icon::Motion, t("Movimiento", "Motion"), t("Cómo se abren las cosas", "How things open"), how).also(t("animaciones", "animations")));
+    let pace = |n, p| one(n, look.speed == p, Choice::Pace(p));
+    let how = How::Of(vec![pace(t("Suave", "Gentle"), Pace::Relaxed), pace("Normal", Pace::Normal), pace(t("Rápida", "Quick"), Pace::Snappy)]);
+    l.add(Item::new(Icon::Timer, t("Velocidad", "Speed"), t("De las animaciones", "Of the animations"), how));
+    l.switch(Icon::Text, t("Texto animado", "Moving text"), t("Los nombres largos se desplazan", "Long names pass by"), look.marquee, Choice::Marquee);
+}
+fn place(cx: Cx, l: &mut List) {
+    let (m, s) = (cx.m, &cx.m.settings);
+    l.head(t("Pulsa un borde para poner ahí la barra", "Press an edge to put the bar there"));
+    l.bits.push(Bit::Docks);
+    let which = m.options.screen.unwrap_or(cx.screen);
+    if let Some(screen) = m.controls.screens.iter().find(|s| s.id == which) {
+        let now = s.dock(&screen.device, screen.primary).align;
+        let all = [(Align::Start, t("Inicio", "Start")), (Align::Center, t("Centro", "Centre")), (Align::End, t("Final", "End")), (Align::Spread, t("Repartidas", "Spread out"))];
+        l.add(Item::new(Icon::Bar, t("Alineación", "Alignment"), "", How::Of(all.map(|(a, n)| one(n, a == now, Choice::Align(a))).to_vec())));
+    }
+    l.add(knob(Knob::Size).also(t("escala grande", "scale large")));
+    l.knob(Knob::Gap);
+    if !l.all {
+        l.add(Item::new(Icon::Eye, t("Ocultar la barra", "Hide the bar"), t("Cuando no la usas", "While you do not use it"), How::Go(Tab::Hide)));
+    }
+}
+fn islands(cx: Cx, l: &mut List) {
+    let m = cx.m;
+    let which = m.options.screen.unwrap_or(cx.screen);
+    if m.controls.screens.len() > 1 {
+        l.bits.push(Bit::Screens);
+    }
+    let Some(s) = m.controls.screens.iter().find(|s| s.id == which) else { return };
+    let here = m.settings.row(&s.device, s.primary).islands;
+    l.head(t("Orden y uniones: arrástralas en la barra, o pulsa entre dos", "Order and joints: drag them on the bar, or press between two"));
+    l.bits.push(Bit::Order);
+    l.head(t("Cuáles se ven", "Which ones there are"));
+    let own = m.settings.custom.is_set().then_some(Island::Custom);
+    let mut all: Vec<Island> = Island::ALL.into_iter().chain(own).collect();
+    all.sort();
+    for island in all {
+        let (icon, name) = called(island);
+        let how = How::Switch(here.contains(&island), Act::Choose(Choice::Island(island)));
+        l.add(Item { more: about(island), ..Item::new(icon, name, "", how) }.also(t("isla mostrar quitar", "island show remove")));
+    }
+}
+fn apps(s: &Settings, l: &mut List) {
+    l.switch(Icon::Label, t("Nombre de la app", "Name of the app"), t("De la que estás usando", "Of the one you are using"), s.bar.app_name, Choice::AppName);
+    l.add(unread(s));
+    let k = &s.tasks;
+    l.switch(Icon::Download, t("Tareas en curso", "Tasks in progress"), t("Hasta dónde ha llegado lo que tarda", "How far along things are"), k.on, Choice::TasksOn);
+    l.under(k.on, |l| {
+        let place = |n, p| one(n, k.place == p, Choice::TasksPlace(p));
+        let how = How::Of(vec![place(t("En la app", "In the app"), Spot::App), place(t("En burbuja", "In a bubble"), Spot::Bubble)]);
+        l.add(Item::new(Icon::Apps, t("Dónde", "Where"), t("En su app o aparte", "In its app or apart"), how));
+        l.knob(Knob::TaskAfter);
+        let shows = Work::ALL.map(|work| {
+            let name = match work {
+                Work::Downloads => t("Descargas", "Downloads"),
+                Work::Copies => t("Copias", "Copies"),
+                Work::Agents => t("Asistentes", "Assistants"),
+                Work::Builds => t("Lo demás", "The rest"),
+            };
+            one(name, k.shows.contains(&work), Choice::TasksShow(work))
+        });
+        l.add(Item::new(Icon::Eye, t("Qué se muestra", "What is shown"), "", How::Any(shows.to_vec())));
+        l.switch(Icon::Check, t("Avisar al terminar", "Say when it is done"), t("Un momento, y se va", "For a moment, then it goes"), k.done, Choice::TasksDone);
     });
+}
+fn unread(s: &Settings) -> Item {
+    let badge = |n, b| one(n, s.notices.badges == b, Choice::Badges(b));
+    let how = How::Of(vec![badge(t("Número", "Number"), Badge::Number), badge(t("Punto", "Dot"), Badge::Dot), badge(t("Nada", "Nothing"), Badge::Off)]);
+    Item::new(Icon::Chat, t("Sin leer", "Unread"), t("En el icono de cada app", "On the icon of each app"), how).also(t("contador notificaciones avisos", "count notifications badge"))
+}
+fn music(m: &Model, l: &mut List) {
+    let s = &m.settings;
+    let c = &s.cover;
+    l.switch(Icon::Music, t("Portada viva", "Living cover"), t("Respira con lo que suena", "It breathes with what plays"), c.on, Choice::CoverOn);
+    l.under(c.on, |l| {
+        l.knob(Knob::CoverReach);
+        l.knob(Knob::CoverLate);
+        l.switch(Icon::Game, t("Parar en juegos", "Not in games"), "", c.rests_in_games, Choice::CoverGames);
+        l.switch(Icon::Power, t("Parar con batería", "Not on battery"), "", c.rests_on_battery, Choice::CoverBattery);
+    });
+    let y = &s.lyrics;
+    l.head(t("Letra", "Lyrics"));
+    l.switch(Icon::Lyrics, t("Letra en el panel", "Lyrics in the panel"), t("En el de la música, línea a línea", "In that of the music, line by line"), y.agreed && y.panel, Choice::LyricsPanel);
+    let what = t("Lo que se canta, en lugar del título", "What is sung, in place of the title");
+    l.switch(Icon::Bar, t("Letra en la isla", "Lyrics on the island"), what, y.agreed && y.island, Choice::LyricsIsland);
+    l.under(y.agreed && (y.panel || y.island), |l| l.knob(Knob::LyricsLater));
+    l.bits.push(Bit::Note(t(
+        "Para buscarla, Smoothly envía el título, el artista y la duración a LRCLIB, un servicio gratuito. Solo lo hace si se ve la letra, y no guarda nada en el disco.",
+        "To find them, Smoothly sends the title, the artist and the length to LRCLIB, a free service. It only does so while they are to be seen, and keeps nothing on the disk.",
+    )));
+    l.head(t("Volumen", "Volume"));
+    let (v, sound) = (&s.volume, &m.controls.sound);
+    let turns = |n, w| one(n, v.wheel == w, Choice::Turns(w));
+    let how = How::Of(vec![turns(t("Toda la PC", "The whole PC"), Turns::All), turns(t("Lo que suena", "What is playing"), Turns::Playing)]);
+    l.add(Item::new(Icon::Volume, t("La rueda cambia", "The wheel changes"), t("Con Ctrl, lo contrario", "With Ctrl, the opposite"), how).also(t("volumen raton", "volume mouse")));
+    l.head(t("El volumen controla", "The volume is that of"));
+    // One that is not there now leaves it to us.
+    let chosen = sound.devices.iter().find(|d| d.id == v.output).map_or("", |d| &d.id);
+    let auto = (String::new(), t("Automático", "Automatic").to_string(), t("Lo que oyes, también con Sonar", "What you hear, with Sonar too").to_string());
+    let outputs = sound.devices.iter().map(|d| {
+        let (name, of) = super::controls::output_name(&d.name);
+        (d.id.clone(), name, of)
+    });
+    for (id, name, detail) in std::iter::once(auto).chain(outputs) {
+        let on = id == chosen;
+        // Among what was found there is no heading above it.
+        let detail = if l.all { t("Salida que controla el volumen", "Output the volume is that of").to_string() } else { detail };
+        l.add(Item::new(Icon::Speaker, &name, &detail, How::Mark(on, Act::VolumeOf(id))).also(t("volumen salida altavoz", "volume output speaker")));
+    }
+}
+fn performance(s: &Settings, l: &mut List) {
+    let all = Stat::ALL.map(|x| one(super::performance::short(x), s.bar.stats.contains(&x), Choice::Stat(x)));
+    l.add(
+        Item::new(Icon::Pulse, t("Datos en la isla", "Numbers on the island"), t("Los que quieras ver", "Those you want to see"), How::Any(all.to_vec()))
+            .also(t("procesador grafica memoria", "processor graphics memory")),
+    );
+}
+fn tools(cx: Cx, l: &mut List) {
+    let m = cx.m;
+    let k = &m.settings.tools;
+    let which = m.options.screen.unwrap_or(cx.screen);
+    let here = m.controls.screens.iter().find(|s| s.id == which).is_some_and(|s| m.settings.islands(&s.device, s.primary).contains(&Island::Tools));
+    l.switch(Icon::Tools, t("Isla Herramientas", "Tools island"), t("Capturas, colores, medidas y más", "Captures, colours, measures and more"), here, Choice::Island(Island::Tools));
+    l.under(here, |l| {
+        let wide = |n, w| one(n, k.wide == w, Choice::ToolsWide(w));
+        let how = How::Of(vec![wide(t("Solo el icono", "Just the icon"), false), wide(t("Con fijadas", "With pinned ones"), true)]);
+        l.add(Item::new(Icon::Bar, t("En la barra", "On the bar"), "", how));
+        let pins = Tool::ALL.map(|x| {
+            let (icon, name) = tool(x);
+            (icon, one(name, k.pinned.contains(&x), Choice::ToolPin(x)))
+        });
+        l.add(Item::new(Icon::Pin, t("Fijadas", "Pinned"), t("Tres como mucho", "Three at most"), How::Signs(pins.to_vec())));
+    });
+    l.switch(Icon::Key, t("Atajos", "Shortcuts"), t("Win + Mayús + una letra", "Win + Shift + a letter"), k.keys, Choice::ToolKeys);
+    l.switch(Icon::Picture, t("Guardar capturas", "Keep captures"), t("En Imágenes, además de copiarlas", "In Pictures, besides copying them"), k.save, Choice::ToolSave);
+}
+fn notices(s: &Settings, l: &mut List) {
+    let n = &s.notices;
+    let quiet = n.do_not_disturb;
+    let how = How::Switch(quiet, Act::Switch(Switch::DoNotDisturb));
+    let what = t("Se guardan en el calendario sin avisar", "Kept in the calendar without a word");
+    l.add(Item::new(if quiet { Icon::Moon } else { Icon::Bell }, t("No molestar", "Do not disturb"), what, how).also(t("silencio notificaciones", "quiet notifications")));
+    l.head(t("Cómo se muestran", "How they are shown"));
+    for (a, title, detail) in [
+        (Alerts::Discreet, t("Discretas", "Discreet"), t("Una línea en la isla de música; al acercarte se abre", "A line in the music island that opens when you come near")),
+        (Alerts::Full, t("Completas", "Full"), t("Una tarjeta entera sobre la barra", "A whole card above the bar")),
+        (Alerts::Dot, t("Solo un punto", "Just a dot"), t("Junto al reloj, sin texto", "Next to the clock, without words")),
+    ] {
+        l.add(Item::new(Icon::Bell, title, detail, How::Mark(n.alerts == a, Act::Choose(Choice::Alerts(a)))).also(t("notificaciones avisos", "notifications")));
+    }
+    l.head(t("Detalles", "Details"));
+    let stay = |n_, s: u8| one(n_, n.seconds.round() as u8 == s, Choice::Stay(s));
+    let how = How::Of(vec![stay("3 s", 3), stay("5 s", 5), stay("10 s", 10)]);
+    l.add(Item::new(Icon::Timer, t("Duración", "Duration"), t("Antes de irse", "Before they go"), how).also(t("tiempo notificaciones", "time notifications")));
+    if !l.all {
+        l.add(unread(s));
+    }
+}
+fn at_rest(s: &Settings, l: &mut List) {
+    let r = &s.rest;
+    l.switch(Icon::Moon, t("Modo reposo", "Rest"), t("Sin nadie, la barra se recoge en una pieza", "With nobody there the bar becomes one piece"), r.on, Choice::RestOn);
+    l.under(r.on, |l| {
+        l.knob(Knob::RestAfter);
+        let shows = Glimpse::ALL.map(|g| {
+            let name = match g {
+                Glimpse::Music => t("Música", "Music"),
+                Glimpse::Date => t("Fecha", "Date"),
+                Glimpse::Notices => t("Avisos", "Notices"),
+            };
+            one(name, r.shows.contains(&g), Choice::RestShow(g))
+        });
+        l.add(Item::new(Icon::Clock, t("Qué se ve", "What is there"), t("Además de la hora", "Besides the time"), How::Any(shows.to_vec())));
+        l.add(screens(r.screens, Choice::RestScreens));
+        l.knob(Knob::RestDim);
+        l.switch(Icon::Film, t("Respetar vídeos", "Not during films"), "", r.waits_for_video, Choice::RestVideo);
+        l.switch(Icon::Desktop, t("Cuidar OLED", "Spare OLED"), "", r.oled, Choice::RestOled);
+    });
+}
+fn hide(s: &Settings, l: &mut List) {
+    let h = &s.hide;
+    let what = t("Vuelve al acercar el ratón al borde", "It comes back when the pointer nears the edge");
+    let how = How::Switch(h.on, Act::Choose(Choice::HideOn));
+    l.add(Item::new(Icon::Eye, t("Ocultar la barra", "Hide the bar"), what, how).also(t("esconder automaticamente", "automatically")));
+    l.under(h.on, |l| {
+        l.knob(Knob::HideReach);
+        l.knob(Knob::HideAfter);
+        l.add(screens(h.screens, Choice::HideScreens));
+        l.switch(Icon::Bell, t("Salir con los avisos", "Come out for notices"), t("Notificaciones y cambios de volumen", "Notifications and changes of the volume"), h.notices, Choice::HideNotices);
+    });
+}
+fn windows(s: &Settings, l: &mut List) {
+    let w = &s.windows;
+    let how = How::Switch(w.on, Act::Choose(Choice::WindowsOn));
+    let what = t("Las ventanas, con el redondeo de la barra", "Windows with the rounding of the bar");
+    l.add(Item::new(Icon::Window, t("Modo inmersivo", "Immersive mode"), what, how).also(t("esquinas redondas", "round corners")));
+    l.under(w.on, |l| {
+        let frame = |n, f| one(n, w.frame == f, Choice::WindowsFrame(f));
+        let how = How::Of(vec![frame(t("Sin", "None"), Frame::None), frame(t("Fino", "Thin"), Frame::Thin), frame(t("Ancho", "Wide"), Frame::Wide)]);
+        l.add(Item::new(Icon::Glass, t("Marco de cristal", "Glass frame"), t("Alrededor de cada ventana", "Around each window"), how));
+        let line = |n, o| one(n, w.outline == o, Choice::WindowsOutline(o));
+        let how = How::Of(vec![line(t("Sin", "None"), Outline::None), line(t("Suave", "Soft"), Outline::Soft), line(t("Acento", "Accent"), Outline::Accent)]);
+        l.add(Item::new(Icon::Area, t("Línea", "Line"), t("Que marca su borde", "That marks its edge"), how));
+        let float = |n, f| one(n, w.float == f, Choice::WindowsFloat(f));
+        let how = How::Of(vec![float(t("De borde a borde", "Edge to edge"), false), float(t("Flotando", "Floating"), true)]);
+        l.add(Item::new(Icon::Size, t("Al maximizar", "When maximised"), "", how));
+        if !l.all {
+            l.add(Item::new(Icon::Corner, t("Redondeo", "Rounding"), t("El mismo de la barra, en Aspecto", "That of the bar, in Look"), How::Go(Tab::Look)));
+        }
+    });
+}
+fn system(m: &Model, l: &mut List) {
+    let s = &m.settings;
+    let lang = |n, x| one(n, s.look.language == x, Choice::Language(x));
+    l.add(Item::new(Icon::Language, t("Idioma", "Language"), "", How::Of(vec![lang("Español", Language::Es), lang("English", Language::En)])));
+    let how = How::Of(vec![one("12 h", !s.clock.h24, Choice::H24(false)), one("24 h", s.clock.h24, Choice::H24(true))]);
+    l.add(Item::new(Icon::Clock, t("Reloj", "Clock"), "", how).also(t("hora", "time")));
+    l.switch(Icon::Power, t("Iniciar con el PC", "Start with the PC"), "", m.autostart, Choice::Autostart);
+    l.head(t("Teclas", "Keys"));
+    l.switch(Icon::Key, t("Tecla Windows", "Windows key"), t("Abre Inicio de Smoothly", "Opens Start of Smoothly"), s.keys.win, Choice::WinKey);
+    l.switch(Icon::Window, "Alt + Tab", t("Con el estilo de la barra", "In the style of the bar"), s.keys.alt_tab, Choice::AltTab);
+    l.switch(Icon::Volume, t("Teclas de volumen", "Volume keys"), t("Se ven en la barra", "Shown on the bar"), s.keys.volume, Choice::VolumeKeys);
+    l.head(t("Versión", "Version"));
+    let own = Version::own();
+    let state = match m.update {
+        State::Unknown => t(format!("Versión {own}"), format!("Version {own}")),
+        State::Looking => t(format!("Versión {own}, buscando una nueva"), format!("Version {own}, looking for a new one")),
+        State::Newest => t(format!("Versión {own}, es la última"), format!("Version {own}, the latest one")),
+        State::Fetching(v) => t(format!("Descargando la versión {v}"), format!("Downloading version {v}")),
+        State::Ready(v) => t(format!("La versión {v} está lista"), format!("Version {v} is ready")),
+        State::Failed => t(format!("Versión {own}, sin conexión con GitHub"), format!("Version {own}, GitHub cannot be reached")),
+    };
+    l.switch(Icon::Download, t("Actualizaciones automáticas", "Automatic updates"), &state, s.updates.auto, Choice::Updates);
+    let (update, new) = match m.update {
+        State::Ready(v) => (t(format!("Actualizar a {v}"), format!("Update to {v}")), true),
+        _ => (t("Buscar versión", "Check for updates").to_string(), false),
+    };
+    let all = vec![(update, new, Act::Update), one(t("Aspecto original", "Reset the look"), false, Choice::UsualLook), (t("Editar archivo", "Edit the file").into(), false, Act::EditSettings)];
+    l.add(Item::new(Icon::Tools, t("Mantenimiento", "Upkeep"), "", How::Do(all)).also(t("restablecer", "reset")));
+}
+
+type Named = (Tab, Icon, &'static str, &'static str);
+/// All pages by what they are for, with their names and what is on them.
+fn pages() -> [(&'static str, Vec<Named>); 4] {
+    [
+        (
+            t("Tu barra", "Your bar"),
+            vec![
+                (Tab::Look, Icon::Drop, t("Aspecto", "Look"), t("Colores, esquinas y movimiento", "Colours, corners and motion")),
+                (Tab::Place, Icon::Bar, t("Posición", "Position"), t("Dónde va y cuánto ocupa", "Where it goes and how large it is")),
+                (Tab::Islands, Icon::Apps, t("Islas", "Islands"), t("Cuáles hay y en qué orden", "Which ones, and their order")),
+            ],
+        ),
+        (
+            t("Cada isla", "Each island"),
+            vec![
+                (Tab::Apps, Icon::Window, "Apps", t("Iconos, tareas y sin leer", "Icons, tasks and unread")),
+                (Tab::Music, Icon::Music, t("Música", "Music"), t("Portada, letra y volumen", "Cover, lyrics and volume")),
+                (Tab::Performance, Icon::Pulse, t("Rendimiento", "Performance"), t("Qué números enseña", "Which numbers it shows")),
+                (Tab::Tools, Icon::Tools, t("Herramientas", "Tools"), t("Capturas, colores y medidas", "Captures, colours, measures")),
+            ],
+        ),
+        (
+            t("Cuándo", "When"),
+            vec![
+                (Tab::Notices, Icon::Bell, t("Avisos", "Notices"), t("Cómo y cuánto rato", "How, and for how long")),
+                (Tab::Rest, Icon::Moon, t("Reposo", "Rest"), t("Cuando no hay nadie", "While nobody is there")),
+                (Tab::Hide, Icon::Eye, t("Ocultar", "Hide"), t("Que la barra se aparte", "Getting out of the way")),
+            ],
+        ),
+        (
+            t("El PC", "The PC"),
+            vec![
+                (Tab::Windows, Icon::Area, t("Ventanas", "Windows"), t("Las de todas tus apps", "Those of all your apps")),
+                (Tab::System, Icon::Gear, t("Sistema", "System"), t("Idioma, teclas y versión", "Language, keys and version")),
+            ],
+        ),
+    ]
+}
+fn fill(cx: Cx, tab: Tab, l: &mut List) {
+    let s = &cx.m.settings;
+    match tab {
+        Tab::Look => look(s, l),
+        Tab::Place => place(cx, l),
+        Tab::Islands => islands(cx, l),
+        Tab::Apps => apps(s, l),
+        Tab::Music => music(cx.m, l),
+        Tab::Performance => performance(s, l),
+        Tab::Tools => tools(cx, l),
+        Tab::Notices => notices(s, l),
+        Tab::Rest => at_rest(s, l),
+        Tab::Hide => hide(s, l),
+        Tab::Windows => windows(s, l),
+        Tab::System => system(cx.m, l),
+    }
+}
+/// Everything that has to do with these words, each with where it is.
+fn found(cx: Cx, what: &str) -> Vec<Bit> {
+    let mut out = vec![];
+    for (tab, icon, name, about) in pages().into_iter().flat_map(|p| p.1) {
+        if search::mentions(what, &[name]) {
+            out.push(Bit::Item(Item::new(icon, name, about, How::Go(tab))));
+        }
+        let mut l = List { all: true, ..Default::default() };
+        fill(cx, tab, &mut l);
+        for b in l.bits {
+            let Bit::Item(mut i) = b else { continue };
+            let names: Vec<&str> = match &i.how {
+                How::Of(all) | How::Any(all) | How::Do(all) => all.iter().map(|o| o.0.as_str()).collect(),
+                How::Signs(all) => all.iter().map(|o| o.1 .0.as_str()).collect(),
+                _ => vec![],
+            };
+            if search::mentions(what, &[&[i.title.as_str(), &i.detail, i.also], names.as_slice()].concat()) {
+                (i.kid, i.more) = (false, None);
+                i.detail = t(format!("En {name}"), format!("In {name}"));
+                out.push(Bit::Item(i));
+            }
+        }
+    }
+    out
+}
+/// The settings as they were at first, as far as they are on that page.
+pub fn usual(tab: Tab, s: &mut Settings, screen: Option<(String, bool)>) {
+    let d = Settings::default();
+    match tab {
+        Tab::Look => s.look = Look { language: s.look.language, font: s.look.font.clone(), size: s.look.size, ..d.look },
+        Tab::Place => {
+            (s.look.size, s.bar.gap) = (d.look.size, d.bar.gap);
+            if let Some((name, primary)) = screen {
+                s.put(&name, primary, Dock::default());
+            }
+        }
+        Tab::Islands => {
+            if let Some((name, primary)) = screen {
+                s.usual_islands(&name, primary);
+            }
+        }
+        Tab::Apps => (s.bar.app_name, s.notices.badges, s.notices.badge_of, s.tasks) = (d.bar.app_name, d.notices.badges, d.notices.badge_of, d.tasks),
+        // That what is sung is looked for elsewhere was agreed to once, and still is.
+        Tab::Music => (s.cover, s.volume, s.lyrics) = (d.cover, d.volume, smoothly_core::settings::Lyrics { agreed: s.lyrics.agreed, ..d.lyrics }),
+        Tab::Performance => s.bar.stats = d.bar.stats,
+        Tab::Tools => s.tools = d.tools,
+        Tab::Notices => s.notices = smoothly_core::settings::Notices { badges: s.notices.badges, badge_of: std::mem::take(&mut s.notices.badge_of), ..d.notices },
+        Tab::Rest => s.rest = d.rest,
+        Tab::Hide => s.hide = d.hide,
+        Tab::Windows => s.windows = d.windows,
+        Tab::System => (s.keys, s.clock.h24, s.updates) = (d.keys, d.clock.h24, d.updates),
+    }
+}
+
+/// Between chips that are side by side.
+const CHIP: f32 = 4.0;
+const CHIP_H: f32 = 30.0;
+fn chip<'a>(page: &mut Page<'a>, at: Rect, icon: Option<Icon>, (name, on, act): One, strong: bool) {
+    page.part(at, (name.clone(), on), move |ui| {
+        let (a, th) = (ui.area(), ui.t);
+        let r = th.r.inner.max(th.r.upto(8.0)).min(a.h / 2.0);
+        ui.p.fill(a, r, if on { th.accent } else { th.fill });
+        let ink = if on { th.on_accent } else { th.text };
+        match icon {
+            Some(i) => ui.icon(i, a, 17.0, ink),
+            None => ui.text(&name, a, TextStyle::new(13.0, if on && strong { 600 } else { 500 }, ink).center()),
+        }
+        ui.zone(a, r, act.clone(), &name);
+    });
+}
+/// Several of them, on the right of the words when there is room for that, and below them otherwise.
+fn chips<'a>(cx: Cx<'a>, page: &mut Page<'a>, at: Rect, i: Item, all: Vec<(Option<Icon>, One)>, strong: bool) -> f32 {
+    let widths: Vec<f32> = all.iter().map(|(icon, o)| if icon.is_some() { 34.0 } else { cx.wide(&o.0, 13.0, 500) + 20.0 }).collect();
+    let w = widths.iter().sum::<f32>() + CHIP * (all.len() as f32 - 1.0);
+    let beside = w + 10.0 + named(cx, &i) + 8.0 <= at.w;
+    let at = Rect { h: if beside { ROW } else { ROW + CHIP_H + 8.0 }, ..at };
+    let (icon, title, detail) = (i.icon, i.title, i.detail);
+    page.ground(at, (title.clone(), detail.clone(), at.h as i32), move |ui| words(ui, icon, &title, &detail, if beside { w } else { 0.0 }));
+    let mut x = if beside { at.right() - w - 10.0 } else { at.x + WORDS };
+    let y = if beside { at.y + (ROW - CHIP_H) / 2.0 } else { at.y + ROW - 2.0 };
+    // What still does not fit shares what there is.
+    let room = at.right() - 10.0 - x;
+    let less = ((w - room) / all.len().max(1) as f32).max(0.0);
+    for ((icon, o), w) in all.into_iter().zip(widths) {
+        chip(page, rect(x, y, w - less, CHIP_H), icon, o, strong);
+        x += w - less + CHIP;
+    }
+    at.h
+}
+/// How far the words of a row reach.
+fn named(cx: Cx, i: &Item) -> f32 {
+    WORDS + cx.wide(&i.title, 13.0, 500).max(cx.wide(&i.detail, 12.0, 400)) + 4.0
+}
+/// Put a row there. Returns how high it is.
+fn lay<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, i: Item) -> f32 {
+    let s = &cx.m.settings;
+    let inset = if i.kid { KID } else { 0.0 };
+    let at = rect(inset, y, W - inset, ROW);
+    let (icon, more) = (i.icon, i.more);
+    match i.how {
+        How::Any(ref all) => {
+            let all = all.iter().cloned().map(|o| (None, o)).collect();
+            return chips(cx, page, at, i, all, false);
+        }
+        How::Do(ref all) => {
+            let all = all.iter().cloned().map(|o| (None, o)).collect();
+            return chips(cx, page, at, i, all, true);
+        }
+        How::Signs(ref all) => {
+            let all = all.iter().cloned().map(|(i, o)| (Some(i), o)).collect();
+            return chips(cx, page, at, i, all, false);
+        }
+        How::Of(ref all) => {
+            let widths: Vec<f32> = all.iter().map(|o| cx.wide(&o.0, 13.0, 500) + 20.0).collect();
+            let w = widths.iter().sum::<f32>() + 2.0 * Tabs::PAD;
+            let names = all.iter().cloned().map(|(n, on, act)| (None, n, on, act)).collect();
+            // Long names go below what they are about.
+            let below = w + 10.0 + named(cx, &i) + 8.0 > at.w;
+            let at = if below { Rect { h: ROW + 34.0, ..at } } else { at };
+            let well = if below { rect(at.x + WORDS, at.y + ROW - 6.0, w.min(at.w - WORDS - 10.0), 32.0) } else { rect(at.right() - w - 8.0, at.y + 8.0, w, 32.0) };
+            let (title, detail) = (i.title, i.detail);
+            page.ground(at, (title.clone(), detail.clone(), w as i32, below), move |ui| {
+                words(ui, icon, &title, &detail, if below { 0.0 } else { w });
+                ui.p.fill(well.offset(-at.x, -at.y), ui.t.r.card.min(well.h / 2.0), ui.t.fill);
+            });
+            Tabs { names, widths }.lay(page, cx.t(), well, true);
+            return at.h;
+        }
+        How::Switch(on, act) => {
+            let (title, detail) = (i.title, i.detail);
+            page.part(at, (icon, title.clone(), detail.clone(), on, more), move |ui| {
+                let a = ui.area();
+                words(ui, icon, &title, &detail, 46.0);
+                ui.p.fill(track(a), ui.t.r.pill(10.0), if on { ui.t.accent } else { ui.t.fill });
+                ui.zone(a, ui.t.r.card, act.clone(), &title);
+                if let Some(tab) = more {
+                    let name = t(format!("Ajustes de {title}"), format!("Settings of {title}"));
+                    let b = rect(a.w - 92.0, a.cy() - 15.0, 30.0, 30.0);
+                    ui.icon(Icon::Gear, b, 17.0, ui.t.dim);
+                    ui.zone(b, ui.t.r.inner.max(ui.t.r.upto(8.0)), Act::Tab(tab), &name);
+                }
+            });
+            page.live.push(switch_knob(cx, at, on));
+        }
+        How::Mark(on, act) => {
+            let (title, detail) = (i.title, i.detail);
+            page.part(at, (title.clone(), detail.clone(), on), move |ui| {
+                let (a, th) = (ui.area(), ui.t);
+                ui.card(a);
+                mark(ui, rect(15.0, a.cy() - 9.0, 18.0, 18.0), on);
+                let w = a.w - WORDS - 12.0;
+                if detail.is_empty() {
+                    ui.text(&title, rect(WORDS, 0.0, w, a.h), TextStyle::new(13.0, 500, th.text));
+                } else {
+                    ui.text(&title, rect(WORDS, a.cy() - 17.0, w, 18.0), TextStyle::new(13.0, 500, th.text));
+                    ui.text(&detail, rect(WORDS, a.cy() + 1.0, w, 16.0), TextStyle::new(12.0, 400, th.dim));
+                }
+                ui.zone(a, th.r.card, act.clone(), &title);
+            });
+        }
+        How::Turn(k) => {
+            let (share, text, title, detail) = (k.share(s), k.text(s), i.title, i.detail);
+            page.part(at, (title.clone(), detail.clone(), text.clone()), move |ui| {
+                let a = ui.area();
+                words(ui, icon, &title, &detail, 204.0);
+                ui.track(rect(a.w - 204.0, 8.0, 140.0, 32.0), share, true, Act::Turn(k), &title);
+                ui.text(&text, rect(a.w - 62.0, 0.0, 48.0, a.h), TextStyle::new(13.0, 500, ui.t.text).right());
+            });
+        }
+        How::Go(tab) => {
+            let (title, detail) = (i.title, i.detail);
+            page.part(at, (title.clone(), detail.clone(), tab), move |ui| {
+                let a = ui.area();
+                words(ui, icon, &title, &detail, 40.0);
+                ui.icon(Icon::Right, rect(a.w - 38.0, 0.0, 24.0, a.h), 18.0, ui.t.dim);
+                ui.zone(a, ui.t.r.card, Act::Tab(tab), &title);
+            });
+        }
+        How::Accent => {
+            const EACH: f32 = 27.0;
+            let now = s.look.accent().hex();
+            let in_a_row = ACCENTS.len() / 2;
+            let at = Rect { h: 2.0 * EACH + 12.0, ..at };
+            let (title, detail) = (i.title, i.detail);
+            page.part(at, (now.clone(), detail.clone()), move |ui| {
+                let a = ui.area();
+                let w = in_a_row as f32 * EACH;
+                words(ui, icon, &title, &detail, w);
+                for (i, c) in ACCENTS.into_iter().enumerate() {
+                    let b = rect(a.w - 8.0 - w + (i % in_a_row) as f32 * EACH, 6.0 + (i / in_a_row) as f32 * EACH, EACH, EACH);
+                    let r = ui.t.r.pill(EACH / 2.0);
+                    if rgb(c).hex() == now {
+                        ui.p.stroke(b.inset(1.0, 1.0), (r - 1.0).max(0.0), 2.0, ui.t.text);
+                    }
+                    let r5 = (r - 4.5).max(ui.t.r.floor.min(r));
+                    ui.p.fill(b.inset(4.5, 4.5), r5, rgb(c));
+                    ui.p.stroke(b.inset(4.5, 4.5), r5, 1.0, Color::WHITE.alpha(0.18));
+                    ui.zone(b, r, Act::Choose(Choice::Accent(c)), t("Color de acento", "Accent colour"));
+                }
+            });
+            return at.h;
+        }
+    }
+    ROW
+}
+/// All of a page below its name, as high as it is.
+fn body<'a>(cx: Cx<'a>, bits: Vec<Bit>) -> Page<'a> {
+    let mut page = Page::new(W, 0.0);
+    let m = cx.m;
+    let which = m.options.screen.unwrap_or(cx.screen);
+    let mut y = 0.0;
+    for b in bits {
+        y += SPACE
+            + match b {
+                Bit::Head(text) => {
+                    let lead = if y > 0.0 { 6.0 } else { 0.0 };
+                    page.part(rect(6.0, y + lead, W - 12.0, 20.0), text, move |ui| ui.text(text, ui.area(), TextStyle::new(12.0, 500, ui.t.dim)));
+                    20.0 + lead
+                }
+                Bit::Item(i) => lay(cx, &mut page, y, i),
+                Bit::Note(text) => {
+                    let h = cx.fonts.measure(text, 12.0, 400, Some(W - 12.0)).1.ceil() + 4.0;
+                    page.part(rect(6.0, y + 2.0, W - 12.0, h), text, move |ui| ui.text(text, ui.area(), TextStyle::new(12.0, 400, ui.t.dim).wrap()));
+                    h + 2.0
+                }
+                Bit::Screens => {
+                    let all = m.controls.screens.iter().map(|s| (None, s.name.clone(), s.id == which, Act::SettingsFor(s.id))).collect();
+                    let at = rect(0.0, y, W, 34.0);
+                    Tabs::even(all, at.w).lay(&mut page, cx.t(), at, false);
+                    at.h
+                }
+                Bit::Docks => docks(cx, &mut page, y) - y,
+                Bit::Order => match m.controls.screens.iter().find(|s| s.id == which) {
+                    Some(s) => order(&mut page, y, m.settings.row(&s.device, s.primary), s.id) - y,
+                    None => 0.0,
+                },
+            };
+    }
+    page.h = (y - SPACE).max(0.0);
+    page
+}
+
+/// All pages below each other, by what they are for.
+fn side<'a>(cx: Cx<'a>, page: &mut Page<'a>, now: Option<Tab>) {
+    const EACH: f32 = 30.0;
+    let field = Field { text: &cx.m.options.field, icon: Icon::Search, hint: t("Buscar un ajuste", "Find a setting"), name: t("Buscar un ajuste", "Find a setting"), secret: false };
+    field.small(cx, page, rect(10.0, 10.0, SIDE, 36.0));
+    let r = cx.t().r.card.min(EACH / 2.0);
+    let well = rect(10.0, 46.0, SIDE, TALL - 56.0);
+    let mut y = 52.0;
+    for (group, all) in pages() {
+        page.part(rect(20.0, y, SIDE - 20.0, 22.0), group, move |ui| ui.text(group, ui.area(), TextStyle::new(12.0, 500, ui.t.dim)));
+        y += 23.0;
+        for (tab, icon, name, _) in all {
+            let (at, on) = (rect(10.0, y, SIDE, EACH), now == Some(tab));
+            if on {
+                page.live.push((at, Live::Thumb { well, radius: r, soft: false }));
+            }
+            page.part(at, (name, on), move |ui| {
+                let (a, th) = (ui.area(), ui.t);
+                let ink = if on { th.on_accent } else { th.text };
+                ui.icon(icon, rect(10.0, 0.0, 18.0, a.h), 17.0, ink);
+                ui.text(name, rect(37.0, 0.0, a.w - 42.0, a.h), TextStyle::new(13.0, if on { 600 } else { 500 }, ink));
+                if on {
+                    ui.quiet(a, Act::Tab(tab), name);
+                } else {
+                    ui.zone(a, r, Act::Tab(tab), name);
+                }
+            });
+            y += EACH;
+        }
+        y += 6.0;
+    }
+}
+
+pub fn panel(cx: Cx) -> Page {
+    let mut page = Page::new(WIDE, TALL);
+    let tab = cx.m.options.tab;
+    let what = cx.m.options.field.display_text().trim().to_string();
+    side(cx, &mut page, what.is_empty().then_some(tab));
+    let (name, about, bits) = if what.is_empty() {
+        let (_, _, name, about) = pages().into_iter().flat_map(|p| p.1).find(|p| p.0 == tab).unwrap_or((tab, Icon::Gear, "", ""));
+        let mut l = List::default();
+        fill(cx, tab, &mut l);
+        (name, about.to_string(), l.bits)
+    } else {
+        let bits = found(cx, &what);
+        let says = match bits.len() {
+            0 => t("Nada con ese nombre", "Nothing with that name").to_string(),
+            1 => t("1 ajuste", "1 setting").into(),
+            n => t(format!("{n} ajustes"), format!("{n} settings")),
+        };
+        (t("Resultados", "Results"), says, bits)
+    };
+    let end = if what.is_empty() { cx.wide(t("Restablecer", "Reset"), 13.0, 500) + 20.0 } else { 0.0 };
+    let wide = cx.wide(name, 16.0, 600);
+    page.part(rect(X + 4.0, 10.0, W - 8.0 - end, 36.0), (name, about.clone()), move |ui| {
+        let a = ui.area();
+        ui.text(name, a, TextStyle::new(16.0, 600, ui.t.text));
+        ui.text(&about, rect(wide + 12.0, 1.0, a.w - wide - 12.0, a.h), TextStyle::new(13.0, 400, ui.t.dim));
+    });
+    if what.is_empty() {
+        page.part(rect(X + W - end, 15.0, end, 26.0), "usual", move |ui| {
+            let label = t("Restablecer", "Reset");
+            ui.text(label, ui.area(), TextStyle::new(13.0, 500, ui.t.text).center());
+            ui.zone(ui.area(), ui.t.r.card.min(13.0), Act::Usual(tab), label);
+        });
+    }
+    let body = body(cx, bits);
+    let long = body.h > TALL - TOP - 10.0;
+    page.hold(body, rect(X, TOP, W, TALL - TOP - 10.0), (tab, what));
+    page.soft = if long { 8.0 } else { 0.0 };
+    page
 }
 
 pub fn called(i: Island) -> (Icon, &'static str) {
@@ -311,72 +972,18 @@ pub fn called(i: Island) -> (Icon, &'static str) {
     }
 }
 
-fn look<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let s = &cx.m.settings;
-    let look = &s.look;
-    let now = look.accent().hex();
-    const EACH: f32 = 28.0;
-    let in_a_row = ACCENTS.len() / 2;
-    page.part(Rect { h: ROW + EACH, ..row(y) }, now.clone(), move |ui| {
-        let a = ui.area();
-        let w = in_a_row as f32 * EACH;
-        words(ui, Icon::Drop, t("Acento", "Accent"), t("Lo que resalta", "What stands out"), w);
-        for (i, c) in ACCENTS.into_iter().enumerate() {
-            let b = rect(a.w - 9.0 - w + (i % in_a_row) as f32 * EACH, 12.0 + (i / in_a_row) as f32 * EACH, EACH, EACH);
-            let r = ui.t.r.pill(EACH / 2.0);
-            if rgb(c).hex() == now {
-                ui.p.stroke(b.inset(1.0, 1.0), (r - 1.0).max(0.0), 2.0, ui.t.text);
-            }
-            let r5 = (r - 5.0).max(ui.t.r.floor.min(r));
-            ui.p.fill(b.inset(5.0, 5.0), r5, rgb(c));
-            ui.p.stroke(b.inset(5.0, 5.0), r5, 1.0, Color::WHITE.alpha(0.18));
-            ui.zone(b, r, Act::Choose(Choice::Accent(c)), t("Color de acento", "Accent colour"));
-        }
-    });
-    y += STEP + EACH;
-    y = knob(page, y, Knob::Radius, s);
-    let glass = |l, g| (l, look.glass == g, Choice::Glass(g));
-    y = choice(
-        cx,
-        page,
-        y,
-        Icon::Glass,
-        (t("Cristal", "Glass"), t("Si se ve lo de detrás", "Whether it shows what is behind")),
-        vec![glass(t("Translúcido", "Clear"), GlassKind::Live), glass(t("Sólido", "Solid"), GlassKind::Solid)],
-    );
-    y = knob(page, y, Knob::Tint, s);
-    let feel = |l, f| (l, look.motion == f, Choice::Feel(f));
-    y = choice(
-        cx,
-        page,
-        y,
-        Icon::Motion,
-        (t("Movimiento", "Motion"), t("Cómo se abren las cosas", "How things open")),
-        vec![feel(t("Elástico", "Springy"), Feel::Springy), feel(t("Calmado", "Calm"), Feel::Calm)],
-    );
-    let pace = |l, p| (l, look.speed == p, Choice::Pace(p));
-    choice(
-        cx,
-        page,
-        y,
-        Icon::Timer,
-        (t("Velocidad", "Speed"), t("De las animaciones", "Of the animations")),
-        vec![pace(t("Suave", "Gentle"), Pace::Relaxed), pace("Normal", Pace::Normal), pace(t("Rápida", "Quick"), Pace::Snappy)],
-    );
-}
-
 /// The islands in their order, with a link between any two that says whether they share one piece of glass.
 fn order<'a>(page: &mut Page<'a>, y: f32, row: Row, screen: isize) -> f32 {
     const H: f32 = 48.0;
     let n = row.islands.len();
-    let w = WIDE - 20.0;
+    let w = W;
     // Between them there is room for a link that can be hit.
     let token = ((w - 14.0 - (n as f32 - 1.0) * 16.0) / n as f32).clamp(24.0, 34.0).floor();
     let between = ((w - 14.0 - n as f32 * token) / n.saturating_sub(1).max(1) as f32).min(26.0);
     let all = n as f32 * token + (n as f32 - 1.0) * between;
     let left = ((w - all) / 2.0).round();
     let key: Vec<_> = row.blocks(|_| true);
-    page.part(rect(10.0, y, w, H), (key, screen), move |ui| {
+    page.part(rect(0.0, y, w, H), (key, screen), move |ui| {
         let (a, th) = (ui.area(), ui.t);
         ui.card(a);
         let top = (H - token) / 2.0;
@@ -408,38 +1015,6 @@ fn order<'a>(page: &mut Page<'a>, y: f32, row: Row, screen: isize) -> f32 {
     y + H
 }
 
-fn islands<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let m = &cx.m;
-    let screens = &m.controls.screens;
-    let which = m.options.screen.unwrap_or(cx.screen);
-    if screens.len() > 1 {
-        let all = screens.iter().map(|s| (None, s.name.clone(), s.id == which, Act::SettingsFor(s.id))).collect();
-        let at = rect(10.0, y, WIDE - 20.0, 34.0);
-        Tabs::even(all, at.w).lay(page, cx.t(), at, false);
-        y += 44.0;
-    }
-    let Some(s) = screens.iter().find(|s| s.id == which) else { return };
-    let row = m.settings.row(&s.device, s.primary);
-    let here = row.islands.clone();
-    aside(cx, page, y, t("Restablecer", "Reset"), Act::Choose(Choice::UsualBar));
-    y = heading(page, y, t("Cuáles se ven", "Which ones there are"));
-    let own = m.settings.custom.is_set().then_some(Island::Custom);
-    let mut all: Vec<Island> = Island::ALL.into_iter().chain(own).collect();
-    all.sort();
-    let n = all.len();
-    for (i, island) in all.into_iter().enumerate() {
-        let (icon, name) = called(island);
-        switch(cx, page, half(i, y), icon, (name, ""), here.contains(&island), Act::Choose(Choice::Island(island)));
-    }
-    page.h += (n.div_ceil(2) as f32 - 4.0) * TILE;
-    y += n.div_ceil(2) as f32 * TILE + 4.0;
-    // What was pointed at says what it does, in place of the hint.
-    let hint = t("Arrastra una isla sobre otra para unirlas, o entre dos para moverla.", "Drag an island onto another to join them, or between two to move it.");
-    y = heading(page, y, t("Orden y uniones", "Order and joints"));
-    y = order(page, y, row, s.id);
-    page.part(rect(16.0, y + 5.0, WIDE - 32.0, 18.0), hint, move |ui| ui.text(hint, ui.area(), TextStyle::new(12.0, 400, ui.t.dim)));
-}
-
 /// Where the bar is on a screen that is drawn so large.
 fn strip(a: Rect, d: Dock) -> Rect {
     const THICK: f32 = 5.0;
@@ -455,13 +1030,12 @@ fn strip(a: Rect, d: Dock) -> Rect {
     d.edge.stand(rect(x, deep - IN - THICK, w, THICK), size).offset(a.x, a.y)
 }
 /// All screens as they are arranged. Each has its bar where it stands, and is pressed where it should be.
-fn docks<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
+fn docks<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32) -> f32 {
     const H: f32 = 92.0;
     let m = cx.m;
     let screens = &m.controls.screens;
     let which = m.options.screen.unwrap_or(cx.screen);
-    y = heading(page, y, t("Pulsa un borde para poner ahí la barra", "Press an edge to put the bar there"));
-    let card = rect(10.0, y, WIDE - 20.0, H);
+    let card = rect(0.0, y, W, H);
     page.ground(card, "card", |ui| ui.card(ui.area()));
     let (x0, y0) = screens.iter().fold((f32::MAX, f32::MAX), |a, s| (a.0.min(s.at.x), a.1.min(s.at.y)));
     let (x1, y1) = screens.iter().fold((f32::MIN, f32::MIN), |a, s| (a.0.max(s.at.right()), a.1.max(s.at.bottom())));
@@ -506,37 +1080,7 @@ fn docks<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) -> f32 {
             }
         });
     }
-    y += H + 6.0;
-    let Some(one) = screens.iter().find(|s| s.id == which) else { return y };
-    let now = m.settings.dock(&one.device, one.primary).align;
-    let all = [(Align::Start, t("Inicio", "Start")), (Align::Center, t("Centro", "Centre")), (Align::End, t("Final", "End")), (Align::Spread, t("Repartidas", "Spread out"))];
-    let names = all.into_iter().map(|(a, name)| (None, name.to_string(), a == now, Act::Choose(Choice::Align(a)))).collect();
-    let at = rect(10.0, y, WIDE - 20.0, 34.0);
-    Tabs::fair(cx, names, at.w).lay(page, cx.t(), at, false);
-    y + 42.0
-}
-
-fn bar<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let s = &cx.m.settings;
-    y = docks(cx, page, y);
-    y = knob(page, y, Knob::Size, s);
-    y = knob(page, y, Knob::Gap, s);
-    switch(cx, page, half(0, y), Icon::Label, (t("Nombre de la app", "Name of the app"), ""), s.bar.app_name, Act::Choose(Choice::AppName));
-    switch(cx, page, half(1, y), Icon::Motion, (t("Texto animado", "Moving text"), ""), s.look.marquee, Act::Choose(Choice::Marquee));
-    y = heading(page, y + TILE + 2.0, t("Datos en la isla de rendimiento", "Numbers on the performance island"));
-    // All alike, so they are read as one row.
-    let each = (WIDE - 20.0 - 6.0 * 4.0) / 7.0;
-    for (i, stat) in Stat::ALL.into_iter().enumerate() {
-        let on = s.bar.stats.contains(&stat);
-        let name = super::performance::short(stat);
-        page.part(rect(10.0 + i as f32 * (each + 4.0), y, each, 36.0), (name, on), move |ui| {
-            let (a, th) = (ui.area(), ui.t);
-            let r = th.r.card.min(18.0);
-            ui.p.fill(a, r, if on { th.accent } else { th.fill });
-            ui.text(name, a, TextStyle::new(12.0, 600, if on { th.on_accent } else { th.text }).center());
-            ui.zone(a, r, Act::Choose(Choice::Stat(stat)), name);
-        });
-    }
+    y + H
 }
 
 /// What a tool is called.
@@ -551,277 +1095,6 @@ pub fn tool(t_: Tool) -> (Icon, &'static str) {
         Tool::Code => (Icon::Qr, t("Código QR", "QR code")),
         Tool::Awake => (Icon::Cup, t("Despierto", "Stay awake")),
     }
-}
-
-/// Everything on this page is off or on as a whole first, and then in its details.
-fn effects<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let m = &cx.m;
-    let all = [
-        (Effect::Tasks, t("Tareas", "Tasks")),
-        (Effect::Rest, t("Reposo", "Rest")),
-        (Effect::Cover, t("Portada", "Cover")),
-        (Effect::Lyrics, t("Letra", "Lyrics")),
-        (Effect::Hide, t("Ocultar", "Hide")),
-        (Effect::Sound, t("Volumen", "Volume")),
-        (Effect::Tools, t("Herramientas", "Tools")),
-    ];
-    let names = all.into_iter().map(|(e, name)| (None, name.to_string(), e == m.options.effect, Act::Effect(e))).collect();
-    let at = rect(10.0, y, WIDE - 20.0, 34.0);
-    Tabs::fair(cx, names, at.w).lay(page, cx.t(), at, false);
-    y += 44.0;
-    match m.options.effect {
-        Effect::Tasks => in_progress(cx, page, y),
-        Effect::Rest => at_rest(cx, page, y),
-        Effect::Cover => cover(cx, page, y),
-        Effect::Lyrics => lyrics(cx, page, y),
-        Effect::Hide => hide(cx, page, y),
-        Effect::Sound => volume(cx, page, y),
-        Effect::Tools => tools(cx, page, y),
-    }
-}
-fn in_progress<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let s = &cx.m.settings;
-    let k = &s.tasks;
-    let on = (t("Tareas en curso", "Tasks in progress"), t("Hasta dónde ha llegado lo que tarda", "How far along things are"));
-    switch(cx, page, row(y), Icon::Download, on, k.on, Act::Choose(Choice::TasksOn));
-    y += STEP;
-    let place = |l, p| (l, k.place == p, Choice::TasksPlace(p));
-    let names = (t("Dónde", "Where"), t("En su app o aparte", "In its app or apart"));
-    y = choice(cx, page, y, Icon::Apps, names, vec![place(t("En la app", "In the app"), Spot::App), place(t("En burbuja", "In a bubble"), Spot::Bubble)]);
-    y = knob(page, y, Knob::TaskAfter, s);
-    let done = (t("Avisar al terminar", "Say when it is done"), t("Un momento, y se va", "For a moment, then it goes"));
-    switch(cx, page, row(y), Icon::Check, done, k.done, Act::Choose(Choice::TasksDone));
-    y = heading(page, y + STEP + 6.0, t("Qué se muestra", "What is shown"));
-    let each = (WIDE - 20.0 - 3.0 * CHIP) / 4.0;
-    for (i, work) in Work::ALL.into_iter().enumerate() {
-        let name = match work {
-            Work::Downloads => t("Descargas", "Downloads"),
-            Work::Copies => t("Copias", "Copies"),
-            Work::Agents => t("Asistentes", "Assistants"),
-            Work::Builds => t("Lo demás", "The rest"),
-        };
-        chip(page, rect(10.0 + i as f32 * (each + CHIP), y, each, 36.0), None, name, k.shows.contains(&work), Act::Choose(Choice::TasksShow(work)));
-    }
-}
-fn at_rest<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let s = &cx.m.settings;
-    let r = &s.rest;
-    let on = (t("Modo reposo", "Rest"), t("Sin nadie, la barra se recoge en una pieza", "With nobody there the bar becomes one piece"));
-    switch(cx, page, row(y), Icon::Moon, on, r.on, Act::Choose(Choice::RestOn));
-    y = knob(page, y + STEP, Knob::RestAfter, s);
-    let shows = Glimpse::ALL.map(|g| {
-        let name = match g {
-            Glimpse::Music => t("Música", "Music"),
-            Glimpse::Date => t("Fecha", "Date"),
-            Glimpse::Notices => t("Avisos", "Notices"),
-        };
-        (name, r.shows.contains(&g), Choice::RestShow(g))
-    });
-    y = several(cx, page, y, Icon::Clock, (t("Qué se ve", "What is there"), t("Además de la hora", "Besides the time")), shows.to_vec());
-    y = choice(cx, page, y, Icon::Desktop, (t("Monitores", "Screens"), ""), screens(r.screens, Choice::RestScreens));
-    y = knob(page, y, Knob::RestDim, s);
-    switch(cx, page, half(0, y), Icon::Film, (t("Respetar vídeos", "Not during films"), ""), r.waits_for_video, Act::Choose(Choice::RestVideo));
-    switch(cx, page, half(1, y), Icon::Desktop, (t("Cuidar OLED", "Spare OLED"), ""), r.oled, Act::Choose(Choice::RestOled));
-}
-fn cover<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let s = &cx.m.settings;
-    let c = &s.cover;
-    let on = (t("Portada viva", "Living cover"), t("Respira con lo que suena", "It breathes with what plays"));
-    switch(cx, page, row(y), Icon::Music, on, c.on, Act::Choose(Choice::CoverOn));
-    y = knob(page, y + STEP, Knob::CoverReach, s);
-    y = knob(page, y, Knob::CoverLate, s);
-    switch(cx, page, half(0, y), Icon::Game, (t("Parar en juegos", "Not in games"), ""), c.rests_in_games, Act::Choose(Choice::CoverGames));
-    switch(cx, page, half(1, y), Icon::Power, (t("Parar con batería", "Not on battery"), ""), c.rests_on_battery, Act::Choose(Choice::CoverBattery));
-}
-fn lyrics<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let s = &cx.m.settings;
-    let l = &s.lyrics;
-    let panel = (t("Letra en el panel", "Lyrics in the panel"), t("En el de la música, línea a línea", "In that of the music, line by line"));
-    switch(cx, page, row(y), Icon::Lyrics, panel, l.agreed && l.panel, Act::Choose(Choice::LyricsPanel));
-    let island = (t("Letra en la isla", "Lyrics on the island"), t("Lo que se canta, en lugar del título", "What is sung, in place of the title"));
-    switch(cx, page, row(y + STEP), Icon::Bar, island, l.agreed && l.island, Act::Choose(Choice::LyricsIsland));
-    y = knob(page, y + 2.0 * STEP, Knob::LyricsLater, s);
-    let what = t(
-        "Para buscarla, Smoothly envía el título, el artista y la duración a LRCLIB, un servicio gratuito. Solo lo hace si se ve la letra, y no guarda nada en el disco.",
-        "To find them, Smoothly sends the title, the artist and the length to LRCLIB, a free service. It only does so while they are to be seen, and keeps nothing on the disk.",
-    );
-    page.part(rect(16.0, y + 6.0, WIDE - 32.0, 40.0), what, move |ui| ui.text(what, ui.area(), TextStyle::new(12.0, 400, ui.t.dim).wrap()));
-}
-fn hide<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let s = &cx.m.settings;
-    let h = &s.hide;
-    let on = (t("Ocultar la barra", "Hide the bar"), t("Vuelve al acercar el ratón al borde", "It comes back when the pointer nears the edge"));
-    switch(cx, page, row(y), Icon::Eye, on, h.on, Act::Choose(Choice::HideOn));
-    y = knob(page, y + STEP, Knob::HideReach, s);
-    y = knob(page, y, Knob::HideAfter, s);
-    y = choice(cx, page, y, Icon::Desktop, (t("Monitores", "Screens"), ""), screens(h.screens, Choice::HideScreens));
-    let notices = (t("Salir con los avisos", "Come out for notices"), t("Notificaciones y cambios de volumen", "Notifications and changes of the volume"));
-    switch(cx, page, row(y), Icon::Bell, notices, h.notices, Act::Choose(Choice::HideNotices));
-}
-/// More than these there is no room for; a file can name any.
-const OUTPUTS: usize = 9;
-fn volume<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let (v, sound) = (&cx.m.settings.volume, &cx.m.controls.sound);
-    let turns = |l, w| (l, v.wheel == w, Choice::Turns(w));
-    y = heading(page, y, t("Al girar la rueda sobre la música", "When the wheel is turned over the music"));
-    let names = (t("Cambia", "It changes"), t("Con Ctrl, lo contrario", "With Ctrl, the opposite"));
-    y = choice(cx, page, y, Icon::Music, names, vec![turns(t("Toda la PC", "The whole PC"), Turns::All), turns(t("Lo que está sonando", "What is playing"), Turns::Playing)]);
-    y = heading(page, y + 8.0, t("El volumen controla", "The volume is that of"));
-    // One that is not there now leaves it to us.
-    let chosen = sound.devices.iter().find(|d| d.id == v.output).map_or("", |d| &d.id);
-    let auto = (String::new(), t("Automático", "Automatic").to_string(), t("Lo que oyes, también con Sonar", "What you hear, with Sonar too").to_string());
-    let outputs = sound.devices.iter().take(OUTPUTS).map(|d| {
-        let (name, of) = super::controls::output_name(&d.name);
-        (d.id.clone(), name, of)
-    });
-    for (i, (id, name, detail)) in std::iter::once(auto).chain(outputs).enumerate() {
-        let on = id == chosen;
-        page.part(half(i, y), (id.clone(), name.clone(), detail.clone(), on), move |ui| {
-            let a = ui.area();
-            ui.card(a);
-            mark(ui, rect(15.0, a.cy() - 9.0, 18.0, 18.0), on);
-            let (w, col) = (a.w - WORDS - 10.0, ui.t);
-            let whole = detail.is_empty();
-            ui.text(&name, if whole { rect(WORDS, 0.0, w, a.h) } else { rect(WORDS, 4.0, w, 17.0) }, TextStyle::new(13.0, 500, col.text));
-            if !whole {
-                ui.text(&detail, rect(WORDS, 21.0, w, 16.0), TextStyle::new(12.0, 400, col.dim));
-            }
-            ui.zone(a, ui.t.r.card, Act::VolumeOf(id.clone()), &name);
-        });
-    }
-}
-/// Which screens something is for.
-fn screens(now: Which, act: fn(Which) -> Choice) -> Vec<(&'static str, bool, Choice)> {
-    [(t("Todos", "All"), Which::All), (t("Principal", "Main"), Which::Main), (t("Los demás", "Others"), Which::Others)].map(|(l, w)| (l, now == w, act(w))).to_vec()
-}
-fn tools<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let m = &cx.m;
-    let k = &m.settings.tools;
-    let which = m.options.screen.unwrap_or(cx.screen);
-    let here = m.controls.screens.iter().find(|s| s.id == which).is_some_and(|s| m.settings.islands(&s.device, s.primary).contains(&Island::Tools));
-    let on = (t("Isla Herramientas", "Tools island"), t("Capturas, colores, medidas y más", "Captures, colours, measures and more"));
-    switch(cx, page, row(y), Icon::Tools, on, here, Act::Choose(Choice::Island(Island::Tools)));
-    y += STEP;
-    let wide = |n, w| (n, k.wide == w, Choice::ToolsWide(w));
-    y = choice(cx, page, y, Icon::Bar, (t("En la barra", "On the bar"), ""), vec![wide(t("Solo el icono", "Just the icon"), false), wide(t("Con fijadas", "With pinned ones"), true)]);
-    let keys = (t("Atajos", "Shortcuts"), t("Win + Mayús + una letra", "Win + Shift + a letter"));
-    switch(cx, page, row(y), Icon::Key, keys, k.keys, Act::Choose(Choice::ToolKeys));
-    y += STEP;
-    let save = (t("Guardar capturas", "Keep captures"), t("En Imágenes, además de copiarlas", "In Pictures, besides copying them"));
-    switch(cx, page, row(y), Icon::Picture, save, k.save, Act::Choose(Choice::ToolSave));
-    y = heading(page, y + STEP + 6.0, t("Fijadas, tres como mucho", "Pinned, three at most"));
-    let each = (WIDE - 20.0 - 7.0 * CHIP) / 8.0;
-    for (i, one) in Tool::ALL.into_iter().enumerate() {
-        let (icon, name) = tool(one);
-        chip(page, rect(10.0 + i as f32 * (each + CHIP), y, each, 40.0), Some(icon), name, k.pinned.contains(&one), Act::Choose(Choice::ToolPin(one)));
-    }
-}
-
-fn notices<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let n = &cx.m.settings.notices;
-    let quiet = n.do_not_disturb;
-    switch(
-        cx,
-        page,
-        row(y),
-        if quiet { Icon::Moon } else { Icon::Bell },
-        (t("No molestar", "Do not disturb"), t("Se guardan en el calendario sin avisar", "Kept in the calendar without a word")),
-        quiet,
-        Act::Switch(Switch::DoNotDisturb),
-    );
-    y = heading(page, y + STEP + 8.0, t("Cómo se muestran", "How they are shown"));
-    for (a, title, detail) in [
-        (Alerts::Discreet, t("Discretas", "Discreet"), t("Una línea en la isla de música; al acercarte se abre", "A line in the music island that opens when you come near")),
-        (Alerts::Full, t("Completas", "Full"), t("Una tarjeta entera sobre la barra", "A whole card above the bar")),
-        (Alerts::Dot, t("Solo un punto", "Just a dot"), t("Junto al reloj, sin texto", "Next to the clock, without words")),
-    ] {
-        let on = n.alerts == a;
-        page.part(row(y), (title, on), move |ui| {
-            let (a_, th) = (ui.area(), ui.t);
-            ui.card(a_);
-            mark(ui, rect(15.0, a_.cy() - 9.0, 18.0, 18.0), on);
-            let w = a_.w - WORDS - 12.0;
-            ui.text(title, rect(WORDS, 9.0, w, 18.0), TextStyle::new(13.0, 500, th.text));
-            ui.text(detail, rect(WORDS, 27.0, w, 16.0), TextStyle::new(12.0, 400, th.dim));
-            ui.zone(a_, th.r.card, Act::Choose(Choice::Alerts(a)), title);
-        });
-        y += STEP;
-    }
-    let stay = |l, s: u8| (l, n.seconds.round() as u8 == s, Choice::Stay(s));
-    y = choice(cx, page, y + 4.0, Icon::Timer, (t("Duración", "Duration"), t("Antes de irse", "Before they go")), vec![stay("3 s", 3), stay("5 s", 5), stay("10 s", 10)]);
-    let badge = |l, b| (l, n.badges == b, Choice::Badges(b));
-    let names = (t("En los iconos", "On the icons"), t("Lo que no has leído", "What you have not read"));
-    choice(cx, page, y, Icon::Apps, names, vec![badge(t("Número", "Number"), Badge::Number), badge(t("Punto", "Dot"), Badge::Dot), badge(t("Nada", "Nothing"), Badge::Off)]);
-}
-
-fn system<'a>(cx: Cx<'a>, page: &mut Page<'a>, mut y: f32) {
-    let s = &cx.m.settings;
-    let lang = |label, l| (label, s.look.language == l, Choice::Language(l));
-    y = choice(cx, page, y, Icon::Language, (t("Idioma", "Language"), ""), vec![lang("Español", Language::Es), lang("English", Language::En)]);
-    y = choice(cx, page, y, Icon::Clock, (t("Reloj", "Clock"), ""), vec![("12 h", !s.clock.h24, Choice::H24(false)), ("24 h", s.clock.h24, Choice::H24(true))]);
-    y = heading(page, y + 8.0, t("Arranque y teclas", "Startup and keys"));
-    let all = [
-        (Icon::Power, t("Iniciar con el PC", "Start with the PC"), cx.m.autostart, Choice::Autostart),
-        (Icon::Key, t("Tecla Windows", "Windows key"), s.keys.win, Choice::WinKey),
-        (Icon::Key, "Alt + Tab", s.keys.alt_tab, Choice::AltTab),
-        (Icon::Volume, t("Teclas volumen", "Volume keys"), s.keys.volume, Choice::VolumeKeys),
-    ];
-    for (i, (icon, name, on, c)) in all.into_iter().enumerate() {
-        switch(cx, page, half(i, y), icon, (name, ""), on, Act::Choose(c));
-    }
-    y += 2.0 * TILE;
-    let own = Version::own();
-    let state = match cx.m.update {
-        State::Unknown => t(format!("Versión {own}"), format!("Version {own}")),
-        State::Looking => t(format!("Versión {own}, buscando una nueva"), format!("Version {own}, looking for a new one")),
-        State::Newest => t(format!("Versión {own}, es la última"), format!("Version {own}, the latest one")),
-        State::Fetching(v) => t(format!("Descargando la versión {v}"), format!("Downloading version {v}")),
-        State::Ready(v) => t(format!("La versión {v} está lista"), format!("Version {v} is ready")),
-        State::Failed => t(format!("Versión {own}, sin conexión con GitHub"), format!("Version {own}, GitHub cannot be reached")),
-    };
-    let auto = s.updates.auto;
-    page.part(row(y), (state.clone(), auto), move |ui| {
-        switch_ground(ui, Icon::Download, t("Actualizaciones automáticas", "Automatic updates"), &state, auto, Act::Choose(Choice::Updates));
-    });
-    page.live.push(switch_knob(cx, row(y), auto));
-    y += STEP + 6.0;
-    let update = match cx.m.update {
-        State::Ready(v) => t(format!("Actualizar a {v}"), format!("Update to {v}")),
-        _ => t("Buscar versión", "Check for updates").to_string(),
-    };
-    let new = matches!(cx.m.update, State::Ready(_));
-    let w = (WIDE - 28.0) / 3.0;
-    let all =
-        [(update, new, Act::Update), (t("Aspecto original", "Reset the look").into(), false, Act::Choose(Choice::UsualLook)), (t("Editar archivo", "Edit the file").into(), false, Act::EditSettings)];
-    for (i, (label, first, act)) in all.into_iter().enumerate() {
-        page.part(rect(10.0 + i as f32 * (w + 4.0), y, w, 36.0), (label.clone(), first), move |ui| ui.button(ui.area(), &label, first, act.clone()));
-    }
-}
-
-pub fn panel(cx: Cx) -> Page {
-    let mut page = Page::new(WIDE, TALL);
-    let tab = cx.m.options.tab;
-    let all = [
-        (Tab::Look, Icon::Drop, t("Aspecto", "Look")),
-        (Tab::Islands, Icon::Apps, t("Islas", "Islands")),
-        (Tab::Bar, Icon::Bar, t("Barra", "Bar")),
-        (Tab::Effects, Icon::Scene, t("Efectos", "Effects")),
-        (Tab::Notices, Icon::Bell, t("Avisos", "Notices")),
-        (Tab::System, Icon::Gear, t("Sistema", "System")),
-    ];
-    let names = all.into_iter().map(|(which, icon, name)| (Some(icon), name.to_string(), which == tab, Act::Tab(which))).collect();
-    let at = rect(10.0, 10.0, WIDE - 20.0, 40.0);
-    Tabs::fair(cx, names, at.w).lay(&mut page, cx.t(), at, false);
-    const TOP: f32 = 60.0;
-    match tab {
-        Tab::Look => look(cx, &mut page, TOP),
-        Tab::Islands => islands(cx, &mut page, TOP),
-        Tab::Bar => bar(cx, &mut page, TOP),
-        Tab::Effects => effects(cx, &mut page, TOP),
-        Tab::Notices => notices(cx, &mut page, TOP),
-        Tab::System => system(cx, &mut page, TOP),
-    }
-    page
 }
 
 #[cfg(test)]
@@ -851,5 +1124,26 @@ mod tests {
     #[test]
     fn the_usual_accent_is_one_of_those_on_offer() {
         assert!(ACCENTS.iter().any(|c| rgb(*c).hex() == Settings::default().look.accent().hex()));
+    }
+    #[test]
+    fn no_page_and_no_setting_is_called_like_another() {
+        let mut tabs: Vec<Tab> = pages().into_iter().flat_map(|p| p.1).map(|p| p.0).collect();
+        let n = tabs.len();
+        tabs.dedup();
+        assert_eq!((n, tabs.len()), (12, 12));
+    }
+    #[test]
+    fn a_page_is_put_back_and_nothing_else() {
+        let mut s = Settings::default();
+        (s.look.radius, s.look.size, s.look.language, s.hide.on, s.lyrics.agreed) = (3.0, 1.2, Language::En, true, true);
+        usual(Tab::Look, &mut s, None);
+        assert_eq!((s.look.radius, s.look.size, s.look.language, s.hide.on), (Settings::default().look.radius, 1.2, Language::En, true));
+        usual(Tab::Hide, &mut s, None);
+        usual(Tab::Music, &mut s, None);
+        assert!(!s.hide.on && s.lyrics.agreed);
+        for (_, all) in pages() {
+            all.into_iter().for_each(|p| usual(p.0, &mut s, Some(("a".into(), true))));
+        }
+        assert_eq!((s.look.size, &s.windows), (1.0, &Default::default()));
     }
 }

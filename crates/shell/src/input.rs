@@ -1,5 +1,5 @@
 //! What the mouse and the keyboard do.
-use crate::act::{Act, Choice, Effect, Fold, Panel, PowerAct, Switch};
+use crate::act::{Act, Choice, Fold, Panel, PowerAct, Switch, Tab};
 use crate::app::file_of_settings;
 use crate::app::{App, Grip, Guest, Held, Tick};
 use crate::drop;
@@ -37,6 +37,17 @@ const PREVIEW_OVER: u64 = 180;
 const REACH: u64 = 600;
 /// How many units an island has to be moved before it comes along, so a click may tremble.
 const TAKEN: f32 = 7.0;
+/// The page of the settings about the island that this panel belongs to.
+fn set_about(p: Panel) -> Option<Tab> {
+    use crate::modules::options::about;
+    match p {
+        Panel::Music => about(Island::Pill),
+        Panel::Performance => about(Island::Performance),
+        Panel::Tools => about(Island::Tools),
+        Panel::Calendar => about(Island::Clock),
+        _ => None,
+    }
+}
 /// These are nowhere in the settings, so they cannot be moved either.
 pub fn comes_and_goes(i: Island) -> bool {
     matches!(i, Island::Bubble | Island::Rest)
@@ -763,6 +774,10 @@ impl App {
                     self.tray(i, tray::Click::Left, (r.cx() as i32, r.cy() as i32));
                 }
             }
+            // While something is being set, an island is asked for what can be set about it first.
+            Act::Toggle(p) if self.shown.panel.is_some_and(|s| s.1 == Panel::Settings) && set_about(p).is_some_and(|t| t != self.m.options.tab) => {
+                self.act(Act::Tab(set_about(p).unwrap_or_default()), screen);
+            }
             Act::Toggle(p) => {
                 self.m.options.from = None;
                 self.toggle(p, screen);
@@ -948,13 +963,18 @@ impl App {
                     let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, s.muted));
                 }
             }
-            Act::Tab(t) => self.m.options.tab = t,
-            Act::Effect(e) => self.m.options.effect = e,
+            Act::Tab(t) => {
+                self.m.options.tab = t;
+                self.m.options.field = TextBox::new("");
+                self.focus = None;
+            }
+            Act::Usual(tab) => {
+                let on = self.screen(self.m.options.screen.unwrap_or(screen)).map(|s| (s.m.name.clone(), s.m.primary));
+                self.set(|s| crate::modules::options::usual(tab, s, on));
+            }
             Act::Settings(tab) => {
                 self.m.options.tab = tab;
-                if self.shown.panel.is_some_and(|p| p.1 == Panel::Tools) {
-                    self.m.options.effect = Effect::Tools;
-                }
+                self.m.options.field = TextBox::new("");
                 let open = self.shown.panel.map(|p| p.1);
                 if open != Some(Panel::Settings) {
                     self.m.options.from = open;
@@ -1092,11 +1112,6 @@ impl App {
             Choice::Stat(x) => s.toggle_stat(x),
             Choice::Stay(n) => s.notices.seconds = n as f32,
             Choice::UsualLook => s.look = Look { language: s.look.language, font: s.look.font.clone(), ..Default::default() },
-            Choice::UsualBar => {
-                if let Some((name, primary)) = on {
-                    s.usual_islands(&name, primary);
-                }
-            }
             Choice::TasksOn => s.tasks.on ^= true,
             Choice::TasksPlace(p) => s.tasks.place = p,
             Choice::TasksShow(w) => flip(&mut s.tasks.shows, w),
@@ -1119,6 +1134,10 @@ impl App {
             Choice::ToolPin(x) => s.tools.pin(x),
             Choice::ToolKeys => s.tools.keys ^= true,
             Choice::ToolSave => s.tools.save ^= true,
+            Choice::WindowsOn => s.windows.on ^= true,
+            Choice::WindowsFrame(f) => s.windows.frame = f,
+            Choice::WindowsOutline(o) => s.windows.outline = o,
+            Choice::WindowsFloat(on) => s.windows.float = on,
             Choice::Updates => s.updates.auto ^= true,
             Choice::Turns(t) => s.volume.wheel = t,
             Choice::Autostart | Choice::Align(_) => {}
@@ -1276,12 +1295,18 @@ impl App {
     fn secret(&self) -> bool {
         self.shown.menu.is_none() && self.shown.panel.is_some_and(|p| p.1 == Panel::Controls) && self.m.controls.password.is_some()
     }
+    /// A setting is being looked for.
+    fn seeking(&self) -> bool {
+        self.shown.menu.is_none() && self.shown.panel.is_some_and(|p| p.1 == Panel::Settings)
+    }
     /// What is being typed into.
     fn field(&mut self) -> Option<&mut TextBox> {
         if self.typing() {
             Some(&mut self.m.start.field)
         } else if self.secret() {
             self.m.controls.password.as_mut().map(|p| &mut p.field)
+        } else if self.seeking() {
+            Some(&mut self.m.options.field)
         } else {
             None
         }
@@ -1292,7 +1317,7 @@ impl App {
         let _ = self.to.net.send(net::Cmd::Connect(ssid, password));
     }
     fn typed(&mut self) {
-        if self.secret() {
+        if self.secret() || self.seeking() {
             (self.focus, self.dirty) = (None, true);
             return;
         }
@@ -1304,16 +1329,18 @@ impl App {
     }
     /// Tell the input method where its window goes.
     fn place_ime(&self) {
-        if !self.typing() {
+        let small = self.seeking();
+        if !self.typing() && !small {
             return;
         }
         let Some(s) = self.shown.panel.and_then(|p| self.screen(p.0)) else { return };
         let field = s.zones(Id::Panel).into_iter().find(|z| z.act == Act::Field).and_then(|z| s.place(Id::Panel, &z));
         if let Some(r) = field {
-            let k = r.h / 46.0;
-            let left = self.gfx.shared.measure(&self.m.start.field.before(self.m.start.field.display_caret()), 15.0, 400, None).0;
+            let (f, high, at, size) = if small { (&self.m.options.field, 36.0, 34.0, 13.0) } else { (&self.m.start.field, 46.0, 43.0, 15.0) };
+            let k = r.h / high;
+            let left = self.gfx.shared.measure(&f.before(f.display_caret()), size, 400, None).0;
             let bounds = s.input_origin();
-            win::caret(s.input, (r.x + (43.0 + left) * k) as i32 - bounds.0, r.y as i32 - bounds.1, r.h as i32);
+            win::caret(s.input, (r.x + (at + left) * k) as i32 - bounds.0, r.y as i32 - bounds.1, r.h as i32);
         }
     }
     /// Do what the best result, or the one that was chosen, stands for.
@@ -1357,6 +1384,10 @@ impl App {
                 if self.secret() {
                     return self.act(Act::CancelWifi, screen);
                 }
+                if self.seeking() && !self.m.options.field.is_empty() {
+                    self.m.options.field = TextBox::new("");
+                    return self.typed();
+                }
                 // First what was typed goes, then what was opened in the panel, then the panel.
                 if self.typing() {
                     let s = &mut self.m.start;
@@ -1396,7 +1427,12 @@ impl App {
             _ => {}
         }
         let secret = self.secret();
-        if !self.typing() && !secret || id == Id::Menu {
+        // Without a word in it the arrows go through the settings.
+        let seeking = self.seeking() && !(self.m.options.field.is_empty() && matches!(k, VK_LEFT | VK_RIGHT));
+        if seeking && matches!(k, VK_RETURN | VK_UP | VK_DOWN) {
+            return self.move_focus(if k == VK_UP { -1 } else { 1 });
+        }
+        if !self.typing() && !secret && !seeking || id == Id::Menu {
             return match k {
                 VK_DOWN | VK_RIGHT => self.move_focus(1),
                 VK_UP | VK_LEFT => self.move_focus(-1),
@@ -1415,6 +1451,7 @@ impl App {
         let s = &mut self.m.start;
         let f = match &mut self.m.controls.password {
             Some(p) if secret => &mut p.field,
+            _ if seeking => &mut self.m.options.field,
             _ => &mut s.field,
         };
         let near = |a, b| if ctrl { a } else { b };

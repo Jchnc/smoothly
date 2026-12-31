@@ -335,7 +335,7 @@ pub fn panel(cx: Cx) -> Page {
         ui.text(value, rect(W - 144.0, 8.0, 100.0, 34.0), TextStyle::new(26.0, 500, if warm { th.warn } else { th.text }).right());
         pin(ui, s, on);
     };
-    let mut y = super::title(&mut page, t("Rendimiento", "Performance").into(), Some(Tab::Bar));
+    let mut y = super::title(&mut page, t("Rendimiento", "Performance").into(), Some(Tab::Performance));
     // On a low screen all of it has to do with less.
     let low = cx.tall < 700.0;
     let less = if low { 26.0 } else { 0.0 };

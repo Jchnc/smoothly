@@ -606,6 +606,48 @@ impl Default for Hide {
     }
 }
 
+/// Glass around a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Frame {
+    #[default]
+    None,
+    Thin,
+    Wide,
+}
+impl Frame {
+    /// How wide it is.
+    pub fn width(self) -> f32 {
+        match self {
+            Frame::None => 0.0,
+            Frame::Thin => 4.0,
+            Frame::Wide => 9.0,
+        }
+    }
+}
+/// A line around a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outline {
+    None,
+    #[default]
+    Soft,
+    /// The one in front has it in the accent.
+    Accent,
+}
+/// The windows of all apps with the corners of the bar.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Windows {
+    pub on: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub frame: Frame,
+    #[serde(deserialize_with = "lenient")]
+    pub outline: Outline,
+    /// One that is maximised keeps away from the edges of the screen.
+    pub float: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {
@@ -705,6 +747,8 @@ pub struct Settings {
     pub hide: Hide,
     #[serde(deserialize_with = "lenient")]
     pub tools: Tools,
+    #[serde(deserialize_with = "lenient")]
+    pub windows: Windows,
     #[serde(deserialize_with = "lenient")]
     pub updates: Updates,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]

@@ -80,6 +80,10 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
                 out.push((Icon::Cut, t("Separar todas", "Part all of them").into(), Act::Scatter(ties.screen, own)));
             }
         }
+        if let Some(tab) = ties.island.and_then(super::options::about) {
+            let name = super::options::called(ties.island.unwrap_or(Island::Start)).1;
+            out.push((Icon::Settings, t(format!("Ajustes de {name}"), format!("Settings of {name}")), Act::Settings(tab)));
+        }
         out.extend(take_off(ties));
         if let State::Ready(v) = m.update {
             out.push((Icon::Download, t(format!("Actualizar a la versión {v}"), format!("Update to version {v}")), Act::Update));
@@ -87,7 +91,7 @@ fn rows(m: &Model, of: &Of) -> Vec<(Icon, String, Act)> {
         let hides = if m.settings.hide.on { (Icon::Pin, t("Dejar siempre a la vista", "Always keep in sight")) } else { (Icon::Eye, t("Ocultar automáticamente", "Hide automatically")) };
         out.push((hides.0, hides.1.into(), Act::Choose(Choice::HideOn)));
         out.extend([
-            (Icon::Bar, t("Mover la barra", "Move the bar").into(), Act::Settings(Tab::Bar)),
+            (Icon::Bar, t("Mover la barra", "Move the bar").into(), Act::Settings(Tab::Place)),
             (Icon::Apps, t("Organizar islas", "Arrange islands").into(), Act::Settings(Tab::Islands)),
             (Icon::Pulse, t("Administrador de tareas", "Task Manager").into(), Act::TaskManager),
             (Icon::Settings, t("Ajustes de Smoothly", "Smoothly settings").into(), Act::Settings(Tab::Look)),

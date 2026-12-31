@@ -220,7 +220,7 @@ pub fn panel(cx: Cx) -> Page {
     let m = cx.m;
     let tools = &m.tools;
     let mut page = Page::new(PANEL, 0.0);
-    let mut y = title(&mut page, t("Herramientas", "Tools").into(), Some(Tab::Effects));
+    let mut y = title(&mut page, t("Herramientas", "Tools").into(), Some(Tab::Tools));
 
     // Pictures and films.
     page.ground(rect(10.0, y, WIDE, 112.0), "shots", |ui| ui.card(ui.area()));

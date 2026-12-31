@@ -1954,6 +1954,7 @@ impl App {
             Panel::Settings => {
                 self.m.autostart = install::autostart();
                 self.m.options.screen = None;
+                self.m.options.field = smoothly_core::edit::TextBox::new("");
             }
         }
     }

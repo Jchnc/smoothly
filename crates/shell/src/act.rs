@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Align, Badge, Edge, Feel, GlassKind, Glimpse, Island, Language, Pace, Spot, Stat, Tool, Turns, Which, Work};
+use smoothly_core::settings::{Alerts, Align, Badge, Edge, Feel, Frame, GlassKind, Glimpse, Island, Language, Outline, Pace, Spot, Stat, Tool, Turns, Which, Work};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,23 +61,19 @@ pub enum Fold {
 pub enum Tab {
     #[default]
     Look,
+    /// Where the bar is, and how large.
+    Place,
     Islands,
-    Bar,
-    Effects,
-    Notices,
-    System,
-}
-/// What the page about effects is about.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Effect {
-    #[default]
-    Tasks,
-    Rest,
-    Cover,
-    Lyrics,
-    Hide,
-    Sound,
+    Apps,
+    Music,
+    Performance,
     Tools,
+    Notices,
+    Rest,
+    Hide,
+    /// Those of all apps.
+    Windows,
+    System,
 }
 
 /// A setting that is a number.
@@ -151,10 +147,12 @@ pub enum Choice {
     ToolPin(Tool),
     ToolKeys,
     ToolSave,
+    WindowsOn,
+    WindowsFrame(Frame),
+    WindowsOutline(Outline),
+    WindowsFloat(bool),
     /// The look of the design.
     UsualLook,
-    /// The islands of the design, in their order.
-    UsualBar,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -256,7 +254,8 @@ pub enum Act {
     Turn(Knob),
     Choose(Choice),
     Tab(Tab),
-    Effect(Effect),
+    /// Everything on that page as it was at first.
+    Usual(Tab),
     /// Open the settings on this page.
     Settings(Tab),
     /// Make one piece of glass of two neighbours on a screen, or two of one.

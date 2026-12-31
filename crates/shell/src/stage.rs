@@ -1,6 +1,7 @@
 //! `--stage <folder>`: the real glass and its movements, in a small window with an invented desktop
 //! behind it, and pictures of what that looks like. Touches nothing of the system.
 use crate::act::Panel;
+use crate::act::Tab;
 use crate::lang::t as tr;
 use crate::modules::menu::{Menu, Of, Ties};
 use crate::modules::{lyrics::Said, notes::Toast, pill::Flash, Model};
@@ -50,6 +51,9 @@ const STEPS: &[Step] = &[
     ("tools", |_, s| s.panel = Some(Panel::Tools), &[90, 700]),
     ("calendar", |_, s| s.panel = Some(Panel::Calendar), &[700]),
     ("settings", |_, s| s.panel = Some(Panel::Settings), &[90, 700]),
+    ("settings-windows", |m, _| m.options.tab = Tab::Windows, &[40, 100, 180, 600]),
+    ("settings-switch", |m, _| m.settings.windows.on = true, &[40, 100, 180, 600]),
+    ("settings-off", |m, _| m.settings.windows.on = false, &[30, 60, 600]),
     ("menu-on-panel", |_, s| (s.panel, s.menu) = (Some(Panel::Start), Some(Menu { of: Of::App("Chrome".into()), x: 420.0, bottom: 500.0 })), &[700]),
     (
         "menu",

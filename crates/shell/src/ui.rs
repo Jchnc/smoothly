@@ -119,6 +119,13 @@ pub enum Live {
     },
 }
 impl Live {
+    fn shifted(self, x: f32, y: f32) -> Live {
+        match self {
+            Live::Thumb { well, radius, soft } => Live::Thumb { well: well.offset(x, y), radius, soft },
+            Live::Knob { well, radius, on } => Live::Knob { well: well.offset(x, y), radius, on },
+            other => other,
+        }
+    }
     fn below(&self) -> bool {
         matches!(self, Live::Thumb { .. })
     }
@@ -172,6 +179,10 @@ pub struct Page<'a> {
     pub passing: Vec<Passing>,
     /// The window through which scrolling parts are seen, and how high they are together.
     pub scroll: Option<(Rect, f32)>,
+    /// The moving things from this one on lie in what scrolls.
+    pub riding: usize,
+    /// What it is about. When that changes, what scrolls starts at the top and comes in anew.
+    pub topic: u64,
     /// How much of that window is soft at its upper and lower end.
     pub soft: f32,
     /// What scrolls are lines that follow a song.
@@ -188,7 +199,7 @@ pub fn key(of: &impl Hash) -> u64 {
 
 impl<'a> Page<'a> {
     pub fn new(w: f32, h: f32) -> Self {
-        Page { w, h, parts: vec![], live: vec![], passing: vec![], scroll: None, soft: 0.0, roll: None, thumbs: vec![] }
+        Page { w, h, parts: vec![], live: vec![], passing: vec![], scroll: None, riding: usize::MAX, topic: 0, soft: 0.0, roll: None, thumbs: vec![] }
     }
     /// Something to paint, and all that its look depends on.
     pub fn part(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
@@ -201,6 +212,12 @@ impl<'a> Page<'a> {
     /// The same in the scrolling window; `at` is where it would be without scrolling.
     pub fn scrolled(&mut self, at: Rect, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
         self.parts.push(Part { at, key: key(&depends), scrolls: true, ground: false, beats: false, turn: 0, glides: None, line: None, draw: Box::new(draw) });
+    }
+    /// Put another page into the window at `at`, where it scrolls when it is too high.
+    pub fn hold(&mut self, inner: Page<'a>, at: Rect, topic: impl Hash) {
+        (self.scroll, self.riding, self.topic) = (Some((at, inner.h)), self.live.len(), key(&topic));
+        self.parts.extend(inner.parts.into_iter().map(|p| Part { at: p.at.offset(at.x, at.y), scrolls: true, ..p }));
+        self.live.extend(inner.live.into_iter().map(|(r, l)| (r.offset(at.x, at.y), l.shifted(at.x, at.y))));
     }
     /// One of the lines of the page's `roll`.
     pub fn line(&mut self, at: Rect, line: usize, depends: impl Hash, draw: impl Fn(&mut Ui) + 'a) {
@@ -223,10 +240,20 @@ impl<'a> Page<'a> {
     /// All of it at once, with moving things standing still. For pictures of the interface.
     pub fn paint(&self, p: &mut Painter, t: &Theme) {
         let mut zones = vec![];
+        let window = self.scroll.map(|s| s.0);
+        let within = |p: &mut Painter, scrolls: bool, draw: &mut dyn FnMut(&mut Painter)| match window.filter(|_| scrolls) {
+            Some(w) => {
+                p.clip(w);
+                draw(p);
+                p.unclip();
+            }
+            None => draw(p),
+        };
         for part in self.parts.iter().filter(|p| p.ground) {
-            p.inner(part.at, |p| (part.draw)(&mut Ui::new(p, t, &mut zones, part.at)));
+            within(p, part.scrolls, &mut |p| p.inner(part.at, |p| (part.draw)(&mut Ui::new(p, t, &mut zones, part.at))));
         }
-        self.live.iter().filter(|l| l.1.below()).for_each(|(at, l)| Self::still(p, t, *at, l));
+        let lives = || self.live.iter().enumerate().map(|(i, l)| (i >= self.riding, l));
+        lives().filter(|l| l.1 .1.below()).for_each(|(rides, (at, l))| within(p, rides, &mut |p| Self::still(p, t, *at, l)));
         for part in self.parts.iter().filter(|p| !p.ground) {
             if let (true, Some((view, _))) = (part.scrolls, self.scroll) {
                 p.clip(view);
@@ -245,7 +272,7 @@ impl<'a> Page<'a> {
                 p.unclip();
             }
         }
-        self.live.iter().filter(|l| !l.1.below()).for_each(|(at, l)| Self::still(p, t, *at, l));
+        lives().filter(|l| !l.1 .1.below()).for_each(|(rides, (at, l))| within(p, rides, &mut |p| Self::still(p, t, *at, l)));
         for w in &self.passing {
             if let (true, Some((view, _))) = (w.scrolls, self.scroll) {
                 p.clip(view);

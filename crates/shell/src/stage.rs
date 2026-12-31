@@ -2,7 +2,7 @@
 //! behind it, and pictures of what that looks like. Touches nothing of the system.
 use crate::act::Panel;
 use crate::lang::t as tr;
-use crate::modules::menu::{Menu, Of};
+use crate::modules::menu::{Menu, Of, Ties};
 use crate::modules::{lyrics::Said, notes::Toast, pill::Flash, Model};
 use crate::screen::{Screen, View};
 use crate::snip::{self, Aim, Snip, Use};
@@ -38,9 +38,12 @@ type Step = (&'static str, fn(&mut Model, &mut Shown), &'static [u64]);
 /// What happens, and after how many milliseconds pictures are taken.
 const STEPS: &[Step] = &[
     ("rest", |_, _| {}, &[500]),
+    ("bare-bar", |m, _| m.settings.bar.islands = smoothly_core::settings::Settings::default().bar.islands, &[500]),
+    ("taken-off", |m, _| m.settings.bar.islands.retain(|i| *i != Island::Performance), &[30, 70, 120, 500]),
+    ("put-back", |m, _| m.settings.bar.islands = smoothly_core::settings::Settings::default().bar.islands, &[30, 70, 120, 180, 500]),
     ("start", |_, s| s.panel = Some(Panel::Start), &[30, 90, 180, 600]),
-    ("start-to-music", |_, s| s.panel = Some(Panel::Music), &[60, 600]),
-    ("music-closes", |_, s| s.panel = None, &[60, 400]),
+    ("start-to-music", |_, s| s.panel = Some(Panel::Music), &[30, 60, 120, 200, 600]),
+    ("music-closes", |_, s| s.panel = None, &[40, 80, 130, 180, 400]),
     ("controls", |_, s| s.panel = Some(Panel::Controls), &[90, 600]),
     ("performance", |_, s| s.panel = Some(Panel::Performance), &[700]),
     ("ai", |_, s| s.panel = Some(Panel::Ai), &[700]),
@@ -48,7 +51,11 @@ const STEPS: &[Step] = &[
     ("calendar", |_, s| s.panel = Some(Panel::Calendar), &[700]),
     ("settings", |_, s| s.panel = Some(Panel::Settings), &[90, 700]),
     ("menu-on-panel", |_, s| (s.panel, s.menu) = (Some(Panel::Start), Some(Menu { of: Of::App("Chrome".into()), x: 420.0, bottom: 500.0 })), &[700]),
-    ("menu", |_, s| (s.panel, s.menu) = (None, Some(Menu { of: Of::Bar(Default::default()), x: 700.0, bottom: 640.0 })), &[40, 90, 600]),
+    (
+        "menu",
+        |_, s| (s.panel, s.menu) = (None, Some(Menu { of: Of::Bar(Ties { island: Some(Island::Clock), spare: true, together: 1, ..Default::default() }), x: 700.0, bottom: 640.0 })),
+        &[40, 90, 600],
+    ),
     (
         "note",
         |m, s| {

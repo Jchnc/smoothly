@@ -36,9 +36,14 @@ pub fn glide(v: &impl Interface, x: f32, y: f32, on: Option<Spring>) -> Result<(
     }
 }
 
+/// Left, top, right and bottom.
+const SIDES: [&HSTRING; 4] = [h!("l"), h!("t"), h!("r"), h!("b")];
+
 /// A rounded outline or highlight that glides from place to place.
 pub struct Frame {
     pub visual: ShapeVisual,
+    /// Its four sides. Each moves on its own, so it stretches on its way.
+    sides: CompositionPropertySet,
     geo: CompositionRoundedRectangleGeometry,
     shape: CompositionSpriteShape,
     line: f32,
@@ -58,7 +63,14 @@ impl Frame {
             shape.SetStrokeThickness(line)?;
         }
         visual.Shapes()?.Append(&shape)?;
-        let f = Frame { visual, geo, shape, line, at: Cell::new(None) };
+        let sides = c.CreatePropertySet()?;
+        SIDES.iter().try_for_each(|n| sides.InsertScalar(n, 0.0))?;
+        for (name, e) in [(h!("Offset"), h!("Vector2(s.l, s.t)")), (h!("Size"), h!("Vector2(Max(s.r - s.l, 0), Max(s.b - s.t, 0))"))] {
+            let e = c.CreateExpressionAnimationWithExpression(e)?;
+            e.SetReferenceParameter(h!("s"), &sides)?;
+            geo.StartAnimation(name, &e)?;
+        }
+        let f = Frame { visual, sides, geo, shape, line, at: Cell::new(None) };
         f.color(gfx, col)?;
         Ok(f)
     }
@@ -87,23 +99,39 @@ impl Frame {
         let q = (radius - i).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
         self.geo.SetCornerRadius(v2(q, q))?;
         match on.filter(|_| was.is_some()) {
-            Some(k) => self.shape_to(a, k)?,
-            None => {
-                self.geo.SetOffset(v2(a.x, a.y))?;
-                self.geo.SetSize(v2(a.w, a.h))?;
-                Self::parts(a).into_iter().try_for_each(|(n, v)| put(&self.geo, n, v))?;
-            }
+            Some(k) => self.flow(was.unwrap_or(r), r, a, k)?,
+            None => self.stand(a)?,
         }
         if was.is_none() {
             fade(&self.visual, None, 1.0, time, Duration::ZERO)?;
         }
         Ok(())
     }
-    fn shape_to(&self, a: Rect, on: Spring) -> Result<()> {
-        Self::parts(a).into_iter().try_for_each(|(n, v)| go(&self.geo, n, None, v, Some(on), Duration::ZERO))
+    /// The side that leads is quick and the one behind it takes its time, like a drop that is drawn along.
+    fn flow(&self, was: Rect, to: Rect, a: Rect, on: Spring) -> Result<()> {
+        let quick = Spring { omega: on.omega * 1.2, ..on };
+        // The one behind must not overshoot into the one in front.
+        let slow = Spring { omega: on.omega * 0.78, zeta: on.zeta.max(0.92) };
+        let of = |by: f32| {
+            if by > 0.5 {
+                [slow, quick]
+            } else if by < -0.5 {
+                [quick, slow]
+            } else {
+                [on; 2]
+            }
+        };
+        let ([l, r], [t, b]) = (of(to.cx() - was.cx()), of(to.cy() - was.cy()));
+        Self::places(a).into_iter().zip(SIDES).zip([l, t, r, b]).try_for_each(|((v, n), s)| go(&self.sides, n, None, v, Some(s), Duration::ZERO))
     }
-    fn parts(a: Rect) -> [(&'static HSTRING, f32); 4] {
-        [(h!("Offset.X"), a.x), (h!("Offset.Y"), a.y), (h!("Size.X"), a.w), (h!("Size.Y"), a.h)]
+    fn shape_to(&self, a: Rect, on: Spring) -> Result<()> {
+        Self::places(a).into_iter().zip(SIDES).try_for_each(|(v, n)| go(&self.sides, n, None, v, Some(on), Duration::ZERO))
+    }
+    fn stand(&self, a: Rect) -> Result<()> {
+        Self::places(a).into_iter().zip(SIDES).try_for_each(|(v, n)| put(&self.sides, n, v))
+    }
+    fn places(a: Rect) -> [f32; 4] {
+        [a.x, a.y, a.right(), a.bottom()]
     }
     /// Go to and fro between two places that differ only in `x`, for as long as it is there. The next `go` takes it on from
     /// where it is.
@@ -113,16 +141,18 @@ impl Frame {
             return Ok(());
         }
         self.geo.SetCornerRadius(v2(radius, radius))?;
-        Self::parts(from).into_iter().skip(1).try_for_each(|(n, v)| put(&self.geo, n, v))?;
+        self.stand(from)?;
         let c = self.visual.Compositor()?;
-        let a = c.CreateScalarKeyFrameAnimation()?;
         let soft = c.CreateCubicBezierEasingFunction(v2(0.45, 0.0), v2(0.55, 1.0))?;
-        for (t, x) in [(0.0, from.x), (0.5, to), (1.0, from.x)] {
-            a.InsertKeyFrameWithEasingFunction(t, x, &soft)?;
+        for (side, by) in [(SIDES[0], 0.0), (SIDES[2], from.w)] {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            for (t, x) in [(0.0, from.x), (0.5, to), (1.0, from.x)] {
+                a.InsertKeyFrameWithEasingFunction(t, x + by, &soft)?;
+            }
+            a.SetDuration(span(time))?;
+            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            self.sides.StartAnimation(side, &a)?;
         }
-        a.SetDuration(span(time))?;
-        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-        self.geo.StartAnimation(h!("Offset.X"), &a)?;
         fade(&self.visual, None, 1.0, Duration::from_millis(120), Duration::ZERO)
     }
     /// Draw in by `by` under a finger, and out again with 0.

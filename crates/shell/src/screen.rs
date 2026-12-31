@@ -1,19 +1,20 @@
 //! What is on one monitor: the islands, the pill with its card, and what springs out of them. It
 //! turns the pages of the modules into glass and moves it; it decides nothing.
 use crate::act::{Act, Panel};
+use crate::input::comes_and_goes;
 use crate::modules::menu::Menu;
 use crate::modules::{self, apps, jobs, notes, pill, switcher, Cx, Model, Tongue, STRETCH};
 use crate::place::{self, Bar, Plan, Room};
 use crate::sheet::{px, Sheet};
 use crate::ui::{Page, Zone};
 use crate::win;
-use smoothly_compose::glass::{fade, put, steer, steer_with};
+use smoothly_compose::glass::{fade, fade_late, put, scale, steer, steer_with};
 use smoothly_compose::{Backdrop, Blob, Form, Gfx, Glass, GlassStyle, Shape, Skin, Thumbs};
 use smoothly_core::color::Color;
 use smoothly_core::settings::{Dock, Edge, GlassKind, Island, Row};
 use smoothly_core::theme::BAR;
 use smoothly_core::{layout, rect, Rect};
-use smoothly_motion::{Animated, Motion, Spring, Style};
+use smoothly_motion::{Animated, Motion, Spring, Style, Way};
 use smoothly_platform::taskbar::{self, Strip};
 use smoothly_platform::util::{hwnd, Monitor};
 use std::rc::Rc;
@@ -119,14 +120,19 @@ impl Surface {
         self.glass.move_to(Shape { rect: to, radius: radius * k }, on)
     }
     /// Take that shape. What is on it stands still in its place and is only uncovered.
-    fn unfold(&mut self, k: f32, at: Rect, radius: f32, on: Option<Spring>) -> Result<()> {
+    fn unfold(&mut self, k: f32, at: Rect, radius: f32, way: Way) -> Result<()> {
         let to = px(at, k);
         if std::mem::take(&mut self.pinned) {
             self.sheet.root.StopAnimation(h!("Offset"))?;
         }
         put_at(&self.sheet.root, to)?;
         (self.at, self.k) = (at, k);
-        self.glass.move_to(Shape { rect: to, radius: radius * k }, on)
+        self.glass.morph(Shape { rect: to, radius: radius * k }, way, self.sheet.edge.upright())
+    }
+    /// Go back to what it came out of, which is `seed` in units of `k` pixels.
+    fn fold(&self, k: f32, seed: Rect, radius: f32, motion: Motion) -> Result<()> {
+        self.glass.morph(Shape { rect: px(seed, k), radius: radius * k }, motion.fold(), self.sheet.edge.upright())?;
+        self.glass.fold(motion.popover(), motion.folding())
     }
 }
 
@@ -731,6 +737,7 @@ impl Screen {
                             g.show()?;
                         } else {
                             g.fade_in(motion.popover())?;
+                            g.sprout(motion.sprout())?;
                         }
                     }
                 }
@@ -875,8 +882,18 @@ impl Screen {
             self.plates.push(plate);
         }
         // Their islands have gone, or are on other glass by now.
+        let calm = motion.reduced || turned || bar.find(Island::Rest).is_some();
         for p in old {
             kids.Remove(p.root())?;
+            let taken = !p.on.iter().any(|i| comes_and_goes(*i) || bar.find(*i).is_some());
+            if taken && !calm {
+                let (root, r, time) = (p.root().clone(), px(p.at, k), motion.folding());
+                self.haunt.Children()?.InsertAtBottom(&root)?;
+                root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
+                scale(&root, None, 0.6, motion.retreat(), Duration::ZERO)?;
+                fade_late(&root, 0.0, time, Duration::ZERO)?;
+                self.ghosts.push((root, now + time));
+            }
         }
         Ok(())
     }
@@ -909,12 +926,17 @@ impl Screen {
     }
     fn panel(&mut self, cx: Cx, bar: &Bar, to: Option<Panel>, motion: Motion) -> Result<()> {
         let (t, k) = (cx.t(), self.k);
+        let mut from = None;
         if let Some(old) = self.panel.filter(|o| Some(*o) != to) {
             if let Some(n) = self.kept.iter().position(|s| s.0 == old) {
                 let s = &self.kept[n].1;
                 let seed = self.seed(bar, modules::home(cx.m, old), self.scaled(s));
-                s.glass.move_to(Shape { rect: px(seed, k), radius: t.r.island * k }, motion.retreat())?;
-                s.glass.fade_out(motion.popover())?;
+                // Another one takes its place: the glass there is becomes the glass of that one.
+                if to.is_some() && !motion.reduced {
+                    from = Some((n, s.glass.shape(Instant::now())));
+                } else {
+                    s.fold(k, seed, t.r.island, motion)?;
+                }
             }
         }
         let opens = self.panel != to;
@@ -932,7 +954,7 @@ impl Screen {
             let was = rect(s.at.x * q, s.at.y * q, page.w * q, page.h * q);
             let f = self.room.flat(was);
             let at = self.room.stand(rect(f.x, self.room.top() - self.room.gap - f.h, f.w, f.h));
-            return s.unfold(own, rect(at.x / q, at.y / q, page.w, page.h), t.r.panel, None);
+            return s.unfold(own, rect(at.x / q, at.y / q, page.w, page.h), t.r.panel, Way::even(None));
         }
         let there = self.kept.iter().find(|s| s.0 == p).map(|s| self.scaled(&s.1)).filter(|_| !opens);
         self.stays &= !opens;
@@ -956,15 +978,26 @@ impl Screen {
             let kids = self.panels.Children()?;
             kids.Remove(&s.glass.root)?;
             kids.InsertAtTop(&s.glass.root)?;
-            if !s.glass.leaving() {
-                s.glass.move_to(Shape { rect: px(seed, k), radius: t.r.island * k }, None)?;
+            if let Some((_, from)) = from {
+                s.glass.move_to(from, None)?;
+                s.glass.show()?;
+            } else {
+                if !s.glass.leaving() {
+                    s.glass.move_to(Shape { rect: px(seed, k), radius: t.r.island * k }, None)?;
+                }
+                s.glass.fade_in(motion.content_out())?;
             }
-            s.glass.fade_in(motion.content_out())?;
         }
         if self.stays && s.at != at {
             return s.go(k, at, t.r.panel, motion.panel());
         }
-        s.unfold(k, at, t.r.panel, motion.panel())
+        s.unfold(k, at, t.r.panel, motion.unfold())?;
+        let Some((n, _)) = from else { return Ok(()) };
+        let (to, old) = (s.glass.target(), &self.kept[n].1.glass);
+        let kids = self.panels.Children()?;
+        kids.Remove(&old.root)?;
+        kids.InsertAtTop(&old.root)?;
+        old.hand_over(to, motion.unfold(), self.room.upright(), motion.popover())
     }
 
     /// Glass that comes for a moment, out of what it belongs to: that is the second place. `glides`: when it changes, what is
@@ -974,8 +1007,7 @@ impl Screen {
         let small = cx.t().r.island;
         let Some((page, at, seed)) = made else {
             if let Some(s) = slot.as_ref().filter(|s| s.glass.visible()) {
-                s.glass.move_to(Shape { rect: px(s.seed, s.k), radius: small * s.k }, motion.retreat())?;
-                s.glass.fade_out(motion.popover())?;
+                s.fold(s.k, s.seed, small, motion)?;
             }
             return Ok(Pictures::default());
         };
@@ -990,7 +1022,7 @@ impl Screen {
         if there && glides {
             s.go(stage.k, at, radius, motion.follow())?;
         } else if there {
-            s.unfold(stage.k, at, radius, motion.follow())?;
+            s.unfold(stage.k, at, radius, Way::even(motion.follow()))?;
         } else {
             s.sheet.light(None, motion)?;
             // Pictures of windows are there at once, and so is what belongs to them.
@@ -1001,7 +1033,7 @@ impl Screen {
                 s.glass.move_to(Shape { rect: px(seed, stage.k), radius: small * stage.k }, None)?;
             }
             s.glass.fade_in(motion.content_out())?;
-            s.unfold(stage.k, at, radius, motion.panel())?;
+            s.unfold(stage.k, at, radius, motion.unfold())?;
         }
         let list = page.thumbs.iter().map(|(h, r)| (*h, px(r.offset(at.x, at.y), stage.k))).collect();
         Ok(Pictures { list, opens: !there, glides: there && glides })

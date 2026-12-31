@@ -4,7 +4,7 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
-use smoothly_motion::{Animated, Spring};
+use smoothly_motion::{Animated, Spring, Way};
 use smoothly_shapes::color::Color;
 use smoothly_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
@@ -164,6 +164,8 @@ pub struct Glass {
     bare: Cell<bool>,
     lifted: Cell<f32>,
     fade_until: Cell<Option<Instant>>,
+    /// What is on it has gone ahead of it.
+    emptied: Cell<bool>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
 }
@@ -244,6 +246,7 @@ impl Glass {
             bare: Cell::new(false),
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
+            emptied: Cell::new(false),
             frost: RefCell::new(None),
         })
     }
@@ -337,10 +340,20 @@ impl Glass {
     }
     /// The same, setting out a little later.
     pub fn move_after(&self, s: Shape, spring: Option<Spring>, after: Duration) -> Result<()> {
+        self.head_for(s, [spring; 5], after)
+    }
+    /// The same, not as fast in one direction as in the other. `upright`: the edge it grows from is.
+    pub fn morph(&self, s: Shape, way: Way, upright: bool) -> Result<()> {
+        let (x, y) = if upright { (way.out, way.along) } else { (way.along, way.out) };
+        // A corner that is rounder than it will be for a moment looks like a mistake.
+        let corner = way.along.map(|s| Spring { zeta: 1.0, ..s });
+        self.head_for(s, [x, y, x, y, corner], Duration::ZERO)
+    }
+    fn head_for(&self, s: Shape, springs: [Option<Spring>; 5], after: Duration) -> Result<()> {
         let now = Instant::now();
         let target = self.numbers(s);
         let mut vals = self.values.borrow_mut();
-        for (i, a) in vals.iter_mut().enumerate() {
+        for (i, (a, spring)) in vals.iter_mut().zip(springs).enumerate() {
             if a.target() == target[i] && (spring.is_some() || a.settled(now)) {
                 continue;
             }
@@ -400,6 +413,7 @@ impl Glass {
     pub fn show(&self) -> Result<()> {
         self.visible.set(true);
         self.fade_until.set(None);
+        self.refill()?;
         self.root.SetIsVisible(true)?;
         fade(&self.root, None, 1.0, Duration::ZERO, Duration::ZERO)?;
         scale(&self.root, None, 1.0, None, Duration::ZERO)
@@ -441,6 +455,12 @@ impl Glass {
         self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
         scale(&self.root, Some(1.045), 1.0, on, Duration::ZERO)
     }
+    /// Grow out of its middle, because it was not there before.
+    pub fn sprout(&self, on: Option<Spring>) -> Result<()> {
+        let r = self.target().rect;
+        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
+        scale(&self.root, Some(0.6), 1.0, on, Duration::ZERO)
+    }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
         if self.lifted.replace(dy) == dy {
@@ -462,8 +482,36 @@ impl Glass {
         let from = (!self.leaving()).then_some(0.0);
         self.visible.set(true);
         self.fade_until.set(None);
+        self.refill()?;
         self.root.SetIsVisible(true)?;
         fade(&self.root, from, 1.0, time, Duration::ZERO)
+    }
+    /// Go away in a shape that is still to be seen: what is on it fades first, and the glass only at the end.
+    pub fn fold(&self, content: Duration, time: Duration) -> Result<()> {
+        self.visible.set(false);
+        self.fade_until.set(Some(Instant::now() + time));
+        self.emptied.set(true);
+        fade_even(&self.content, 0.0, content)?;
+        if time.is_zero() {
+            return fade(&self.root, None, 0.0, time, Duration::ZERO);
+        }
+        fade_late(&self.root, 0.0, time, Duration::ZERO)
+    }
+    /// Other glass takes its place and heads for `s`. What was on this one goes along with it on top and fades, so it is
+    /// never empty in between.
+    pub fn hand_over(&self, s: Shape, way: Way, upright: bool, time: Duration) -> Result<()> {
+        self.bare(true, Duration::ZERO)?;
+        self.root.SetIsVisible(true)?;
+        fade(&self.root, None, 1.0, Duration::ZERO, Duration::ZERO)?;
+        self.morph(s, way, upright)?;
+        self.fold(time, time)
+    }
+    fn refill(&self) -> Result<()> {
+        self.bare(false, Duration::ZERO)?;
+        if self.emptied.take() {
+            fade(&self.content, None, 1.0, Duration::ZERO, Duration::ZERO)?;
+        }
+        Ok(())
     }
     pub fn fade_out(&self, time: Duration) -> Result<()> {
         self.visible.set(false);
@@ -558,9 +606,13 @@ pub fn steer_with(v: &impl Interface, name: &HSTRING, a: &mut Animated, target: 
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {
     fade_by(ease, v, from, to, time, delay)
 }
+/// Neither in a hurry at the start nor at the end, for what goes while something else comes.
+fn fade_even(v: &impl Interface, to: f32, time: Duration) -> Result<()> {
+    fade_by(|c| c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 0.6, Y: 1.0 }), v, None, to, time, Duration::ZERO)
+}
 /// Stays in sight for most of the time, for what should be seen leaving.
 pub fn fade_late(v: &impl Interface, to: f32, time: Duration, delay: Duration) -> Result<()> {
-    fade_by(|c| c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 0.85, Y: 1.0 }), v, None, to, time, delay)
+    fade_by(|c| c.CreateCubicBezierEasingFunction(Vector2 { X: 0.6, Y: 0.0 }, Vector2 { X: 0.9, Y: 0.9 }), v, None, to, time, delay)
 }
 fn fade_by(ease: impl Fn(&Compositor) -> Result<CubicBezierEasingFunction>, v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {
     let v: Visual = v.cast()?;

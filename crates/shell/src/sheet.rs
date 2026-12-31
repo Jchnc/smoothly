@@ -558,10 +558,15 @@ impl Sheet {
             go(&s.layer.visual, name, Some(there + by), there, m.panel(), wait)?;
             s.flown = true;
         }
-        for v in [&self.under, &self.moving] {
-            fade(v, Some(0.0), 1.0, time.mul_f32(1.6), after(0.5))?;
+        // Thumbs and knobs come in with the row they are in, or they would hang above it for a moment.
+        for m in &self.movers {
+            let Moving::Slab(f) = &m.thing else { continue };
+            let row = self.slots.iter().rev().map(|s| s.at).find(|r| r.contains(m.at.cx(), m.at.cy())).unwrap_or(m.at);
+            let wait = after(near(row));
+            fade(&f.visual, Some(0.0), 1.0, time, wait)?;
+            go(&f.visual, name, Some(by), 0.0, self.motion.panel(), wait)?;
         }
-        Ok(())
+        fade(&self.moving, Some(0.0), 1.0, time.mul_f32(1.6), after(0.5))
     }
     /// Let the icon with that act hop, because something comes of it.
     pub fn hop(&mut self, act: &Act) -> Result<()> {
@@ -606,6 +611,11 @@ impl Sheet {
         }
     }
     pub fn press(&self, down: bool, m: Motion) -> Result<()> {
+        // The icon under the pointer gives way more than what is around it.
+        if let Some(s) = self.near.get().and_then(|n| self.slots.get(n)).filter(|_| !m.reduced) {
+            let (to, on) = if down { (0.9, m.feedback()) } else { (1.0 + 5.0 / s.at.w, m.bounce()) };
+            scale(&s.layer.visual, None, to, on, Duration::ZERO)?;
+        }
         self.glow.squeeze(if down { 1.5 * self.k } else { 0.0 }, m.feedback())
     }
     /// Scroll by a distance. Returns whether there was anywhere to go.

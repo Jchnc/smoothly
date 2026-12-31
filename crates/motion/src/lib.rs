@@ -140,6 +140,19 @@ pub enum Speed {
     Snappy,
 }
 
+/// How a shape changes along the edge of the screen it belongs to, and away from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    pub along: Option<Spring>,
+    pub out: Option<Spring>,
+}
+impl Way {
+    /// The same in both directions.
+    pub fn even(s: Option<Spring>) -> Way {
+        Way { along: s, out: s }
+    }
+}
+
 /// Every duration and spring in the shell comes from here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Motion {
@@ -175,9 +188,25 @@ impl Motion {
     pub fn panel(&self) -> Option<Spring> {
         self.spring(15.0, 0.78)
     }
-    /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
+    /// Glass that opens rises first and spreads right after, as something soft would.
+    pub fn unfold(&self) -> Way {
+        Way { along: self.spring(16.5, 0.76), out: self.spring(21.0, 0.82) }
+    }
+    /// And it draws in before it sinks. It never overshoots: a bounce on the way out reads as a glitch.
+    pub fn fold(&self) -> Way {
+        Way { along: self.spring(30.0, 1.0), out: self.spring(24.0, 1.0) }
+    }
+    /// How long folding can be seen. What is on the glass is gone long before.
+    pub fn folding(&self) -> Duration {
+        self.time(260.0)
+    }
+    /// Something is taken away: it shrinks where it is.
     pub fn retreat(&self) -> Option<Spring> {
         self.spring(19.0, 1.0)
+    }
+    /// Something new comes out of nothing.
+    pub fn sprout(&self) -> Option<Spring> {
+        self.spring(20.0, 0.66)
     }
     /// The bar going to another edge. It stops right beside it, and must not leave the screen on the way.
     pub fn journey(&self) -> Option<Spring> {
@@ -315,6 +344,19 @@ mod tests {
         let mut a = Animated::new(0.0);
         a.go(Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);
+    }
+
+    #[test]
+    fn glass_rises_before_it_spreads_and_draws_in_before_it_sinks() {
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            let m = Motion { speed, ..Default::default() };
+            let at = |s: Option<Spring>, t: Duration| s.unwrap().sample(0.0, 0.0, 1.0, t.as_secs_f32()).0;
+            let early = m.folding() / 3;
+            assert!(at(m.unfold().out, early) > at(m.unfold().along, early) + 0.05);
+            assert!(at(m.fold().along, early) > at(m.fold().out, early) + 0.05);
+            assert!(at(m.fold().out, m.folding()) > 0.93, "it is all but home when it is gone");
+            assert!(m.unfold().along.unwrap().overshoot() < 0.05 && m.fold().out.unwrap().overshoot() == 0.0);
+        }
     }
 
     #[test]

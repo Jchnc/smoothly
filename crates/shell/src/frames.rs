@@ -1,7 +1,7 @@
 //! The windows of all apps with the corners of the bar. Nothing is changed in any of them: over each lies a window of ours
 //! that lets everything through, and paints what is seen where the corners were. All of it happens on a thread of its own,
 //! so nothing here can hold up the bar.
-use smoothly_compose::corners::{self, Corner, Cut, Drawing, Ink, Kit, Picture};
+use smoothly_compose::corners::{self, Corner, Cut, Drawing, Ink, Kit, Picture, Shadow};
 use smoothly_core::color::Color;
 use smoothly_core::frames::{self, Pane, Pose};
 use smoothly_core::{rect, Rect};
@@ -351,7 +351,14 @@ impl Work {
                 .collect();
             let full = pose(w) == Pose::Full;
             let line = if w.hwnd == front { style.front } else { style.line }.filter(|_| !full);
-            let ink = Ink { ring: shape.ring, glass: style.glass, line, stroke: k.round().max(1.0), shadow: (!w.maximised).then_some(k) };
+            let ink = Ink {
+                ring: shape.ring,
+                glass: style.glass,
+                line,
+                stroke: k.round().max(1.0),
+                border: if w.maximised { 0.0 } else { w.border as f32 },
+                shadow: (!w.maximised).then_some(Shadow { scale: k / style.size, dark: w.dark, front: w.hwnd == front }),
+            };
             gone.extend(c.cut.draw(&self.kit, &Drawing { at: here(w.at), radii: shape.corners, corners, ink })?);
             put(c, w, outer);
             if !c.seen {

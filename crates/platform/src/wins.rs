@@ -565,6 +565,10 @@ pub struct Lying {
     /// Put beside others by Windows.
     pub arranged: bool,
     pub topmost: bool,
+    /// Its title is dark, and with it its shadow is stronger.
+    pub dark: bool,
+    /// How wide the line is that Windows draws around it, in pixels.
+    pub border: u32,
     pub monitor: isize,
 }
 /// All windows of others that can be seen, from the front to the back. The desktop itself is not among them.
@@ -593,7 +597,13 @@ fn lies(h: HWND, own: u32) -> Option<Lying> {
         let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize;
         let large = at.w >= 160.0 && at.h >= 100.0;
         let plain = framed && made && large && !shaped(h) && !clear(h, ex) && fullscreen(id(h)).is_none();
-        Some(Lying { hwnd: id(h), at, plain, maximised: IsZoomed(h).as_bool(), arranged: arranged(h), topmost: ex.contains(WS_EX_TOPMOST), monitor })
+        let ask = |what: DWMWINDOWATTRIBUTE| {
+            let mut v = 0u32;
+            DwmGetWindowAttribute(h, what, &mut v as *mut _ as _, 4).is_ok().then_some(v)
+        };
+        let dark = plain && ask(DWMWA_USE_IMMERSIVE_DARK_MODE).is_some_and(|v| v != 0);
+        let border = if plain { ask(DWMWA_VISIBLE_FRAME_BORDER_THICKNESS).unwrap_or(1) } else { 0 };
+        Some(Lying { hwnd: id(h), at, plain, maximised: IsZoomed(h).as_bool(), arranged: arranged(h), topmost: ex.contains(WS_EX_TOPMOST), dark, border, monitor })
     }
 }
 /// It has a region, so it is not a rectangle.

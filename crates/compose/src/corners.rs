@@ -46,8 +46,19 @@ pub struct Ink {
     pub line: Option<Color>,
     /// How wide the line is.
     pub stroke: f32,
-    /// Windows has a shadow there, on a screen of this scale.
-    pub shadow: Option<f32>,
+    /// So wide is the edge that Windows draws itself.
+    pub border: f32,
+    pub shadow: Option<Shadow>,
+}
+/// The shadow Windows gives a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    /// That of the screen.
+    pub scale: f32,
+    /// Dark windows have a stronger one.
+    pub dark: bool,
+    /// So does the one in front.
+    pub front: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawing {
@@ -209,9 +220,9 @@ impl Kit {
             }
             let brush = |dc: &ID2D1DeviceContext, c: Color| dc.CreateSolidColorBrush(&color(c), None);
             let below = self.paint(side, side, |dc, base| {
-                if let Some(k) = ink.shadow {
+                if let Some(cast) = ink.shadow {
                     let n = side.ceil().max(1.0) as u32;
-                    let px = shadow(n, ink.ring / k, c.which > 1);
+                    let px = shadow(n, ink.ring, c.which > 1, cast);
                     let props = D2D1_BITMAP_PROPERTIES1 {
                         pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                         dpiX: 96.0,
@@ -231,7 +242,18 @@ impl Kit {
                 Ok(())
             })?;
             page.AddVisual(&self.sprite(&below, &Matrix3x2::identity())?, false, None)?;
-            self.picture(win, &page, own, c.at, ids)?;
+            // The edge of the window is no part of what it shows, so it goes around the corner behind that.
+            let b = ink.border;
+            let own = Picture { at: rect(own.at.x + b, own.at.y + b, own.at.w - 2.0 * b, own.at.h - 2.0 * b), corners: own.corners.map(|r| (r - b).max(0.0)), ..*own };
+            self.picture(win, &page, &own, c.at, ids)?;
+            if b > 0.0 {
+                let edge = self.paint(side, side, |dc, base| {
+                    dc.SetTransform(&turned(base));
+                    dc.DrawGeometry(&self.quarter(side, side - ink.ring - b / 2.0, false)?, &brush(dc, BORDER)?, b, None);
+                    Ok(())
+                })?;
+                page.AddVisual(&self.sprite(&edge, &Matrix3x2::identity())?, false, None)?;
+            }
             if let Some(line) = ink.line {
                 let above = self.paint(side, side, |dc, base| {
                     dc.SetTransform(&turned(base));
@@ -351,22 +373,33 @@ pub fn drop_all(ids: &[isize]) {
         let _ = unsafe { DwmUnregisterThumbnail(*id) };
     }
 }
-/// The shadow that Windows gives a window, at a corner on the left: `n` pixels each way, and so `far` out. Measured, as it
-/// says nothing about it. It is a black that is more or less clear.
-fn shadow(n: u32, far: f32, below: bool) -> Vec<u8> {
-    let at = |most: f32, reach: f32| most * (-far / reach).exp();
-    let (side, end, tip) = if below { (at(0.17, 14.0), at(0.305, 40.0), at(0.185, 13.0)) } else { (at(0.17, 14.0), at(0.11, 10.0), at(0.057, 9.0)) };
-    let within = (side + end) / 2.0;
-    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let one = |i: u32| (i as f32 + 0.5) / n as f32;
+/// The edge Windows draws around a window that says nothing else.
+const BORDER: Color = Color { r: 0.645, g: 0.64, b: 0.64, a: 0.53 };
+
+/// How dark the shadow is at the outer end of a corner, and along its two edges at the inner ends of these: the one above or
+/// below, and the one beside. Measured, as Windows says nothing about it.
+const SHADOWS: [[[f32; 3]; 2]; 4] = [
+    // Above, below. Light and behind others, light and in front, then the same for dark ones.
+    [[0.024, 0.06, 0.071], [0.112, 0.18, 0.125]],
+    [[0.051, 0.098, 0.098], [0.165, 0.243, 0.18]],
+    [[0.063, 0.15, 0.17], [0.235, 0.365, 0.267]],
+    [[0.122, 0.224, 0.23], [0.345, 0.482, 0.376]],
+];
+/// The shadow at a corner on the left: `n` pixels each way, and so `far` from the window. It is a black that is more or less
+/// clear.
+fn shadow(n: u32, far: f32, below: bool, cast: Shadow) -> Vec<u8> {
+    let [tip, end, side] = SHADOWS[usize::from(cast.dark) * 2 + usize::from(cast.front)][usize::from(below)];
+    let far = far / cast.scale;
+    let least = |v: f32, reach: f32| v * (-far / reach).exp();
+    let (tip, end, side, rise) = if below { (least(tip, 18.0), least(end, 80.0), least(side, 18.0), 5.0) } else { (least(tip, 16.0), least(end, 16.0), least(side, 18.0), 9.0) };
+    // From the end of the corner inwards it soon gets as dark as it is along the edge.
+    let part = |i: u32| 1.0 - (-(i as f32 + 0.5) / cast.scale / rise).exp();
     let mut px = Vec::with_capacity((n * n * 4) as usize);
     for y in 0..n {
-        // How far in it is, from the edge above or below.
-        let v = if below { 1.0 - one(y) } else { one(y) };
+        let v = part(if below { n - 1 - y } else { y });
         for x in 0..n {
-            let u = one(x);
-            let a = mix(mix(tip, end, u), mix(side, within, u), v);
-            px.extend([0, 0, 0, (a * 255.0).round() as u8]);
+            let a = tip + (end - tip) * part(x) + (side - tip) * v;
+            px.extend([0, 0, 0, (a.clamp(0.0, 1.0) * 255.0).round() as u8]);
         }
     }
     px

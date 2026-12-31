@@ -45,5 +45,5 @@ await Promise.all([
   single('controls', 'base/controls-mixer', 923, 620),
   single('calendar', 'base/calendar', 840, 660),
   single('tools', 'base/tools', 530, 450),
-  single('settings', 'base/settings', 900, 570),
+  single('settings', 'base/settings', 860, 640),
 ]);

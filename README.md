@@ -67,6 +67,7 @@ Accent, rounding, glass and size change while you drag. Every inner corner follo
 | **Clock** | Notifications, calendar and a timer |
 | **Tools** | Capture or record the screen, copy text off it, pick a colour, measure, magnify, make a QR code, keep the PC awake |
 | **Tasks** | Unread badges on app icons, and the progress of downloads, copies and AI agents |
+| **Windows** | Every app window with the rounding of the bar, if you turn on the immersive mode |
 | **Alt + Tab** | Live windows; type to filter them |
 
 <p align="center">
@@ -123,15 +124,17 @@ program that looks for Wi-Fi networks. Smoothly uses it for nothing else, and wo
 
 ## Good to know
 
-- Right-click the bar for its menu and settings, an island to join, separate or hide it, and Start for the tools of Windows.
+- Right-click the bar for its menu and settings, an island to join, separate or remove it, and Start for the tools of Windows.
 - *Controls* has a card for the network: cables, and the Wi-Fi networks nearby. Airplane mode is a button above it.
   Windows prefers the cable for as long as one is plugged in.
+- The immersive mode is in *Settings → Windows*. It touches no other program: the corners are painted over each window. While
+  you drag one, it has the corners of Windows. Full-screen programs are left alone.
 - Drop an island between two others to move it, and hold **Shift** to move all that are joined.
 - An island for the language of the keyboard is there from the start if you type with more than one. Otherwise add it in
   *Settings → Islands*. Turn the wheel over it to change to the next one.
-- The wheel over the music, or over its panel, changes the volume of the whole PC, or only of the app that plays: *Settings → Effects → Volume*.
+- The wheel over the music, or over its panel, changes the volume of the whole PC, or only of the app that plays: *Settings → Music*.
   Ctrl does the other one. Windows knows apps and not tabs, so a video in a browser takes the whole browser with it.
-- The button with the lines, in the panel of the music, shows the lyrics. *Settings → Effects → Lyrics* puts them on the
+- The button with the lines, in the panel of the music, shows the lyrics. *Settings → Music* puts them on the
   island, too, and moves them earlier or later. A version that lasts longer than the song gets its words without the times.
 - With SteelSeries Sonar the volume is that of your headphones, and not of the output Sonar puts in front of them. If it
   picks the wrong one, choose it in the same place.

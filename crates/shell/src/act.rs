@@ -265,6 +265,8 @@ pub enum Act {
     Split(isize, Island),
     /// All that share their glass with this one get their own.
     Scatter(isize, Island),
+    /// Take an island off the bar of a screen.
+    TakeOff(isize, Island),
     /// Whose islands the settings are about.
     SettingsFor(isize),
     /// Stand the bar of a screen on that edge of it.

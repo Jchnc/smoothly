@@ -202,7 +202,7 @@ impl Row {
     }
     /// Show an island, or no longer. It comes back to where it belongs: to those it shared its glass with, or
     /// else in front of the first that usually comes after it, but never between two that belong together.
-    fn toggle(&mut self, i: Island) {
+    pub fn toggle(&mut self, i: Island) {
         if let Some(at) = self.islands.iter().position(|x| *x == i) {
             // Without any there would be no way back.
             if self.islands.len() > 1 {

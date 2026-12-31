@@ -38,7 +38,7 @@ const REACH: u64 = 600;
 /// How many units an island has to be moved before it comes along, so a click may tremble.
 const TAKEN: f32 = 7.0;
 /// These are nowhere in the settings, so they cannot be moved either.
-fn comes_and_goes(i: Island) -> bool {
+pub fn comes_and_goes(i: Island) -> bool {
     matches!(i, Island::Bubble | Island::Rest)
 }
 /// How long it has to be over another one before the two are shown as one. Passing by does nothing.
@@ -316,7 +316,7 @@ impl App {
                 _ => return,
             },
             Some(Act::Tray(i)) => return self.tray(*i, tray::Click::Right, (x, y)),
-            _ if id == Id::Island(Island::Start) => Of::Start,
+            _ if id == Id::Island(Island::Start) => Of::Start(self.ties(screen, Island::Start)),
             _ => match id {
                 Id::Island(i) => Of::Bar(self.ties(screen, i)),
                 _ => return,
@@ -335,8 +335,9 @@ impl App {
         let at = |i: Option<&Island>| all.iter().position(|a| Some(&a.0) == i);
         let left = at(own.first()).and_then(|n| n.checked_sub(1));
         let right = at(own.last()).map(|n| n + 1);
+        let spare = all.iter().filter(|a| !comes_and_goes(a.0)).count() > 1;
         let beside = [left, right].into_iter().flatten().filter_map(|n| all.get(n)).map(|a| a.0).filter(|i| !comes_and_goes(*i)).collect();
-        Ties { screen, island: Some(island), beside, together: own.iter().filter(|i| **i != Island::Bubble).count() }
+        Ties { screen, island: Some(island), beside, together: own.iter().filter(|i| **i != Island::Bubble).count(), spare }
     }
     fn press(&mut self, h: isize, b: Button, x: i32, y: i32) {
         // It closes the menu that a program shows over the panel, as a click beside any menu does.
@@ -963,6 +964,14 @@ impl App {
             Act::Join(screen, a, b) => self.arrange(screen, |r| if r.block(a).contains(&b) { r.cut(a, b) } else { r.connect(a, b) }),
             Act::Split(screen, i) => self.arrange(screen, |r| r.split(i)),
             Act::Scatter(screen, i) => self.arrange(screen, |r| r.scatter(i)),
+            Act::TakeOff(screen, i) => {
+                self.arrange(screen, |r| {
+                    if r.islands.contains(&i) {
+                        r.toggle(i);
+                    }
+                });
+                self.say(Icon::Apps, t("Vuelve a ponerla en Ajustes, Islas", "Bring it back in Settings, Islands"));
+            }
             Act::SettingsFor(s) => self.m.options.screen = Some(s),
             Act::Dock(s, edge) => {
                 self.m.options.screen = Some(s);

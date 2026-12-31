@@ -3,7 +3,6 @@
 use crate::thumbs::shared;
 use smoothly_shapes::color::Color;
 use smoothly_shapes::{rect, Rect};
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::Duration;
 use windows::core::*;
@@ -75,13 +74,31 @@ pub struct Cut {
     _target: IDCompositionTarget,
     root: IDCompositionVisual2,
     edges: IDCompositionVisual2,
+    /// How clearly the lines are seen.
     veil: IDCompositionEffectGroup,
-    shown: HashMap<usize, (Corner, Page)>,
-    edge: Option<(Rect, [f32; 4], Ink)>,
+    pages: [Option<Page>; 4],
+    /// What the glass and the line along the sides are filled with.
+    fills: [Option<IDCompositionSurface>; 2],
+    drawn: Option<Drawing>,
 }
+/// A corner stays for as long as its window does. What is in it is moved, and only made anew when it is something else.
 struct Page {
     visual: IDCompositionVisual2,
-    ids: Vec<isize>,
+    /// From below: what is behind, the shadow and the glass, the window itself, its edge.
+    floors: [IDCompositionVisual2; 4],
+    clip: IDCompositionRectangleClip,
+    behind: Vec<Shot>,
+    own: Vec<Shot>,
+    at: Rect,
+}
+/// A live picture on a page.
+struct Shot {
+    /// In pixels of the page.
+    now: Picture,
+    thumb: isize,
+    picture: IDCompositionVisual2,
+    holder: IDCompositionVisual2,
+    clip: IDCompositionRectangleClip,
 }
 
 impl Kit {
@@ -108,10 +125,10 @@ impl Kit {
             let target = self.dev.CreateTargetForHwnd(win, true)?;
             let (root, edges, veil) = (self.dev.CreateVisual()?, self.dev.CreateVisual()?, self.dev.CreateEffectGroup()?);
             veil.SetOpacity2(0.0)?;
-            root.SetEffect(&veil)?;
+            edges.SetEffect(&veil)?;
             root.AddVisual(&edges, false, None)?;
             target.SetRoot(&root)?;
-            Ok(Cut { win, _target: target, root, edges, veil, shown: HashMap::new(), edge: None })
+            Ok(Cut { win, _target: target, root, edges, veil, pages: Default::default(), fills: [None, None], drawn: None })
         }
     }
     fn paint(&self, w: f32, h: f32, draw: impl FnOnce(&ID2D1DeviceContext, Matrix3x2) -> Result<()>) -> Result<IDCompositionSurface> {
@@ -158,15 +175,16 @@ impl Kit {
             Ok(v)
         }
     }
+    fn fill(&self, c: Color) -> Result<IDCompositionSurface> {
+        self.paint(FILL, FILL, |dc, _| {
+            unsafe { dc.Clear(Some(&color(c))) };
+            Ok(())
+        })
+    }
     /// The lines and the glass along the four sides, between the corners.
-    fn sides(&self, into: &IDCompositionVisual2, at: Rect, radii: [f32; 4], ink: &Ink) -> Result<()> {
-        const N: f32 = 8.0;
-        let fill = |c: Color| {
-            self.paint(N, N, |dc, _| unsafe {
-                dc.Clear(Some(&color(c)));
-                Ok(())
-            })
-        };
+    fn sides(&self, into: &IDCompositionVisual2, [glass, line]: &[Option<IDCompositionSurface>; 2], d: &Drawing) -> Result<()> {
+        const N: f32 = FILL;
+        let (at, radii, ink) = (d.at, d.radii, &d.ink);
         let put = |s: &IDCompositionSurface, r: Rect| unsafe {
             let v = self.sprite(s, &Matrix3x2 { M11: r.w / N, M12: 0.0, M21: 0.0, M22: r.h / N, M31: r.x, M32: r.y })?;
             v.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
@@ -184,189 +202,267 @@ impl Kit {
                 rect(r + far - thick, t + tr, thick, (at.h - tr - br).max(0.0)),
             ]
         };
-        if ink.ring > 0.0 {
-            let glass = fill(ink.glass)?;
-            along(ink.ring, ink.ring).into_iter().try_for_each(|r| put(&glass, r))?;
+        if let Some(glass) = glass {
+            along(ink.ring, ink.ring).into_iter().try_for_each(|r| put(glass, r))?;
         }
-        if let Some(line) = ink.line {
-            let line = fill(line)?;
-            along(ink.ring, ink.stroke).into_iter().try_for_each(|r| put(&line, r))?;
+        if let Some(line) = line {
+            along(ink.ring, ink.stroke).into_iter().try_for_each(|r| put(line, r))?;
         }
         Ok(())
     }
-    fn page(&self, win: HWND, c: &Corner, ink: &Ink) -> Result<Page> {
-        let mut ids = vec![];
-        let made = self.fill_page(win, c, ink, &mut ids);
-        if made.is_err() {
-            drop_all(&ids);
+    fn page(&self, veil: &IDCompositionEffectGroup) -> Result<Page> {
+        unsafe {
+            let make = || self.dev.CreateVisual();
+            let (visual, floors) = (make()?, [make()?, make()?, make()?, make()?]);
+            for f in &floors {
+                visual.AddVisual(f, false, None)?;
+            }
+            floors[3].SetEffect(veil)?;
+            let clip = self.dev.CreateRectangleClip()?;
+            visual.SetClip(&clip)?;
+            Ok(Page { visual, floors, clip, behind: vec![], own: vec![], at: Rect::default() })
         }
-        made.map(|visual| Page { visual, ids })
     }
-    fn fill_page(&self, win: HWND, c: &Corner, ink: &Ink, ids: &mut Vec<isize>) -> Result<IDCompositionVisual2> {
-        let side = c.at.w;
+    /// The shadow and the glass of a corner, and the lines around it.
+    fn inks(&self, [_, below, _, above]: &[IDCompositionVisual2; 4], which: usize, side: f32, ink: &Ink) -> Result<()> {
         // Everything is drawn for the first corner, and turned around for the others.
-        let turned = |base: Matrix3x2| {
-            let (x, y) = (c.which % 2 == 1, c.which > 1);
+        let (x, y) = (which % 2 == 1, which > 1);
+        let turned = |base: Matrix3x2, y: bool| {
             let flip = Matrix3x2 { M11: if x { -1.0 } else { 1.0 }, M12: 0.0, M21: 0.0, M22: if y { -1.0 } else { 1.0 }, M31: if x { side } else { 0.0 }, M32: if y { side } else { 0.0 } };
             flip * base
         };
-        unsafe {
-            let page = self.dev.CreateVisual()?;
-            page.SetTransform2(&Matrix3x2::translation(c.at.x, c.at.y))?;
-            page.SetClip(&self.clip(rect(0.0, 0.0, side, side), [0.0; 4])?)?;
-            let Some((own, behind)) = c.pictures.split_last() else { return Ok(page) };
-            for p in behind {
-                self.picture(win, &page, p, c.at, ids)?;
+        let brush = |dc: &ID2D1DeviceContext, c: Color| unsafe { dc.CreateSolidColorBrush(&color(c), None) };
+        let under = self.paint(side, side, |dc, base| unsafe {
+            if let Some(cast) = ink.shadow {
+                let n = side.ceil().max(1.0) as u32;
+                let px = shadow(n, ink.ring, y, cast);
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    ..Default::default()
+                };
+                let b = dc.CreateBitmap(D2D_SIZE_U { width: n, height: n }, Some(px.as_ptr() as _), n * 4, &props)?;
+                // From above to below it is as it is, only left and right are turned.
+                dc.SetTransform(&turned(base, false));
+                dc.DrawBitmap(&b, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
             }
-            let brush = |dc: &ID2D1DeviceContext, c: Color| dc.CreateSolidColorBrush(&color(c), None);
-            let below = self.paint(side, side, |dc, base| {
-                if let Some(cast) = ink.shadow {
-                    let n = side.ceil().max(1.0) as u32;
-                    let px = shadow(n, ink.ring, c.which > 1, cast);
-                    let props = D2D1_BITMAP_PROPERTIES1 {
-                        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                        dpiX: 96.0,
-                        dpiY: 96.0,
-                        ..Default::default()
-                    };
-                    let b = dc.CreateBitmap(D2D_SIZE_U { width: n, height: n }, Some(px.as_ptr() as _), n * 4, &props)?;
-                    // From above to below it is as it is, only left and right are turned.
-                    let flip = Matrix3x2 { M11: if c.which % 2 == 1 { -1.0 } else { 1.0 }, M31: if c.which % 2 == 1 { side } else { 0.0 }, ..Matrix3x2::identity() };
-                    dc.SetTransform(&(flip * base));
-                    dc.DrawBitmap(&b, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
-                }
-                dc.SetTransform(&turned(base));
-                if ink.ring > 0.0 {
-                    dc.FillGeometry(&self.quarter(side, side, true)?, &brush(dc, ink.glass)?, None);
-                }
-                Ok(())
-            })?;
-            page.AddVisual(&self.sprite(&below, &Matrix3x2::identity())?, false, None)?;
+            dc.SetTransform(&turned(base, y));
+            if ink.ring > 0.0 {
+                dc.FillGeometry(&self.quarter(side, side, true)?, &brush(dc, ink.glass)?, None);
+            }
+            Ok(())
+        })?;
+        let over = self.paint(side, side, |dc, base| unsafe {
+            dc.SetTransform(&turned(base, y));
             // The edge of the window is no part of what it shows, so it goes around the corner behind that.
-            let b = ink.border;
-            let own = Picture { at: rect(own.at.x + b, own.at.y + b, own.at.w - 2.0 * b, own.at.h - 2.0 * b), corners: own.corners.map(|r| (r - b).max(0.0)), ..*own };
-            self.picture(win, &page, &own, c.at, ids)?;
-            if b > 0.0 {
-                let edge = self.paint(side, side, |dc, base| {
-                    dc.SetTransform(&turned(base));
-                    dc.DrawGeometry(&self.quarter(side, side - ink.ring - b / 2.0, false)?, &brush(dc, BORDER)?, b, None);
-                    Ok(())
-                })?;
-                page.AddVisual(&self.sprite(&edge, &Matrix3x2::identity())?, false, None)?;
+            if ink.border > 0.0 {
+                dc.DrawGeometry(&self.quarter(side, side - ink.ring - ink.border / 2.0, false)?, &brush(dc, BORDER)?, ink.border, None);
             }
             if let Some(line) = ink.line {
-                let above = self.paint(side, side, |dc, base| {
-                    dc.SetTransform(&turned(base));
-                    dc.DrawGeometry(&self.quarter(side, side - ink.stroke / 2.0, false)?, &brush(dc, line)?, ink.stroke, None);
-                    Ok(())
-                })?;
-                page.AddVisual(&self.sprite(&above, &Matrix3x2::identity())?, false, None)?;
+                dc.DrawGeometry(&self.quarter(side, side - ink.stroke / 2.0, false)?, &brush(dc, line)?, ink.stroke, None);
             }
-            Ok(page)
+            Ok(())
+        })?;
+        for (floor, s) in [(below, under), (above, over)] {
+            unsafe {
+                floor.SetContent(&s)?;
+            }
         }
+        Ok(())
     }
-    fn clip(&self, r: Rect, radii: [f32; 4]) -> Result<IDCompositionRectangleClip> {
+    /// Have these pictures on a floor of a page, from the back to the front. Those that were there stay, wherever they are now.
+    fn shots(&self, win: HWND, floor: &IDCompositionVisual2, had: &mut Vec<Shot>, want: &[Picture], gone: &mut Vec<isize>) -> Result<()> {
+        if had.len() == want.len() && had.iter().zip(want).all(|(a, b)| a.now.id == b.id) {
+            return had.iter_mut().zip(want).try_for_each(|(s, p)| s.set(p));
+        }
+        let mut old = std::mem::take(had);
+        for p in want {
+            let kept = old.iter().position(|s| s.now.id == p.id).map(|i| old.remove(i));
+            // One that cannot be had is left out: what is behind it is seen instead.
+            let Some(mut s) = kept.or_else(|| self.shot(win, p).ok()) else { continue };
+            s.set(p)?;
+            had.push(s);
+        }
+        gone.extend(old.iter().map(|s| s.thumb));
         unsafe {
-            let c = self.dev.CreateRectangleClip()?;
-            c.SetLeft2(r.x)?;
-            c.SetTop2(r.y)?;
-            c.SetRight2(r.right())?;
-            c.SetBottom2(r.bottom())?;
-            c.SetTopLeftRadiusX2(radii[0])?;
-            c.SetTopLeftRadiusY2(radii[0])?;
-            c.SetTopRightRadiusX2(radii[1])?;
-            c.SetTopRightRadiusY2(radii[1])?;
-            c.SetBottomLeftRadiusX2(radii[2])?;
-            c.SetBottomLeftRadiusY2(radii[2])?;
-            c.SetBottomRightRadiusX2(radii[3])?;
-            c.SetBottomRightRadiusY2(radii[3])?;
-            Ok(c)
+            floor.RemoveAllVisuals()?;
+            had.iter().try_for_each(|s| floor.AddVisual(&s.holder, false, None))
         }
     }
-    /// One that cannot be had is left out: the window behind it is seen instead.
-    fn picture(&self, win: HWND, page: &IDCompositionVisual2, p: &Picture, square: Rect, ids: &mut Vec<isize>) -> Result<()> {
+    fn shot(&self, win: HWND, p: &Picture) -> Result<Shot> {
         let Some(make) = shared() else { return Err(E_NOTIMPL.into()) };
-        let source = HWND(p.id as _);
         unsafe {
-            const ENABLE_3D: u32 = 0x400_0000;
-            let whole = RECT { left: 0, top: 0, right: p.whole.w as i32, bottom: p.whole.h as i32 };
-            let props = DWM_THUMBNAIL_PROPERTIES {
-                dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
-                rcDestination: whole,
-                rcSource: whole,
-                opacity: 255,
-                fVisible: true.into(),
-                ..Default::default()
-            };
-            let (mut v, mut id) = (std::ptr::null_mut::<c_void>(), 0isize);
-            make(win, source, 2, &props, self.dev.as_raw(), &mut v, &mut id).ok()?;
-            ids.push(id);
-            if v.is_null() {
-                return Err(E_POINTER.into());
-            }
-            let v: IDCompositionVisual2 = IUnknown::from_raw(v).cast()?;
-            let holder = self.dev.CreateVisual()?;
-            holder.SetTransform2(&Matrix3x2::translation(p.at.x - square.x, p.at.y - square.y))?;
-            holder.SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT)?;
-            holder.SetClip(&self.clip(rect(0.0, 0.0, p.at.w, p.at.h), p.corners)?)?;
-            v.SetOffsetX2(p.whole.x - p.at.x)?;
-            v.SetOffsetY2(p.whole.y - p.at.y)?;
-            holder.AddVisual(&v, false, None)?;
-            page.AddVisual(&holder, false, None)
+            let (mut v, mut thumb) = (std::ptr::null_mut::<c_void>(), 0isize);
+            make(win, HWND(p.id as _), 2, &whole(p), self.dev.as_raw(), &mut v, &mut thumb).ok()?;
+            let made = (|| {
+                if v.is_null() {
+                    return Err(E_POINTER.into());
+                }
+                let picture: IDCompositionVisual2 = IUnknown::from_raw(v).cast()?;
+                let (holder, clip) = (self.dev.CreateVisual()?, self.dev.CreateRectangleClip()?);
+                holder.SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT)?;
+                holder.SetClip(&clip)?;
+                holder.AddVisual(&picture, false, None)?;
+                // So that the first `set` sets all of it.
+                let now = Picture { id: p.id, whole: rect(0.0, 0.0, p.whole.w, p.whole.h), at: Rect::default(), corners: [-1.0; 4] };
+                Ok(Shot { now, thumb, picture, holder, clip })
+            })();
+            made.inspect_err(|_| drop_all(&[thumb]))
         }
     }
 }
 
-impl Cut {
-    /// Take on this form. Nothing is to be seen of it before `Kit::commit`, and what goes is only let go of after that.
-    pub fn draw(&mut self, kit: &Kit, d: &Drawing) -> Result<Vec<isize>> {
-        let mut gone = vec![];
-        let edge = (d.at, d.radii, d.ink);
-        let inked = self.edge.is_none_or(|e| e.2 != d.ink);
+impl Shot {
+    fn set(&mut self, p: &Picture) -> Result<()> {
+        if self.now == *p {
+            return Ok(());
+        }
         unsafe {
-            if self.edge != Some(edge) {
-                self.edges.RemoveAllVisuals()?;
-                kit.sides(&self.edges, d.at, d.radii, &d.ink)?;
-                self.edge = Some(edge);
+            if (self.now.whole.w, self.now.whole.h) != (p.whole.w, p.whole.h) {
+                DwmUpdateThumbnailProperties(self.thumb, &whole(p))?;
             }
-            for which in 0..4 {
-                let want = d.corners.iter().find(|c| c.which == which);
-                if !inked && want == self.shown.get(&which).map(|s| &s.0) {
+            self.holder.SetTransform2(&Matrix3x2::translation(p.at.x, p.at.y))?;
+            self.picture.SetOffsetX2(p.whole.x - p.at.x)?;
+            self.picture.SetOffsetY2(p.whole.y - p.at.y)?;
+        }
+        if (self.now.at.w, self.now.at.h, self.now.corners) != (p.at.w, p.at.h, p.corners) {
+            shape(&self.clip, p.at.w, p.at.h, p.corners)?;
+        }
+        self.now = *p;
+        Ok(())
+    }
+}
+impl Page {
+    fn thumbs(&self) -> impl Iterator<Item = isize> + '_ {
+        self.behind.iter().chain(&self.own).map(|s| s.thumb)
+    }
+}
+
+impl Cut {
+    /// Take on this form. Nothing is to be seen of it before `Kit::commit`. The pictures that come back are to be let go of
+    /// after that.
+    pub fn draw(&mut self, kit: &Kit, d: Drawing) -> Result<Vec<isize>> {
+        let mut gone = vec![];
+        let was = self.drawn.take();
+        if was.as_ref() == Some(&d) {
+            self.drawn = was;
+            return Ok(gone);
+        }
+        let inked = was.as_ref().is_none_or(|w| w.ink != d.ink);
+        unsafe {
+            if inked {
+                self.fills = [(d.ink.ring > 0.0).then(|| kit.fill(d.ink.glass)).transpose()?, d.ink.line.map(|l| kit.fill(l)).transpose()?];
+            }
+            if inked || was.is_none_or(|w| (w.at, w.radii) != (d.at, d.radii)) {
+                self.edges.RemoveAllVisuals()?;
+                kit.sides(&self.edges, &self.fills, &d)?;
+            }
+            for (which, page) in self.pages.iter_mut().enumerate() {
+                let Some(c) = d.corners.iter().find(|c| c.which == which) else {
+                    if let Some(old) = page.take() {
+                        self.root.RemoveVisual(&old.visual)?;
+                        gone.extend(old.thumbs());
+                    }
                     continue;
+                };
+                let fresh = page.is_none();
+                let p = match page {
+                    Some(p) => p,
+                    None => page.insert(kit.page(&self.veil)?),
+                };
+                if p.at != c.at {
+                    p.visual.SetTransform2(&Matrix3x2::translation(c.at.x, c.at.y))?;
                 }
-                let page = want.map(|c| kit.page(self.win, c, &d.ink)).transpose();
-                if let Some((_, old)) = self.shown.remove(&which) {
-                    self.root.RemoveVisual(&old.visual)?;
-                    gone.extend(old.ids);
+                if p.at.w != c.at.w {
+                    shape(&p.clip, c.at.w, c.at.h, [0.0; 4])?;
                 }
-                if let (Some(c), Ok(Some(p))) = (want, page) {
+                if inked || p.at.w != c.at.w {
+                    kit.inks(&p.floors, which, c.at.w, &d.ink)?;
+                }
+                p.at = c.at;
+                let on_page = |q: &Picture| Picture { whole: q.whole.offset(-c.at.x, -c.at.y), at: q.at.offset(-c.at.x, -c.at.y), ..*q };
+                if let Some((own, behind)) = c.pictures.split_last() {
+                    let behind: Vec<Picture> = behind.iter().map(on_page).collect();
+                    kit.shots(self.win, &p.floors[0], &mut p.behind, &behind, &mut gone)?;
+                    let (own, b) = (on_page(own), d.ink.border);
+                    let own = Picture { at: rect(own.at.x + b, own.at.y + b, own.at.w - 2.0 * b, own.at.h - 2.0 * b), corners: own.corners.map(|r| (r - b).max(0.0)), ..own };
+                    kit.shots(self.win, &p.floors[2], &mut p.own, &[own], &mut gone)?;
+                }
+                if fresh {
                     self.root.AddVisual(&p.visual, false, None)?;
-                    self.shown.insert(which, (c.clone(), p));
                 }
             }
         }
+        self.drawn = Some(d);
         Ok(gone)
     }
-    /// Come in, or go at once.
-    pub fn show(&self, kit: &Kit, on: bool, time: Duration) -> Result<()> {
-        unsafe {
-            if !on || time.is_zero() {
-                return self.veil.SetOpacity2(if on { 1.0 } else { 0.0 });
-            }
+    /// Open the corners from how Windows cuts them itself, with a radius of `least`. It begins with the next
+    /// `Kit::commit`.
+    pub fn open(&self, kit: &Kit, least: f32, time: Duration) -> Result<()> {
+        let s = time.as_secs_f64();
+        // Fast at first and slower later.
+        let way = |from: f32, to: f32| unsafe {
             let a = kit.dev.CreateAnimation()?;
-            let s = time.as_secs_f64();
-            // Fast at first and slower later.
-            a.AddCubic(0.0, 0.0, (2.0 / s) as f32, (-1.0 / (s * s)) as f32, 0.0)?;
-            a.End(s, 1.0)?;
-            self.veil.SetOpacity(&a)
+            a.AddCubic(0.0, from, (2.0 * f64::from(to - from) / s) as f32, (-f64::from(to - from) / (s * s)) as f32, 0.0)?;
+            a.End(s, to)?;
+            Ok::<_, Error>(a)
+        };
+        unsafe {
+            self.veil.SetOpacity(&way(0.0, 1.0)?)?;
+            for shot in self.pages.iter().flatten().flat_map(|p| &p.own) {
+                let [a, b, c, d] = shot.now.corners.map(|r| way(least.min(r), r));
+                let (a, b, c, d) = (a?, b?, c?, d?);
+                shot.clip.SetTopLeftRadiusX(&a)?;
+                shot.clip.SetTopLeftRadiusY(&a)?;
+                shot.clip.SetTopRightRadiusX(&b)?;
+                shot.clip.SetTopRightRadiusY(&b)?;
+                shot.clip.SetBottomLeftRadiusX(&c)?;
+                shot.clip.SetBottomLeftRadiusY(&c)?;
+                shot.clip.SetBottomRightRadiusX(&d)?;
+                shot.clip.SetBottomRightRadiusY(&d)?;
+            }
         }
+        Ok(())
     }
 }
 impl Drop for Cut {
     fn drop(&mut self) {
-        self.shown.values().for_each(|(_, p)| drop_all(&p.ids));
+        self.pages.iter().flatten().for_each(|p| drop_all(&p.thumbs().collect::<Vec<_>>()));
     }
 }
+/// All of a window, as large as it is.
+fn whole(p: &Picture) -> DWM_THUMBNAIL_PROPERTIES {
+    const ENABLE_3D: u32 = 0x400_0000;
+    let all = RECT { left: 0, top: 0, right: p.whole.w as i32, bottom: p.whole.h as i32 };
+    DWM_THUMBNAIL_PROPERTIES {
+        dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
+        rcDestination: all,
+        rcSource: all,
+        opacity: 255,
+        fVisible: true.into(),
+        ..Default::default()
+    }
+}
+fn shape(c: &IDCompositionRectangleClip, w: f32, h: f32, radii: [f32; 4]) -> Result<()> {
+    unsafe {
+        c.SetLeft2(0.0)?;
+        c.SetTop2(0.0)?;
+        c.SetRight2(w)?;
+        c.SetBottom2(h)?;
+        c.SetTopLeftRadiusX2(radii[0])?;
+        c.SetTopLeftRadiusY2(radii[0])?;
+        c.SetTopRightRadiusX2(radii[1])?;
+        c.SetTopRightRadiusY2(radii[1])?;
+        c.SetBottomLeftRadiusX2(radii[2])?;
+        c.SetBottomLeftRadiusY2(radii[2])?;
+        c.SetBottomRightRadiusX2(radii[3])?;
+        c.SetBottomRightRadiusY2(radii[3])
+    }
+}
+/// How large the surface is that something of one colour is stretched from.
+const FILL: f32 = 8.0;
+
 /// Let go of pictures that are no longer shown.
 pub fn drop_all(ids: &[isize]) {
     for id in ids {

@@ -576,6 +576,10 @@ pub fn lying() -> Vec<Lying> {
     let own = unsafe { GetCurrentProcessId() };
     all().into_iter().filter_map(|h| lies(h, own)).collect()
 }
+/// The same for one of them, if it still can be seen.
+pub fn lying_one(h: isize) -> Option<Lying> {
+    lies(hwnd(h), unsafe { GetCurrentProcessId() })
+}
 fn lies(h: HWND, own: u32) -> Option<Lying> {
     unsafe {
         if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || pid(h) == own || cloaked(h) {

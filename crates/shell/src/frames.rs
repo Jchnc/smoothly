@@ -16,7 +16,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -63,13 +63,12 @@ fn wanted() -> Option<Style> {
     *WANTED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// So long after the last change around it everything is looked at again.
-const SOON: Duration = Duration::from_millis(16);
-/// A window that moves is left alone until it has been still for so long.
-const STILL: Duration = Duration::from_millis(90);
-/// One that has another size is still being moved there by Windows.
-const GROWN: Duration = Duration::from_millis(260);
-const COME: Duration = Duration::from_millis(140);
+/// Windows has the ones it opens, maximises or snaps fly to where they go, and nobody can fly along. The corners come when
+/// one has arrived.
+const FLIGHT: Duration = Duration::from_millis(230);
+const OPEN: Duration = Duration::from_millis(180);
+/// All windows are looked at no more often than this, except for what the user has just done.
+const PAUSE: Duration = Duration::from_millis(12);
 /// Not everything is told, least of all by programs with more rights than ours.
 const LOOK: Duration = Duration::from_millis(1000);
 /// So often it may go wrong before it is given up.
@@ -77,14 +76,25 @@ const WRONGS: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq)]
 enum News {
-    /// Something is somewhere else, or no longer there.
+    /// Something is there, gone, or in another order.
     Around,
+    /// Another one is in front.
+    Front,
     Moved(isize),
     Gone(isize),
-    /// Somebody has taken hold of it, or let go.
+    /// The user has taken hold of a window, or let go.
     Held(isize, bool),
 }
+/// Ours over the window of somebody else, as far as it takes to have it follow.
+#[derive(Clone, Copy)]
+struct Follow {
+    win: isize,
+    /// From the other one to ours, and how large the other one was.
+    off: (i32, i32),
+    size: (i32, i32),
+}
 thread_local! {
+    static FOLLOWS: RefCell<HashMap<isize, Follow>> = RefCell::new(HashMap::new());
     static NEWS: RefCell<Vec<News>> = const { RefCell::new(vec![]) };
 }
 
@@ -98,11 +108,18 @@ unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, chi
     if order && h != desktop || !order && ev != EVENT_OBJECT_DESTROY && unsafe { GetAncestor(h, GA_ROOT) } != h {
         return;
     }
+    match ev {
+        EVENT_OBJECT_LOCATIONCHANGE => follow(h, false),
+        EVENT_SYSTEM_FOREGROUND => follow(h, true),
+        EVENT_OBJECT_REORDER => follow(unsafe { GetForegroundWindow() }, true),
+        _ => {}
+    }
     let what = match ev {
         EVENT_OBJECT_LOCATIONCHANGE => News::Moved(id(h)),
         EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY | EVENT_OBJECT_CLOAKED | EVENT_SYSTEM_MINIMIZESTART => News::Gone(id(h)),
         EVENT_SYSTEM_MOVESIZESTART => News::Held(id(h), true),
         EVENT_SYSTEM_MOVESIZEEND => News::Held(id(h), false),
+        EVENT_SYSTEM_FOREGROUND => News::Front,
         _ => News::Around,
     };
     NEWS.with_borrow_mut(|n| {
@@ -110,6 +127,21 @@ unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, chi
             n.push(what);
         }
     });
+}
+
+/// Go along with a window that has moved, or that has come to the front. It is done here, before anything is worked out: the
+/// screen is drawn at any moment, and until then ours is seen where the other one no longer is.
+fn follow(h: HWND, order: bool) {
+    let Some(f) = FOLLOWS.with_borrow(|f| f.get(&id(h)).copied()) else { return };
+    unsafe {
+        let mut r = RECT::default();
+        if order {
+            above(hwnd(f.win), h, None);
+        } else if GetWindowRect(h, &mut r).is_ok() && (r.right - r.left, r.bottom - r.top) == f.size {
+            let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW | SWP_NOSENDCHANGING | SWP_NOZORDER | SWP_NOSIZE;
+            let _ = SetWindowPos(hwnd(f.win), None, r.left + f.off.0, r.top + f.off.1, 0, 0, flags);
+        }
+    }
 }
 
 struct Hooks(Vec<HWINEVENTHOOK>);
@@ -127,26 +159,34 @@ impl Drop for Hooks {
     }
 }
 
-/// One window of somebody else, and ours over it.
+/// One window of somebody else, and ours over it. It stays for as long as the other one is there, and goes wherever that
+/// goes.
 struct Cover {
     win: isize,
     cut: Cut,
-    /// Where the other one was when this was drawn.
-    at: Rect,
-    placed: Rect,
+    pose: Pose,
     seen: bool,
-    /// Not before then, as it is still on its way.
+    /// Not before then, as the other one is still flying.
     from: Instant,
-    held: bool,
+}
+impl Cover {
+    fn hide(&mut self) {
+        if std::mem::take(&mut self.seen) {
+            let _ = unsafe { ShowWindow(hwnd(self.win), SW_HIDE) };
+        }
+    }
 }
 impl Drop for Cover {
     fn drop(&mut self) {
+        FOLLOWS.with_borrow_mut(|f| f.retain(|_, f| f.win != self.win));
         let _ = unsafe { DestroyWindow(hwnd(self.win)) };
     }
 }
 
 fn run() {
     THREAD.store(unsafe { GetCurrentThreadId() }, Relaxed);
+    // It has next to nothing to do, but that at once: a corner that comes too late is seen.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     // From here on there is a queue for what is posted.
     let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE) };
     let mut wrongs = 0;
@@ -173,7 +213,7 @@ fn run() {
 
 /// Until nobody wants it any more, or something is wrong with the graphics.
 fn work(style: Style) -> Result<()> {
-    let mut w = Work { kit: Kit::new()?, style, covers: HashMap::new(), threads: HashMap::new(), seen: vec![] };
+    let mut w = Work { kit: Kit::new()?, style, covers: HashMap::new(), threads: HashMap::new(), seen: vec![], held: None, looked: None, known: vec![] };
     let _hooks = Hooks::new(
         &[
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
@@ -206,8 +246,16 @@ fn work(style: Style) -> Result<()> {
         }
         let now = Instant::now();
         let news = NEWS.with_borrow_mut(std::mem::take);
-        if !news.is_empty() && w.hear(&news, now)? {
-            due = due.min(now + SOON);
+        let mut again = false;
+        if !news.is_empty() {
+            let (all, one) = w.hear(&news);
+            again = one;
+            if all {
+                due = due.min(w.looked.map_or(now, |l| now.max(l + PAUSE)));
+            }
+            if news.contains(&News::Front) {
+                due = now;
+            }
         }
         if now >= look {
             look = now + LOOK;
@@ -215,8 +263,8 @@ fn work(style: Style) -> Result<()> {
                 return Err(DXGI_ERROR_DEVICE_REMOVED.into());
             }
             // Whoever lets go is not always heard.
-            if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } >= 0 && w.covers.values().any(|c| c.held) {
-                w.covers.values_mut().for_each(|c| c.held = false);
+            if w.held.is_some() && unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } >= 0 {
+                w.held = None;
                 due = now;
             }
             if wins::lying() != w.seen {
@@ -224,7 +272,14 @@ fn work(style: Style) -> Result<()> {
             }
         }
         if now >= due {
-            due = w.sync(now)?.unwrap_or(now + Duration::from_secs(3600));
+            w.look();
+            again = true;
+            due = now + Duration::from_secs(3600);
+        }
+        if again {
+            if let Some(next) = w.arrange(now)? {
+                due = due.min(next);
+            }
         }
     }
 }
@@ -236,53 +291,63 @@ struct Work {
     covers: HashMap<isize, Cover>,
     /// Places are told for everything that moves, so only the threads are listened to that have a window here.
     threads: HashMap<u32, Hooks>,
+    /// What there is, from the front to the back.
     seen: Vec<Lying>,
+    /// The window the user has hold of. Nothing can go along with it without being late at times, so it has the corners
+    /// that Windows gives it, and they open again when it is let go.
+    held: Option<isize>,
+    looked: Option<Instant>,
+    /// Those that were there the last time but one.
+    known: Vec<isize>,
 }
 impl Work {
-    /// Whether anything has to be looked at again.
-    fn hear(&mut self, news: &[News], now: Instant) -> Result<bool> {
-        let (mut again, mut hidden) = (false, false);
+    /// Take in what has happened. Says whether all windows have to be looked at, and whether anything known has changed.
+    fn hear(&mut self, news: &[News]) -> (bool, bool) {
+        let (mut all, mut one) = (false, false);
         for n in news {
-            let of = match n {
-                News::Around => None,
-                News::Moved(h) | News::Gone(h) | News::Held(h, _) => Some(*h),
-            };
-            let Some(c) = of.and_then(|h| self.covers.get_mut(&h)) else {
-                // What moves without being cut may still be seen behind one that is.
-                again |= !matches!(n, News::Moved(h) | News::Gone(h) if !self.seen.iter().any(|w| w.hwnd == *h));
-                continue;
-            };
-            let mut hide = false;
             match n {
-                News::Moved(h) => {
-                    let Some(at) = wins::place(*h) else { continue };
-                    if at == c.at {
-                        continue;
+                News::Around | News::Front => all = true,
+                News::Held(h, on) => {
+                    // At once: it is about to move.
+                    if let Some(c) = self.covers.get_mut(h).filter(|_| *on) {
+                        c.hide();
                     }
-                    let grown = (at.w, at.h) != (c.at.w, c.at.h) && !c.held;
-                    c.from = c.from.max(now + if grown { GROWN } else { STILL });
-                    c.at = at;
-                    hide = true;
+                    self.held = on.then_some(*h);
+                    all = true;
                 }
-                News::Gone(_) => (c.from, hide) = (now + GROWN, true),
-                News::Held(_, on) => c.held = *on,
-                News::Around => {}
-            }
-            again = true;
-            if hide && c.seen {
-                c.seen = false;
-                c.cut.show(&self.kit, false, Duration::ZERO)?;
-                hidden = true;
+                News::Gone(h) => {
+                    if let Some(c) = self.covers.get_mut(h) {
+                        c.hide();
+                    }
+                    all |= self.seen.iter().any(|w| w.hwnd == *h);
+                }
+                News::Moved(h) => {
+                    let Some(w) = self.seen.iter_mut().find(|w| w.hwnd == *h) else { continue };
+                    match wins::lying_one(*h) {
+                        Some(now) if now == *w => {}
+                        Some(now) => {
+                            *w = now;
+                            one = true;
+                        }
+                        None => all = true,
+                    }
+                }
             }
         }
-        if hidden {
-            self.kit.commit()?;
-        }
-        Ok(again)
+        (all, one)
     }
-    /// Make everything as it should be now. Comes back with when to look again.
-    fn sync(&mut self, now: Instant) -> Result<Option<Instant>> {
+    fn look(&mut self) {
+        let first = self.looked.is_none();
         let all = wins::lying();
+        self.looked = Some(Instant::now());
+        self.covers.retain(|h, _| all.iter().any(|w| w.hwnd == *h && w.plain));
+        self.listen(&all);
+        // Those that were there before stand where they are.
+        self.known = if first { all.iter().map(|w| w.hwnd).collect() } else { self.seen.iter().map(|w| w.hwnd).collect() };
+        self.seen = all;
+    }
+    /// Have all corners be where they belong now. Comes back with when to do that again.
+    fn arrange(&mut self, now: Instant) -> Result<Option<Instant>> {
         let style = self.style;
         let screens = monitors();
         let front = id(unsafe { GetForegroundWindow() });
@@ -298,49 +363,47 @@ impl Work {
             let shape = w.plain.then(|| frames::shape(w.at, pose(w), style.radius * k, (style.ring * k).round(), (8.0 * k / style.size).round()));
             Pane { id: w.hwnd, at: w.at, shape }
         };
-        let panes: Vec<Pane> = all.iter().map(pane).collect();
-        self.covers.retain(|h, _| all.iter().any(|w| w.hwnd == *h && w.plain));
-        self.listen(&all);
+        let panes: Vec<Pane> = self.seen.iter().map(pane).collect();
         let desktop = wins::desktop().and_then(|d| Some((d, wins::whole(d)?)));
         let mut next: Option<Instant> = None;
-        let mut gone = vec![];
-        for (i, w) in all.iter().enumerate() {
+        let (mut gone, mut lost, mut come) = (vec![], vec![], vec![]);
+        for (i, w) in self.seen.iter().enumerate() {
             let Some(shape) = panes[i].shape else { continue };
-            let patches = frames::patches(&panes, i);
-            if patches.is_empty() && shape.ring == 0.0 {
-                self.covers.remove(&w.hwnd);
-                continue;
-            }
+            let is = pose(w);
             if !self.covers.contains_key(&w.hwnd) {
                 let win = window()?;
                 let cut = self.kit.cut(win).inspect_err(|_| drop(unsafe { DestroyWindow(hwnd(win)) }))?;
-                // One that was there before does not have to wait.
-                let from = if self.seen.iter().any(|s| s.hwnd == w.hwnd) || self.seen.is_empty() { now } else { now + GROWN };
-                self.covers.insert(w.hwnd, Cover { win, cut, at: w.at, placed: Rect::default(), seen: false, from, held: false });
+                let from = if self.known.contains(&w.hwnd) { now } else { now + FLIGHT };
+                self.covers.insert(w.hwnd, Cover { win, cut, pose: is, seen: false, from });
             }
             let Some(c) = self.covers.get_mut(&w.hwnd) else { continue };
-            if c.at != w.at {
-                c.at = w.at;
-                c.from = c.from.max(now + STILL);
-            }
-            if c.held || now < c.from {
-                if c.seen {
-                    c.seen = false;
-                    c.cut.show(&self.kit, false, Duration::ZERO)?;
-                }
-                if !c.held {
-                    next = Some(next.map_or(c.from, |n| n.min(c.from)));
-                }
+            let held = self.held == Some(w.hwnd);
+            let changed = std::mem::replace(&mut c.pose, is) != is;
+            let least = 8.0 * scale(w) / style.size;
+            if held {
+                c.from = now;
+                c.hide();
                 continue;
+            }
+            if changed {
+                c.from = now + FLIGHT;
+                c.hide();
+            }
+            if now < c.from {
+                next = Some(next.map_or(c.from, |n| n.min(c.from)));
             }
             let k = scale(w);
             let outer = frames::grown(w.at, shape.ring);
+            // First of all, as this is what is seen when it is late.
+            if c.seen {
+                put(c, w, outer);
+            }
             let here = |r: Rect| rect(r.x - outer.x, r.y - outer.y, r.w, r.h);
             let picture = |id: isize, at: Rect, corners| {
                 // The edges nobody sees belong to the picture as well.
                 Picture { id, whole: here(wins::whole(id).unwrap_or(at)), at: here(at), corners }
             };
-            let corners = patches
+            let corners = frames::patches(&panes, i)
                 .into_iter()
                 .map(|p| {
                     let back = desktop.filter(|_| p.desktop).map(|(id, at)| picture(id, at, [0.0; 4]));
@@ -349,8 +412,7 @@ impl Work {
                     Corner { which: p.corner, at: here(p.at), pictures: back.into_iter().chain(behind).chain([own]).collect() }
                 })
                 .collect();
-            let full = pose(w) == Pose::Full;
-            let line = if w.hwnd == front { style.front } else { style.line }.filter(|_| !full);
+            let line = if w.hwnd == front { style.front } else { style.line }.filter(|_| is != Pose::Full);
             let ink = Ink {
                 ring: shape.ring,
                 glass: style.glass,
@@ -359,16 +421,35 @@ impl Work {
                 border: if w.maximised { 0.0 } else { w.border as f32 },
                 shadow: (!w.maximised).then_some(Shadow { scale: k / style.size, dark: w.dark, front: w.hwnd == front }),
             };
-            gone.extend(c.cut.draw(&self.kit, &Drawing { at: here(w.at), radii: shape.corners, corners, ink })?);
-            put(c, w, outer);
-            if !c.seen {
-                c.seen = true;
-                c.cut.show(&self.kit, true, COME)?;
+            match c.cut.draw(&self.kit, Drawing { at: here(w.at), radii: shape.corners, corners, ink }) {
+                Ok(old) => gone.extend(old),
+                // Windows come to an end at any time, also while they are being looked at.
+                Err(_) => {
+                    lost.push(w.hwnd);
+                    continue;
+                }
+            }
+            if !c.seen && now >= c.from {
+                c.cut.open(&self.kit, least, OPEN)?;
+                come.push(i);
             }
         }
         self.kit.commit()?;
         corners::drop_all(&gone);
-        self.seen = all;
+        for i in come {
+            let (w, ring) = (&self.seen[i], panes[i].shape.map_or(0.0, |s| s.ring));
+            if let Some(c) = self.covers.get_mut(&w.hwnd) {
+                c.seen = true;
+                put(c, w, frames::grown(w.at, ring));
+            }
+        }
+        if !lost.is_empty() {
+            lost.iter().for_each(|h| drop(self.covers.remove(h)));
+            if !self.kit.valid() {
+                return Err(DXGI_ERROR_DEVICE_REMOVED.into());
+            }
+            next = Some(now + FLIGHT);
+        }
         Ok(next)
     }
     fn listen(&mut self, all: &[Lying]) {
@@ -383,31 +464,42 @@ impl Work {
 
 /// Bring ours to where the other one is, directly over it.
 fn put(c: &mut Cover, w: &Lying, at: Rect) {
+    if let Some(r) = wins::whole(w.hwnd) {
+        let f = Follow { win: c.win, off: ((at.x - r.x) as i32, (at.y - r.y) as i32), size: (r.w as i32, r.h as i32) };
+        FOLLOWS.with_borrow_mut(|all| all.insert(w.hwnd, f));
+    }
+    // It may have gone along already, so where it was put last says nothing.
+    let here = wins::whole(c.win) == Some(at) && unsafe { IsWindowVisible(hwnd(c.win)) }.as_bool();
+    above(hwnd(c.win), hwnd(w.hwnd), (!here).then_some(at));
+}
+/// Put ours directly over the other one, and there if it is not yet.
+fn above(own: HWND, other: HWND, at: Option<Rect>) {
     unsafe {
-        let (own, other) = (hwnd(c.win), hwnd(w.hwnd));
-        let above = GetWindow(other, GW_HWNDPREV).ok().filter(|h| !h.is_invalid());
-        let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW | SWP_SHOWWINDOW | SWP_NOSENDCHANGING;
-        let mut after = HWND_TOP;
-        if above == Some(own) {
+        let top = |h: HWND| GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let next = GetWindow(other, GW_HWNDPREV).ok().filter(|h| !h.is_invalid());
+        let there = next == Some(own);
+        if there && at.is_none() {
+            return;
+        }
+        let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW | SWP_NOSENDCHANGING;
+        if there {
             flags |= SWP_NOZORDER;
-            if c.placed == at {
-                return;
-            }
-        } else {
-            let top = |h: HWND| GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
-            after = match above {
-                Some(h) if top(h) == w.topmost => h,
-                _ if w.topmost => HWND_TOPMOST,
-                // What is above it is always in front, so this is the first of the others.
-                _ => HWND_TOP,
-            };
-            if !w.topmost && top(own) {
-                let _ = SetWindowPos(own, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
         }
-        if SetWindowPos(own, Some(after), at.x as i32, at.y as i32, at.w as i32, at.h as i32, flags).is_ok() {
-            c.placed = at;
+        let at = match at {
+            Some(at) => {
+                flags |= SWP_SHOWWINDOW;
+                at
+            }
+            None => {
+                flags |= SWP_NOMOVE | SWP_NOSIZE;
+                Rect::default()
+            }
+        };
+        if !there && top(own) != top(other) {
+            let _ = SetWindowPos(own, Some(if top(other) { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
+        // Behind the one that is over the other one. To be the first of all is not granted to a program that is not in front.
+        let _ = SetWindowPos(own, Some(next.unwrap_or(HWND_TOP)), at.x as i32, at.y as i32, at.w as i32, at.h as i32, flags);
     }
 }
 

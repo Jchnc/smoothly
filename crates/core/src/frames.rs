@@ -71,15 +71,13 @@ pub struct Patch {
 /// No more than so many windows behind one corner. Further back there is rarely anything left to be seen.
 const DEEP: usize = 4;
 
-/// The corners of the window at `i` that can be seen. `all` goes from the front to the back.
+/// The corners of the window at `i`, also those that are covered by another one: that may be gone the next moment. `all` goes from the front to the back.
 pub fn patches(all: &[Pane], i: usize) -> Vec<Patch> {
     let Some(Pane { at, shape: Some(shape), .. }) = all.get(i).copied() else { return vec![] };
     let outer = grown(at, shape.ring);
     (0..4)
         .filter(|c| shape.corners[*c] > 0.0)
         .map(|c| (c, square(outer, c, shape.corners[c] + shape.ring)))
-        // One in front covers all of its place: what is seen in its corners is painted there, on top of it.
-        .filter(|(_, q)| !all[..i].iter().any(|w| contains(w.at, *q)))
         .map(|(corner, q)| {
             let (mut behind, mut desktop) = (vec![], true);
             for w in all[i + 1..].iter().filter(|w| overlap(w.at, q).is_some()).take(DEEP) {
@@ -145,18 +143,16 @@ mod tests {
         assert!(p.iter().all(|p| p.desktop && p.behind.len() == 1 && p.behind[0].corners[2] == 24.0));
     }
     #[test]
-    fn what_is_covered_is_not_painted() {
+    fn what_covers_the_desktop_ends_the_list() {
         let small = pane(2, rect(400.0, 300.0, 600.0, 400.0), Pose::Free);
-        let all = [pane(1, SCREEN, Pose::Full), small];
-        assert!(patches(&all, 1).is_empty());
         // In front of the large one nothing of the desktop is left.
         let p = patches(&[small, pane(1, SCREEN, Pose::Full)], 0);
         assert!(p.len() == 4 && p.iter().all(|p| !p.desktop && p.behind.len() == 1));
     }
     #[test]
-    fn a_corner_just_behind_another_is_painted_by_the_one_in_front() {
+    fn a_covered_corner_is_ready_for_when_it_is_uncovered() {
         let all = [pane(1, SCREEN, Pose::Full), pane(2, SCREEN, Pose::Full)];
-        assert!(patches(&all, 1).is_empty());
+        assert_eq!(patches(&all, 1).len(), 2);
         assert!(patches(&[], 0).is_empty() && patches(&[Pane { id: 1, at: SCREEN, shape: None }], 0).is_empty());
     }
     #[test]

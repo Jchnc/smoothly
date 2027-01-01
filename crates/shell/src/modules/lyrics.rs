@@ -208,6 +208,25 @@ pub fn sung(m: &Model) -> Option<(usize, &str)> {
     let i = core::sung(lines, moment(m))?;
     lines[i].text.lines().next().map(|t| (i, t))
 }
+/// Where the song is among its lines: the line, and whether it is sung. Otherwise nobody sings before it.
+pub fn stand(lines: &[Line], t: f64) -> (usize, bool) {
+    if let Some(i) = core::sung(lines, t) {
+        return (i, true);
+    }
+    // Several silences in a row are one.
+    let next = core::line_at(lines, t).map_or(0, |i| i + 1);
+    (next + lines[next..].iter().take_while(|l| l.text.is_empty()).count(), false)
+}
+/// That, and the lines, while something plays.
+pub fn standing(m: &Model) -> Option<(&[Line], usize, bool)> {
+    let lines = m.lyrics.lines(m).filter(|_| m.media.playing())?;
+    let (i, sung) = stand(lines, moment(m));
+    Some((lines, i, sung))
+}
+/// Which song it is.
+pub fn song(m: &Model) -> u64 {
+    m.lyrics.song.unwrap_or(0)
+}
 /// Whether there is a place for them in the panel.
 pub fn shown(m: &Model) -> bool {
     m.media.track.is_some() && (m.lyrics.asks || m.settings.lyrics.agreed && m.settings.lyrics.panel)
@@ -367,7 +386,7 @@ fn rolling<'a>(cx: Cx<'a>, page: &mut Page<'a>, y: f32, lines: &'a [Line]) -> f3
         Some(Act::Line(i)) => Some(*i),
         _ => None,
     };
-    page.roll = Some(Roll { song: l.song.unwrap_or(0), now, to, hot, picks: l.picks });
+    page.roll = Some(Roll { song: l.song.unwrap_or(0), now, to, hot, picks: l.picks, strip: None });
     at.bottom()
 }
 

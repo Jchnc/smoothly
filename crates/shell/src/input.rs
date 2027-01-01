@@ -880,6 +880,7 @@ impl App {
                     self.turn(|s| s.lyrics.panel ^= true, true);
                 }
             }
+            Act::LyricsPin => self.turn(|s| s.lyrics.pinned ^= true, true),
             Act::LyricsAgree(yes) => {
                 self.m.lyrics.asks = false;
                 if yes {
@@ -1127,6 +1128,9 @@ impl App {
             // What it takes is written right below them.
             Choice::LyricsPanel => (s.lyrics.panel, s.lyrics.agreed) = (!(s.lyrics.agreed && s.lyrics.panel), true),
             Choice::LyricsIsland => (s.lyrics.island, s.lyrics.agreed) = (!(s.lyrics.agreed && s.lyrics.island), true),
+            Choice::LyricsPinned => (s.lyrics.pinned, s.lyrics.agreed) = (!(s.lyrics.agreed && s.lyrics.pinned), true),
+            Choice::LyricsNext(on) => s.lyrics.next = on,
+            Choice::LyricsPlace(p) => s.lyrics.place = p,
             Choice::HideOn => s.hide.on ^= true,
             Choice::HideScreens(w) => s.hide.screens = w,
             Choice::HideNotices => s.hide.notices ^= true,

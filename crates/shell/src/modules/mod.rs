@@ -23,6 +23,7 @@ pub mod switcher;
 pub mod timer;
 pub mod tools;
 pub mod tray;
+pub mod verse;
 
 use crate::act::{Act, Panel, Tab};
 use crate::icon::Icon;
@@ -99,6 +100,8 @@ pub struct Model {
     pub apps: apps::Apps,
     pub media: media::Media,
     pub lyrics: lyrics::Lyrics,
+    /// The screen that shows them on a strip of their own, if they are to be seen there.
+    pub verse: Option<isize>,
     pub timer: timer::Timer,
     pub performance: performance::Performance,
     pub ai: ai::Ai,
@@ -141,6 +144,7 @@ impl Model {
             apps: Default::default(),
             media: Default::default(),
             lyrics: Default::default(),
+            verse: None,
             timer: Default::default(),
             performance: Default::default(),
             ai: Default::default(),

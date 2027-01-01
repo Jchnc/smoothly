@@ -531,7 +531,7 @@ impl Default for Cover {
 
 /// The words of what plays. To find them, title, artist and length are sent to LRCLIB, so nothing of it is on before the
 /// user has said so.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Lyrics {
     /// The user knows what is sent, and to whom.
@@ -540,8 +540,29 @@ pub struct Lyrics {
     pub panel: bool,
     /// The line that is sung, in place of the title.
     pub island: bool,
+    /// On a strip of glass of their own that is there as long as somebody sings.
+    pub pinned: bool,
+    /// That shows the next line, too.
+    pub next: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub place: Perch,
     /// So many seconds later than they say, or earlier.
     pub later: f32,
+}
+impl Default for Lyrics {
+    fn default() -> Self {
+        Lyrics { agreed: false, panel: false, island: false, pinned: false, next: true, place: Perch::Island, later: 0.0 }
+    }
+}
+/// Where the strip with the lyrics is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Perch {
+    /// Beside the island of the music.
+    #[default]
+    Island,
+    /// In the middle of the upper edge.
+    Top,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

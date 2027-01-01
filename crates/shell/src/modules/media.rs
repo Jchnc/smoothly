@@ -88,6 +88,17 @@ pub fn panel(cx: Cx) -> Page {
         });
         page.glide("lyrics");
     }
+    if let Some(pinned) = (there && sings && cx.m.settings.lyrics.agreed).then_some(cx.m.settings.lyrics.pinned) {
+        page.part(rect(page.w - 114.0, 10.0, 32.0, 32.0), ("pin", pinned), move |ui| {
+            let (a, r) = (ui.area(), ui.t.r.card.min(16.0));
+            if pinned {
+                ui.p.fill(a, r, ui.t.accent);
+            }
+            ui.icon(Icon::Pin, a, 18.0, if pinned { ui.t.on_accent } else { ui.t.text });
+            ui.zone(a, r, Act::LyricsPin, if pinned { t("Soltar la letra", "Unpin the lyrics") } else { t("Fijar la letra", "Pin the lyrics") });
+        });
+        page.glide("pin");
+    }
     // The words of the song need the room more than its cover.
     let (side, play) = if sings { (88.0, 36.0) } else { (128.0, 44.0) };
     let card = rect(10.0, y, 328.0, side + 12.0);

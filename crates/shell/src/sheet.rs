@@ -329,7 +329,8 @@ impl Sheet {
                 }
             }
             if part.line.is_some() && (resized || s.look.is_none()) {
-                s.layer.visual.SetCenterPoint(v3(EDGE, to.h / 2.0 + EDGE))?;
+                let middle = if page.roll.is_some_and(|r| r.strip.is_some()) { to.w / 2.0 } else { 0.0 };
+                s.layer.visual.SetCenterPoint(v3(middle + EDGE, to.h / 2.0 + EDGE))?;
             }
             let turned = part.turn - std::mem::replace(&mut s.turn, part.turn);
             if turned != 0 && !self.motion.reduced {
@@ -453,7 +454,9 @@ impl Sheet {
         for s in self.slots.iter_mut() {
             let Some((light, size)) = s.line.map(|l| r.look(l, free)) else { continue };
             let had = s.look.replace((light, size)).filter(|_| !fresh);
-            if had.is_none_or(|h| h.0 != light) {
+            if had.is_none_or(|h| h.0 != light) && r.breathes(s.line) && !self.motion.reduced {
+                play::breathe(&s.layer.visual.cast()?)?;
+            } else if had.is_none_or(|h| h.0 != light) {
                 fade(&s.layer.visual, None, light, if had.is_some() && lively { LIT } else { Duration::ZERO }, Duration::ZERO)?;
             }
             if had.is_none_or(|h| h.1 != size) {

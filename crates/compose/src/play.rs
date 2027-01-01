@@ -96,6 +96,18 @@ pub fn beat(v: &Visual, size: f32) -> Result<()> {
     a.SetDuration(span(TIME))?;
     [h!("Scale.X"), h!("Scale.Y")].into_iter().try_for_each(|n| v.StartAnimation(n, &a))
 }
+/// Get darker and brighter again, slowly and for ever.
+pub fn breathe(v: &Visual) -> Result<()> {
+    let c = v.Compositor()?;
+    let soft = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.45, Y: 0.0 }, Vector2 { X: 0.55, Y: 1.0 })?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, 0.35)?;
+    a.InsertKeyFrameWithEasingFunction(0.5, 1.0, &soft)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, 0.35, &soft)?;
+    a.SetDuration(span(Duration::from_millis(2400)))?;
+    a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+    v.StartAnimation(h!("Opacity"), &a)
+}
 /// Sink by about `down` pixels and come back up: what it stands for went away.
 pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     let Some(s) = on else { return Ok(()) };

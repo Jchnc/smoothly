@@ -1,5 +1,5 @@
 //! Everything a click can mean.
-use smoothly_core::settings::{Alerts, Align, Badge, Edge, Feel, Frame, GlassKind, Glimpse, Island, Language, Outline, Pace, Spot, Stat, Tool, Turns, Which, Work};
+use smoothly_core::settings::{Alerts, Align, Badge, Edge, Feel, Frame, GlassKind, Glimpse, Island, Language, Outline, Pace, Perch, Spot, Stat, Tool, Turns, Which, Work};
 
 /// The panels, each belonging to an island. One is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -139,6 +139,9 @@ pub enum Choice {
     CoverBattery,
     LyricsPanel,
     LyricsIsland,
+    LyricsPinned,
+    LyricsNext(bool),
+    LyricsPlace(Perch),
     HideOn,
     HideScreens(Which),
     HideNotices,
@@ -193,6 +196,8 @@ pub enum Act {
     Source,
     /// Show the words of the song, or hide them.
     Lyrics,
+    /// Let them stay in sight, or no longer.
+    LyricsPin,
     /// The user knows what that sends to whom, and wants it or not.
     LyricsAgree(bool),
     /// Look for them once more, or although it does not look like a song.

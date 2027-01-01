@@ -155,13 +155,31 @@ pub struct Roll {
     pub hot: Option<usize>,
     /// Changes when the user picks a line, and then they follow again at once.
     pub picks: u32,
+    /// Only one is to be seen, in the middle, and maybe the next one small.
+    pub strip: Option<Option<usize>>,
 }
 impl Roll {
     /// The lines are painted as large as the one that counts, and all others are shown smaller.
     pub const REST: f32 = 1.0 / 1.14;
+    /// The one that comes next on a strip.
+    pub const NEXT: f32 = 0.8;
+    /// On a strip the sign for silence moves as long as it is there.
+    pub fn breathes(&self, line: Option<usize>) -> bool {
+        self.strip.is_some() && line.is_some() && line == self.now && line.is_some_and(crate::modules::verse::silent)
+    }
     /// How bright a line is, and how large. `free`: the user looks around in them.
     pub fn look(&self, line: usize, free: bool) -> (f32, f32) {
         let now = self.now == Some(line);
+        if let Some(next) = self.strip {
+            let light = if now {
+                1.0
+            } else if next == Some(line) {
+                0.62
+            } else {
+                0.0
+            };
+            return (light, if now { 1.0 } else { Self::NEXT });
+        }
         let light = match self.now {
             _ if now || self.hot == Some(line) => 1.0,
             Some(n) if line < n && !free => 0.38,

@@ -134,8 +134,9 @@ program that looks for Wi-Fi networks. Smoothly uses it for nothing else, and wo
   *Settings → Islands*. Turn the wheel over it to change to the next one.
 - The wheel over the music, or over its panel, changes the volume of the whole PC, or only of the app that plays: *Settings → Music*.
   Ctrl does the other one. Windows knows apps and not tabs, so a video in a browser takes the whole browser with it.
-- The button with the lines, in the panel of the music, shows the lyrics. *Settings → Music* puts them on the
-  island, too, and moves them earlier or later. A version that lasts longer than the song gets its words without the times.
+- The button with the lines, in the panel of the music, shows the lyrics. The pin beside it keeps the
+  line being sung in sight on a small strip that makes way for the pointer. *Settings → Music* puts them on the island,
+  too, and moves them earlier or later. A version that lasts longer than the song gets its words without the times.
 - With SteelSeries Sonar the volume is that of your headphones, and not of the output Sonar puts in front of them. If it
   picks the wrong one, choose it in the same place.
 - Turn the wheel over the calendar to go through the months.

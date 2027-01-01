@@ -359,6 +359,12 @@ pub fn above(bar: &Bar, x: f32, size: (f32, f32)) -> Rect {
     let left = (x - w / 2.0).min(r - w).min(screen.1 - w).max(l).max(room.gap);
     room.stand(rect(left.round(), room.top() - room.gap - h, w, h))
 }
+/// The same for what stands so near to that place by itself, without regard to where the bar ends.
+pub fn panel_at(bar: &Bar, x: f32, size: (f32, f32)) -> Rect {
+    let (room, (w, h)) = (&bar.room, bar.room.dock.edge.turn(size));
+    let left = (x - w / 2.0).min(room.turned().0 - room.gap - w).max(room.gap);
+    room.stand(rect(left, room.top() - room.gap - h, w, h))
+}
 /// The middle of something along the edge.
 pub fn along(room: &Room, r: Rect) -> f32 {
     room.flat(r).cx()

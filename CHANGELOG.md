@@ -5,6 +5,11 @@ a patch version fixes or refines what is there. The section of a version is also
 
 ## [Unreleased]
 
+### Added
+
+- Pinned lyrics: the line being sung on a small strip of glass by the music, or at the top of the screen. It fades when the
+  pointer comes near and lets clicks through. Pin it in the music panel or in *Settings → Music*.
+
 ### Fixed
 
 - With several monitors, islands, position and brightness could end up on the wrong one after restarting the PC.

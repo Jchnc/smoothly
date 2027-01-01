@@ -71,6 +71,8 @@ pub enum Tick {
     Join,
     /// See whether the pointer is near a bar that hides.
     Hide,
+    /// See whether the pointer is near the lyrics.
+    Verse,
     /// See what the keyboard types. Not every change is told.
     Typing,
     /// Look for networks while the list of them is open.
@@ -539,6 +541,7 @@ impl App {
         let on = |p: &Option<(isize, Panel)>| p.map(|p| p.1);
         (self.m.panel, self.m.panel_on) = (on(&self.shown.panel), self.shown.panel.map(|p| p.0));
         self.m.media.now = self.clock();
+        self.m.verse = self.stage_of_verse();
         self.sing();
         self.m.peek = self.shown.previews.as_ref().map(|p| p.1.clone());
         // What came out of a column makes way at once for what is opened there.
@@ -565,6 +568,9 @@ impl App {
                 carried: self.grip.as_ref().filter(|g| g.screen == id).and_then(|g| g.carried.as_ref().map(|c| (&c.0, g.island, (!g.joined).then_some(c.1)))),
             };
             failed |= s.update(v).is_err();
+        }
+        if self.m.verse.is_some() {
+            self.after(Tick::Verse, 0);
         }
         // The graphics device can be taken away at any time: a driver update, a crash, sleep.
         self.failures = if failed { self.failures + 1 } else { 0 };
@@ -1188,6 +1194,24 @@ impl App {
         let has = |x: &Screen| self.m.settings.islands(&x.m.key, x.m.primary).contains(&Island::Pill) && !self.m.rest.screens.contains(&x.m.id);
         self.visible && self.screens.iter().any(|x| !x.gone() && !x.tucked() && has(x))
     }
+    /// The screen that shows the line that is sung on a strip: the main one, or else one that has the island of the music.
+    fn stage_of_verse(&self) -> Option<isize> {
+        if !self.visible || self.game || !crate::modules::verse::wanted(&self.m) {
+            return None;
+        }
+        let free = || self.screens.iter().filter(|s| !s.gone());
+        let has = |s: &&Screen| self.m.settings.islands(&s.m.key, s.m.primary).contains(&Island::Pill);
+        let main = |s: &&Screen| s.m.primary;
+        free().find(|s| main(s) && has(s)).or_else(|| free().find(has)).or_else(|| free().find(main)).map(|s| s.m.id)
+    }
+    /// Keep the strip with the lyrics out of the way of the pointer.
+    fn look_at_verse(&mut self) {
+        let (at, motion) = (util::cursor(), self.motion);
+        let next = self.screens.iter_mut().filter_map(|s| s.look_at_verse(at, motion)).min();
+        if let Some(ms) = next.filter(|_| self.visible) {
+            self.after(Tick::Verse, ms);
+        }
+    }
     /// Find the words of what plays and go along with them, but only while somebody sees them.
     fn sing(&mut self) {
         let now = Instant::now();
@@ -1196,7 +1220,7 @@ impl App {
         let s = &self.m.settings.lyrics;
         let panel = s.panel && self.visible && self.shown.panel.is_some_and(|p| p.1 == Panel::Music);
         let island = s.island && self.m.media.playing() && self.sees_music();
-        if !s.agreed || !(panel || island) {
+        if !s.agreed || !(panel || island || self.m.verse.is_some()) {
             return self.cancel(Tick::Lyrics);
         }
         if let (Some(due), Some(track)) = (self.m.lyrics.due(), &self.m.media.track) {
@@ -1832,6 +1856,7 @@ impl App {
             Tick::Reach => self.reach(),
             Tick::Join => self.fuse(),
             Tick::Hide => self.hide(),
+            Tick::Verse => self.look_at_verse(),
             Tick::Typing => {
                 if self.tells_language() {
                     if self.visible {

@@ -161,6 +161,21 @@ const STEPS: &[Step] = &[
     ("lyrics-far", |m, _| m.settings.lyrics.later = -20.0, &[60, 130, 700]),
     ("lyrics-none", |m, _| sample::sing(m, |_| Said::Found(Words::Unknown)), &[60, 130, 700]),
     ("lyrics-plain", |m, _| sample::sing(m, |l| Said::Found(Words::Plain(l.into_iter().map(|l| l.text).collect()))), &[60, 700]),
+    (
+        "verse",
+        |m, s| {
+            sample::sing(m, |l| Said::Found(Words::Timed(l)));
+            (s.panel, m.verse) = (None, Some(1));
+            (m.settings.lyrics.pinned, m.settings.lyrics.later) = (true, 0.0);
+        },
+        &[40, 90, 160, 700],
+    ),
+    ("verse-next", |m, _| m.settings.lyrics.later = -4.5, &[40, 90, 160, 240, 700]),
+    ("verse-silence", |m, _| m.settings.lyrics.later = -9.0, &[40, 90, 160, 700]),
+    ("verse-again", |m, _| m.settings.lyrics.later = -13.5, &[40, 90, 160, 700]),
+    ("verse-one", |m, _| m.settings.lyrics.next = false, &[60, 700]),
+    ("verse-top", |m, _| (m.settings.lyrics.next, m.settings.lyrics.place) = (true, smoothly_core::settings::Perch::Top), &[60, 130, 700]),
+    ("verse-gone", |m, _| m.verse = None, &[40, 90, 160, 400]),
     ("lyrics-gone", |m, _| m.settings.lyrics = Default::default(), &[60, 130, 700]),
 ];
 

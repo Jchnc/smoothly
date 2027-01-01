@@ -11,7 +11,7 @@ use crate::ui::{Live, Page, Ui};
 use smoothly_compose::TextStyle;
 use smoothly_core::color::{rgb, Color};
 use smoothly_core::edit::TextBox;
-use smoothly_core::settings::{Alerts, Align, Badge, Dock, Edge, Feel, Frame, GlassKind, Glimpse, Island, Language, Look, Outline, Pace, Row, Settings, Spot, Stat, Tool, Turns, Which, Work};
+use smoothly_core::settings::{Alerts, Align, Badge, Dock, Edge, Feel, Frame, GlassKind, Glimpse, Island, Language, Look, Outline, Pace, Perch, Row, Settings, Spot, Stat, Tool, Turns, Which, Work};
 use smoothly_core::update::{State, Version};
 use smoothly_core::{rect, search, theme::ACCENTS, Rect};
 
@@ -428,7 +428,17 @@ fn music(m: &Model, l: &mut List) {
     l.switch(Icon::Lyrics, t("Letra en el panel", "Lyrics in the panel"), t("En el de la música, línea a línea", "In that of the music, line by line"), y.agreed && y.panel, Choice::LyricsPanel);
     let what = t("Lo que se canta, en lugar del título", "What is sung, in place of the title");
     l.switch(Icon::Bar, t("Letra en la isla", "Lyrics on the island"), what, y.agreed && y.island, Choice::LyricsIsland);
-    l.under(y.agreed && (y.panel || y.island), |l| l.knob(Knob::LyricsLater));
+    let pinned = y.agreed && y.pinned;
+    l.switch(Icon::Pin, t("Letra fija", "Pinned lyrics"), t("Una tira que se aparta del puntero", "A strip that makes way for the pointer"), pinned, Choice::LyricsPinned);
+    l.under(pinned, |l| {
+        let rows = |n, next| one(n, y.next == next, Choice::LyricsNext(next));
+        let how = How::Of(vec![rows(t("Una", "One"), false), rows(t("Dos", "Two"), true)]);
+        l.add(Item::new(Icon::Lyrics, t("Líneas", "Lines"), t("Dos muestra también la que sigue", "Two shows the next one as well"), how).also(t("letra fija", "pinned lyrics")));
+        let place = |n, p| one(n, y.place == p, Choice::LyricsPlace(p));
+        let how = How::Of(vec![place(t("Junto a la música", "By the music"), Perch::Island), place(t("Arriba", "At the top"), Perch::Top)]);
+        l.add(Item::new(Icon::Bar, t("Lugar", "Place"), "", how).also(t("letra fija", "pinned lyrics")));
+    });
+    l.under(y.agreed && (y.panel || y.island || y.pinned), |l| l.knob(Knob::LyricsLater));
     l.bits.push(Bit::Note(t(
         "Para buscarla, Smoothly envía el título, el artista y la duración a LRCLIB, un servicio gratuito. Solo lo hace si se ve la letra, y no guarda nada en el disco.",
         "To find them, Smoothly sends the title, the artist and the length to LRCLIB, a free service. It only does so while they are to be seen, and keeps nothing on the disk.",

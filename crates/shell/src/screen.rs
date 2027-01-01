@@ -3,7 +3,7 @@
 use crate::act::{Act, Panel};
 use crate::input::comes_and_goes;
 use crate::modules::menu::Menu;
-use crate::modules::{self, apps, jobs, notes, pill, switcher, Cx, Model, Tongue, STRETCH};
+use crate::modules::{self, apps, jobs, notes, pill, switcher, verse, Cx, Model, Tongue, STRETCH};
 use crate::place::{self, Bar, Plan, Room};
 use crate::sheet::{px, Sheet};
 use crate::ui::{Page, Zone};
@@ -11,7 +11,7 @@ use crate::win;
 use smoothly_compose::glass::{fade, fade_late, put, scale, steer, steer_with};
 use smoothly_compose::{Backdrop, Blob, Form, Gfx, Glass, GlassStyle, Shape, Skin, Thumbs};
 use smoothly_core::color::Color;
-use smoothly_core::settings::{Dock, Edge, GlassKind, Island, Row};
+use smoothly_core::settings::{Dock, Edge, GlassKind, Island, Perch, Row};
 use smoothly_core::theme::BAR;
 use smoothly_core::{layout, rect, Rect};
 use smoothly_motion::{Animated, Motion, Spring, Style, Way};
@@ -269,6 +269,12 @@ pub struct Screen {
     previews: Option<Surface>,
     switcher: Option<Surface>,
     menu: Option<Surface>,
+    /// The line that is sung. What it is on gets faint when the pointer comes near.
+    verse: Option<Surface>,
+    words: ContainerVisual,
+    shy: bool,
+    /// How far from the edge of the bar the window has to reach for it, in units.
+    verse_deep: f32,
     /// The island that lies above the others because it is being carried.
     carried: Option<Island>,
     /// What the glass was made with.
@@ -327,12 +333,13 @@ impl Screen {
         root.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
         target.SetRoot(&root)?;
         let (desk, bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
-        let haunt = c.CreateContainerVisual()?;
+        let (haunt, words) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         root.Children()?.InsertAtTop(&desk)?;
         let dock = model.settings.dock(&m.key, m.primary);
         hang(&desk, dock.edge, m)?;
         desk.Children()?.InsertAtTop(&bars)?;
         desk.Children()?.InsertAtTop(&haunt)?;
+        desk.Children()?.InsertAtTop(&words)?;
         desk.Children()?.InsertAtTop(&panels)?;
         let style = Self::style(gfx, look.glass, k)?;
         crate::drop::accept(input);
@@ -358,6 +365,10 @@ impl Screen {
             previews: None,
             switcher: None,
             menu: None,
+            verse: None,
+            words,
+            shy: false,
+            verse_deep: 0.0,
             carried: None,
             dress: (model.theme.glass, look.glass),
             thumbs: Thumbs::new(show),
@@ -411,7 +422,7 @@ impl Screen {
     /// Give all glass the style there is now.
     fn clothe(&self) -> Result<()> {
         let (style, skin) = (&self.stage.style, &self.stage.skin);
-        let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu);
+        let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu).chain(&self.verse);
         all.into_iter().try_for_each(|s| s.glass.style(style, skin))?;
         self.plates.iter().try_for_each(|p| p.style(style, skin))
     }
@@ -442,7 +453,7 @@ impl Screen {
                 p.card.stale();
             }
         });
-        let all = self.kept.iter_mut().map(|s| &mut s.1).chain(&mut self.previews).chain(&mut self.switcher).chain(&mut self.menu);
+        let all = self.kept.iter_mut().map(|s| &mut s.1).chain(&mut self.previews).chain(&mut self.switcher).chain(&mut self.menu).chain(&mut self.verse);
         all.for_each(|s| s.sheet.stale());
         self.fresh = true;
     }
@@ -609,6 +620,7 @@ impl Screen {
         let (previews, switcher) = (self.previews(cx, &bar, v.previews, v.motion)?, self.switcher(cx, v.switcher, v.motion)?);
         self.pictures(if v.switcher { switcher } else { previews }, cx, v.motion);
         self.menu(cx, &bar, v.menu, v.motion)?;
+        self.verse(cx, &bar, v.motion)?;
         self.input_boxes(cx);
         self.fresh = false;
         Ok(())
@@ -656,7 +668,7 @@ impl Screen {
                 }
             }
         }
-        for s in self.kept.iter_mut().map(|s| &mut s.1).chain(&mut self.previews).chain(&mut self.switcher).chain(&mut self.menu) {
+        for s in self.kept.iter_mut().map(|s| &mut s.1).chain(&mut self.previews).chain(&mut self.switcher).chain(&mut self.menu).chain(&mut self.verse) {
             let (ax, ay) = to.edge.anchor(0.5);
             s.glass.set_anchor(ax, ay)?;
             s.sheet.edge = to.edge;
@@ -1119,6 +1131,95 @@ impl Screen {
         Self::floating(&self.stage, &self.panels, &mut self.menu, cx, made, cx.t().r.island, true, motion)?;
         Ok(())
     }
+    /// The line that is sung, unless something else is where it would be.
+    fn verse(&mut self, cx: Cx, bar: &Bar, motion: Motion) -> Result<()> {
+        let (k, room, small) = (self.k, bar.room, cx.t().r.island);
+        let home = bar.find(Island::Pill).or(bar.find(Island::Rest)).map(|i| room.flat(i));
+        let top = cx.m.settings.lyrics.place == Perch::Top;
+        let made = verse::page(cx, k).map(|page| {
+            let size = (page.w, page.h);
+            // To the pixel, for the same reason its width is.
+            let exact = |x: f32| (x * k).round() / k;
+            let mut at = if top && room.dock.edge != Edge::Top {
+                let h = if room.dock.edge == Edge::Bottom { self.room.gap.max(8.0) } else { room.gap.max(8.0) };
+                rect(room.w / 2.0 - size.0 / 2.0, h, size.0, size.1)
+            } else {
+                let x = home.filter(|_| !top).map_or(room.turned().0 / 2.0, |h| h.cx());
+                let mut at = room.flat(place::panel_at(bar, x, size));
+                if self.tucked {
+                    // The bar is not there, and neither is the room it takes.
+                    at.y += room.gap + BAR;
+                }
+                room.stand(at)
+            };
+            at = rect(exact(at.cx()) - size.0 / 2.0, exact(at.y), size.0, size.1);
+            (page, at)
+        });
+        let clear = |at: Rect| self.sheets().filter(|s| !matches!(s.0, Id::Island(_))).all(|(_, r, ..)| !meet(r, at));
+        let made = made.filter(|m| clear(m.1));
+        let Some((page, at)) = made else {
+            if let Some(s) = self.verse.as_ref().filter(|s| s.glass.visible()) {
+                let seed = scaled_by(s.seed, s.k / k);
+                s.fold(k, seed, small, motion)?;
+                // Once it is gone the window gets as thin as it was.
+                self.grow_window();
+            }
+            return Ok(());
+        };
+        let seed = match home.filter(|_| !top && !self.tucked) {
+            Some(h) => place::bud(&room, at, h.cx(), h.w),
+            None => at.center(at.w * 0.7, at.h * 0.7),
+        };
+        let flat = room.flat(at);
+        // It gets higher and lower all the time, and the window does not have to follow that.
+        self.verse_deep = room.turned().1 - flat.y + verse::TWO + SHADOW;
+        if self.verse.is_none() {
+            let words = self.words.clone();
+            self.verse = Some(Surface::new(&self.stage, &words, cx.m, cx.edge)?);
+        }
+        let there = self.verse.as_ref().is_some_and(|s| s.glass.visible());
+        // It goes somewhere else.
+        let moves = there && self.verse.as_ref().is_some_and(|s| !meet(self.scaled(s), at));
+        if !there || moves {
+            self.grow_window();
+        }
+        let Some(s) = &mut self.verse else { return Ok(()) };
+        s.sheet.motion = motion;
+        if !there {
+            s.sheet.rewind();
+        }
+        s.sheet.update(&page, cx.t(), k)?;
+        s.seed = seed;
+        let radius = small.min(at.h / 2.0);
+        if moves {
+            return s.go(k, at, radius, motion.panel());
+        }
+        if there {
+            return s.unfold(k, at, radius, Way::even(motion.panel()));
+        }
+        if !s.glass.leaving() {
+            s.glass.move_to(Shape { rect: px(seed, k), radius: small * k }, None)?;
+        }
+        s.glass.fade_in(motion.content_out())?;
+        s.unfold(k, at, radius, motion.unfold())
+    }
+    /// Let the strip with the words get faint while the pointer is there, so that it is in nobody's way. Returns after how
+    /// many milliseconds to look again, if it is there at all.
+    pub fn look_at_verse(&mut self, (x, y): (i32, i32), motion: Motion) -> Option<u64> {
+        /// How near the pointer gets before it does, and from where on it is watched more closely.
+        const NEAR: f32 = 10.0;
+        const CLOSE: f32 = 260.0;
+        let s = self.verse.as_ref().filter(|s| s.glass.visible() && !self.gone)?;
+        let (at, p) = (self.scaled(s), self.point(x, y));
+        let within = |by: f32| at.inset(-by, -by).contains(p.0, p.1);
+        let shy = within(NEAR);
+        if shy != self.shy {
+            self.shy = shy;
+            let (to, time, wait) = if shy { (0.1, motion.content_in(), Duration::ZERO) } else { (1.0, motion.content_in().mul_f32(1.6), Duration::from_millis(180)) };
+            let _ = fade(&self.words, None, to, time, wait);
+        }
+        Some(if within(CLOSE) { 40 } else { 160 })
+    }
     /// Pictures of windows are drawn by Windows, above the glass. They come, grow and go exactly as it does.
     fn pictures(&mut self, new: Pictures, cx: Cx, motion: Motion) {
         self.thumbs_radius = cx.t().r.inner * self.k;
@@ -1366,7 +1467,7 @@ impl Screen {
             Some(t) => soon(t),
             None => {}
         }
-        let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu);
+        let all = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu).chain(&self.verse);
         for s in all {
             if let Ok(Some(t)) = s.glass.tick(now) {
                 soon(t);
@@ -1395,15 +1496,21 @@ impl Screen {
         // At rest the window is only as thick as the bar and its shadow. A large one costs the compositor something
         // whenever anything behind it changes.
         let open = self.panel.is_some() || [&self.previews, &self.switcher, &self.menu].into_iter().flatten().any(|s| s.glass.visible());
-        let moving = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu).any(|s| s.glass.leaving());
+        let moving = self.kept.iter().map(|s| &s.1).chain(&self.previews).chain(&self.switcher).chain(&self.menu).chain(&self.verse).any(|s| s.glass.leaving());
         let blob = self.blobs().any(|p| p.blob.open());
         let sinking = self.blobs().any(|p| !p.blob.settled());
+        let sings = self.verse.as_ref().filter(|s| s.glass.visible());
+        let moving = moving || sings.is_some_and(|s| !s.glass.settled(now));
         if !open && !blob && self.shown.is_none() && self.travels.is_none() {
             if moving || sinking {
                 soon(now + Duration::from_millis(60));
             } else {
                 let far = self.hidden();
-                self.fit_window(Some(far.0[far.1].abs().ceil() as i32));
+                let bar = far.0[far.1].abs().ceil() as i32;
+                let lift = if self.room.dock.edge == Edge::Bottom { self.lift } else { 0 };
+                let deep = sings.map_or(0, |_| (self.verse_deep * self.k).ceil() as i32 + lift);
+                let all = if self.room.dock.edge.upright() { self.m.w } else { self.m.h };
+                self.fit_window(Some(bar.max(deep)).filter(|d| *d < all));
             }
         }
         next
@@ -1434,6 +1541,14 @@ impl Drop for Screen {
         win::destroy(self.input);
         win::destroy(self.show);
     }
+}
+
+/// Whether two places have anything in common.
+fn meet(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+fn scaled_by(r: Rect, q: f32) -> Rect {
+    rect(r.x * q, r.y * q, r.w * q, r.h * q)
 }
 
 /// The strip first: it is known by its window.

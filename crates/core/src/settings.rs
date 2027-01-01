@@ -830,6 +830,29 @@ impl Settings {
         }
         self.clock.place = self.clock.place.filter(|(lat, lon)| lat.abs() <= 90.0 && lon.abs() <= 180.0);
     }
+    /// Give the screens that are there what was kept for them under another name. Each is told by what it is now, and by
+    /// what Windows calls it, which older versions went by. Returns whether anything has changed.
+    pub fn adopt(&mut self, there: &[(&str, &str)]) -> bool {
+        let before = self.monitors.clone();
+        for (key, name) in there.iter().filter(|(key, name)| key != name) {
+            // What is left under a name would go to whichever screen has that name next.
+            if let Some(old) = self.monitors.remove(*name) {
+                self.monitors.entry(key.to_string()).or_insert(old);
+            }
+        }
+        // One without a serial number is known by where it is plugged in, and that can be another place now.
+        let model = |key: &str| key.split_once("-UID").map(|k| k.0.to_string());
+        for (key, _) in there.iter().filter(|(key, name)| key != name) {
+            let Some(kind) = model(key).filter(|_| !self.monitors.contains_key(*key)) else { continue };
+            let alike = |k: &str| model(k).as_ref() == Some(&kind);
+            let mut lost = self.monitors.keys().filter(|k| alike(k) && !there.iter().any(|t| t.0 == k.as_str()));
+            let (one, more) = (lost.next().cloned(), lost.next().is_some());
+            if let Some(old) = one.filter(|_| !more && there.iter().filter(|t| alike(t.0)).count() == 1).and_then(|k| self.monitors.remove(&k)) {
+                self.monitors.insert(key.to_string(), old);
+            }
+        }
+        self.monitors != before
+    }
     /// What the bar of a screen is made of.
     pub fn row(&self, screen: &str, primary: bool) -> Row {
         match self.monitors.get(screen).and_then(|m| Some((m.islands.clone()?, m.joined.clone()))) {
@@ -904,6 +927,28 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_screen_keeps_what_was_set_for_it_when_windows_names_them_the_other_way_round() {
+        let mut s = Settings::parse("[monitors.'D1']\nislands = [\"apps\", \"clock\"]\n\n[monitors.'D2']\nname = \"Big\"");
+        assert!(s.adopt(&[("BIG-1", "D2"), ("SMALL-1", "D1")]));
+        let small = s.islands("SMALL-1", false);
+        assert_eq!((small.as_slice(), s.monitors["BIG-1"].name.as_str()), (&[Island::Apps, Island::Clock][..], "Big"));
+        assert!(!s.adopt(&[("BIG-1", "D1"), ("SMALL-1", "D2")]), "after a restart");
+        assert_eq!((s.islands("SMALL-1", false), s.islands("BIG-1", true)), (small, s.bar.islands.clone()));
+        assert!(!s.monitors.contains_key("D1") && !s.monitors.contains_key("D2"));
+        assert!(!s.adopt(&[("D1", "D1")]), "Windows does not say which one it is");
+    }
+    #[test]
+    fn a_screen_without_a_number_may_be_plugged_in_elsewhere() {
+        let kept = "[monitors.X-UID1]\nname = \"Mine\"";
+        let mut s = Settings::parse(kept);
+        assert!(s.adopt(&[("X-UID2", "D1")]));
+        assert_eq!(s.monitors["X-UID2"].name, "Mine");
+        // With two of them nobody can tell, and one with a number is another one.
+        for there in [&[("X-UID2", "D1"), ("X-UID3", "D2")][..], &[("X-0a", "D1")], &[("Y-UID1", "D1")]] {
+            assert!(!Settings::parse(kept).adopt(there));
+        }
+    }
 
     #[test]
     fn what_comes_and_goes_is_never_written() {

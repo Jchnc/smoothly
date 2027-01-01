@@ -3,6 +3,13 @@
 Versions follow [Semantic Versioning](https://semver.org). While Smoothly is below 1.0, a minor version adds features and
 a patch version fixes or refines what is there. The section of a version is also the text of its release.
 
+## [Unreleased]
+
+### Fixed
+
+- With several monitors, islands, position and brightness could end up on the wrong one after restarting the PC.
+- Settings damaged by a power cut are restored from a copy.
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

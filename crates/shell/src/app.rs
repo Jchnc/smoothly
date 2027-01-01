@@ -236,6 +236,8 @@ pub struct App {
     hears: Option<(String, f32)>,
     /// What the tools show over everything else.
     pub overlay: Overlay,
+    /// How often it was not known which monitors these are.
+    unnamed: u32,
     pub quit: bool,
     /// The space bar has just pressed a button.
     pub pressed_space: bool,
@@ -246,6 +248,8 @@ pub struct App {
 }
 
 const SETTINGS: &str = "settings.toml";
+/// The last settings that could be read, for when those cannot.
+const SOUND: &str = "settings.last";
 const TIMER: &str = "timer.json";
 const HABITS: &str = "habits.json";
 /// What has not been read, from one of us to the next.
@@ -256,7 +260,7 @@ pub const CRASH: &str = "crash.txt";
 const ENOUGH: usize = 12;
 /// What the settings say. Somebody new finds what suits their Windows.
 pub fn settings() -> String {
-    store::read(&file(SETTINGS)).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+    readable(store::read(&file(SETTINGS)), || store::read(&file(SOUND))).unwrap_or_else(|| {
         let mut s = Settings::default();
         s.look.language = if util::speaks_spanish() { Language::Es } else { Language::En };
         (s.clock.h24, s.clock.monday) = util::clock_habits();
@@ -265,6 +269,16 @@ pub fn settings() -> String {
         }
         s.text()
     })
+}
+/// What is there, or the last that made sense when that does not: a power cut can damage a file. One that is not there at all
+/// has been taken away on purpose.
+fn readable(there: Option<String>, last: impl FnOnce() -> Option<String>) -> Option<String> {
+    let sound = |s: &String| !s.trim().is_empty() && Settings::understood(s).is_some();
+    let there = there?;
+    if sound(&there) {
+        return Some(there);
+    }
+    last().filter(sound).or(Some(there)).filter(|s| !s.trim().is_empty())
 }
 /// Between two looks for a new version.
 const LOOKS: u64 = 6 * 3600 * 1000;
@@ -294,14 +308,18 @@ impl App {
         let _ = std::fs::create_dir_all(util::data_dir());
         store::tidy(&util::data_dir());
         let written = settings();
+        let there = store::read(&file(SETTINGS));
+        if there.as_ref().is_some_and(|t| *t != written && !t.trim().is_empty()) {
+            // The next change writes a new file, and somebody may have put work into this one.
+            let _ = store::keep_bad(&file(SETTINGS), true);
+        }
         win::register()?;
         let host = win::host()?;
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
         let known = Settings::understood(&written);
-        if known.is_none() {
-            // The next change writes a new file, and somebody may have put work into this one.
-            let _ = store::keep_bad(&file(SETTINGS), true);
+        if known.is_some() && store::read(&file(SOUND)).as_ref() != Some(&written) {
+            let _ = store::write_atomic(&file(SOUND), written.as_bytes());
         }
         let mut m = Model::new(known.unwrap_or_default());
         m.start.hibernates = util::session::can_hibernate();
@@ -370,6 +388,7 @@ impl App {
             failures: 0,
             hears: None,
             overlay: Overlay::default(),
+            unnamed: 0,
             quit: false,
             pressed_space: false,
             next: None,
@@ -583,6 +602,15 @@ impl App {
     }
     fn build(&mut self) -> Result<()> {
         let all = self.monitors();
+        let there: Vec<_> = all.iter().map(|m| (m.key.as_str(), m.name.as_str())).collect();
+        if self.m.settings.adopt(&there) {
+            self.keep_settings();
+        }
+        if self.unnamed < 5 && there.iter().any(|(key, name)| key == name) {
+            // Right after the start it may be too early to ask.
+            self.unnamed += 1;
+            self.after(Tick::Display, 3000);
+        }
         self.shown = Shown::default();
         (self.hover, self.over, self.held, self.focus) = (None, None, None, None);
         self.grip = None;
@@ -617,11 +645,25 @@ impl App {
     /// The monitors there are. A trial can cut the main one into several, to see how the bars share the work:
     /// `SMOOTHLY_SPLIT=3`.
     fn monitors(&self) -> Vec<Monitor> {
-        let all = util::monitors();
+        let mut all = util::monitors();
+        for m in all.iter_mut().filter(|m| m.key == m.name) {
+            // Windows does not always say. It is still the one that was there a moment ago.
+            if let Some(s) = self.screens.iter().find(|s| s.m.id == m.id && s.m.name == m.name) {
+                m.key = s.m.key.clone();
+            }
+        }
         let n = std::env::var("SMOOTHLY_SPLIT").ok().and_then(|n| n.parse::<i32>().ok()).filter(|n| self.run.trial && (2..=4).contains(n));
         match (n, all.first()) {
             (Some(n), Some(main)) => (0..n)
-                .map(|i| Monitor { id: if i == 0 { main.id } else { -(i as isize) }, name: format!("{} {i}", main.name), x: main.x + main.w / n * i, w: main.w / n, primary: i == 0, ..main.clone() })
+                .map(|i| Monitor {
+                    id: if i == 0 { main.id } else { -(i as isize) },
+                    name: format!("{} {i}", main.name),
+                    key: format!("{} {i}", main.key),
+                    x: main.x + main.w / n * i,
+                    w: main.w / n,
+                    primary: i == 0,
+                    ..main.clone()
+                })
                 .collect(),
             _ => all,
         }
@@ -635,9 +677,9 @@ impl App {
             .zip(named)
             .map(|(m, name)| {
                 let before = old.iter().find(|s| s.id == m.id);
-                let own = self.m.settings.monitors.get(&m.name).map(|o| o.name.clone()).filter(|n| !n.is_empty());
+                let own = self.m.settings.monitors.get(&m.key).map(|o| o.name.clone()).filter(|n| !n.is_empty());
                 controls::Screen {
-                    device: m.name.clone(),
+                    device: m.key.clone(),
                     primary: m.primary,
                     id: m.id,
                     name: own.unwrap_or(name),
@@ -704,7 +746,7 @@ impl App {
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && k.volume, Relaxed);
         // Only for those who have the tools: some of these mean something to Windows.
-        let tools = on && self.m.settings.tools.keys && self.screens.iter().any(|s| self.m.settings.islands(&s.m.name, s.m.primary).contains(&Island::Tools));
+        let tools = on && self.m.settings.tools.keys && self.screens.iter().any(|s| self.m.settings.islands(&s.m.key, s.m.primary).contains(&Island::Tools));
         keys::TOOLS.store(tools, Relaxed);
         let typing = on && self.tells_language();
         keys::LANGUAGE.store(if typing { 2 } else { 0 }, Relaxed);
@@ -798,7 +840,7 @@ impl App {
     }
     /// Whether the language of the keyboard is on any bar.
     fn tells_language(&self) -> bool {
-        self.screens.iter().any(|s| self.m.settings.islands(&s.m.name, s.m.primary).contains(&Island::Language))
+        self.screens.iter().any(|s| self.m.settings.islands(&s.m.key, s.m.primary).contains(&Island::Language))
     }
     /// See what the window in front is typed into with.
     pub fn look_at_keyboard(&self) {
@@ -884,7 +926,10 @@ impl App {
         }
         let old = std::mem::replace(&mut self.written, text.clone());
         self.writes.push(old);
-        let _ = self.writer.write(file(SETTINGS), text.into_bytes());
+        let text = text.into_bytes();
+        let _ = self.writer.write(file(SETTINGS), text.clone());
+        // One after the other, so that a power cut can only hit one of them.
+        let _ = self.writer.write(file(SOUND), text);
     }
     /// Change them as something is being dragged; they are kept once it is let go.
     pub fn turn(&mut self, change: impl FnOnce(&mut Settings), done: bool) {
@@ -1140,7 +1185,7 @@ impl App {
     }
     /// Whether the island of the music is to be seen on any screen.
     fn sees_music(&self) -> bool {
-        let has = |x: &Screen| self.m.settings.islands(&x.m.name, x.m.primary).contains(&Island::Pill) && !self.m.rest.screens.contains(&x.m.id);
+        let has = |x: &Screen| self.m.settings.islands(&x.m.key, x.m.primary).contains(&Island::Pill) && !self.m.rest.screens.contains(&x.m.id);
         self.visible && self.screens.iter().any(|x| !x.gone() && !x.tucked() && has(x))
     }
     /// Find the words of what plays and go along with them, but only while somebody sees them.
@@ -1808,7 +1853,7 @@ impl App {
             Tick::HandBack => self.hand_back(),
             Tick::Custom => {
                 let s = &self.m.settings;
-                let shows = self.visible && self.screens.iter().any(|x| s.islands(&x.m.name, x.m.primary).contains(&Island::Custom));
+                let shows = self.visible && self.screens.iter().any(|x| s.islands(&x.m.key, x.m.primary).contains(&Island::Custom));
                 if !s.custom.is_set() {
                     self.m.custom = None;
                     self.dirty = true;
@@ -2094,8 +2139,20 @@ fn names(all: &[Monitor]) -> Vec<String> {
 mod tests {
     use super::*;
     #[test]
+    fn damaged_settings_give_way_to_the_last_that_could_be_read() {
+        let (good, last) = ("[look]\nradius = 3.0".to_string(), "[look]\nradius = 5.0".to_string());
+        let with = |there: Option<&str>, last: &String| readable(there.map(Into::into), || Some(last.clone()));
+        assert_eq!(with(Some(&good), &last), Some(good));
+        for bad in ["", " \n", "no toml [", "\0\0\0"] {
+            assert_eq!(with(Some(bad), &last), Some(last.clone()), "{bad:?}");
+        }
+        assert_eq!(with(None, &last), None, "taken away on purpose");
+        assert_eq!(with(Some("no toml ["), &"[".into()).as_deref(), Some("no toml ["));
+        assert_eq!(with(Some(""), &"[".into()), None);
+    }
+    #[test]
     fn screens_are_named_by_their_place() {
-        let m = |id, x, y, primary| Monitor { id, name: String::new(), x, y, w: 1000, h: 800, scale: 1.0, primary };
+        let m = |id, x, y, primary| Monitor { id, name: String::new(), key: String::new(), x, y, w: 1000, h: 800, scale: 1.0, primary };
         let all = [m(1, 0, 0, true), m(2, -1000, 200, false), m(3, 1000, 0, false), m(4, 100, -800, false), m(5, 2000, 0, false)];
         assert_eq!(names(&all), ["Principal", "Izquierdo", "Derecho", "Superior", "Derecho 2"]);
     }

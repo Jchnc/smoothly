@@ -260,7 +260,10 @@ pub fn system_look() -> SystemLook {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     pub id: isize,
+    /// `\\.\DISPLAY1`. Windows hands these names out anew with every start, and not always in the same order.
     pub name: String,
+    /// Which monitor it is, whatever it is called at the moment. That is its name when Windows does not say.
+    pub key: String,
     pub x: i32,
     pub y: i32,
     pub w: i32,
@@ -281,6 +284,7 @@ pub fn monitors() -> Vec<Monitor> {
                 out.push(Monitor {
                     id: m.0 as isize,
                     name: text(&i.szDevice),
+                    key: String::new(),
                     x: r.left,
                     y: r.top,
                     w: r.right - r.left,
@@ -297,7 +301,40 @@ pub fn monitors() -> Vec<Monitor> {
         let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut v as *mut _ as isize));
     }
     v.sort_by_key(|m| (!m.primary, m.x, m.y));
+    let paths = monitor_names();
+    let of = |m: &Monitor| paths.get(&m.name).and_then(|n| place_of(&n.path));
+    let keys: Vec<_> = v.iter().map(|m| of(m).map(|(model, at)| monitor_key(model, at, &edid(model, at)))).collect();
+    for (m, key) in v.iter_mut().zip(&keys) {
+        m.key = match key {
+            // Some makers give all of them the same number.
+            Some(k) if keys.iter().flatten().filter(|o| *o == k).count() > 1 => of(m).map(|(model, at)| monitor_key(model, at, &[])),
+            k => k.clone(),
+        }
+        .unwrap_or_else(|| m.name.clone());
+    }
     v
+}
+/// The model and the place in a path like `\\?\DISPLAY#GSM5B7F#5&2c8b3f1&0&UID4353#{…}`.
+fn place_of(path: &str) -> Option<(&str, &str)> {
+    let mut parts = path.split('#').skip(1);
+    Some((parts.next()?, parts.next()?)).filter(|(m, at)| !m.is_empty() && !at.is_empty())
+}
+/// What the monitor says about itself.
+fn edid(model: &str, at: &str) -> Vec<u8> {
+    reg_bytes(HKEY_LOCAL_MACHINE, &format!(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{model}\{at}\Device Parameters"), "EDID").unwrap_or_default()
+}
+/// The model with what tells this one from others of its kind: its serial number, as a hash, or else where it is plugged in.
+fn monitor_key(model: &str, at: &str, edid: &[u8]) -> String {
+    let number = edid.get(12..16).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    // Four descriptors, and the one with this tag is the serial number in letters.
+    let words = [54, 72, 90, 108].into_iter().filter_map(|i| edid.get(i..i + 18)).find(|d| d[..4] == [0, 0, 0, 0xff]).map_or(&[][..], |d| &d[5..]);
+    let words: Vec<u8> = words.iter().copied().take_while(|b| *b != b'\n').filter(|b| b.is_ascii_alphanumeric()).collect();
+    let said = words.iter().any(|b| *b != b'0') || !matches!(number, 0 | 1 | 0x0101_0101 | u32::MAX);
+    if said {
+        let hash = number.to_le_bytes().iter().chain(&words).fold(0x811c_9dc5u32, |h, b| (h ^ *b as u32).wrapping_mul(0x0100_0193));
+        return format!("{model}-{hash:08x}");
+    }
+    format!("{model}-{}", at.rsplit('&').next().unwrap_or(at))
 }
 /// What a monitor is called.
 #[derive(Clone, Debug, PartialEq)]
@@ -608,6 +645,26 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_monitor_is_known_by_its_number_or_by_where_it_is_plugged_in() {
+        let path = r"\\?\DISPLAY#ABC1234#5&2c8b3f1&0&UID4353#{e6f07b5f}";
+        let (model, at) = super::place_of(path).unwrap();
+        assert_eq!((model, at), ("ABC1234", "5&2c8b3f1&0&UID4353"));
+        assert_eq!((super::place_of(""), super::place_of(r"\\?\DISPLAY#A")), (None, None));
+        let edid = |number: u32, words: &[u8]| {
+            let mut e = vec![0u8; 128];
+            e[12..16].copy_from_slice(&number.to_le_bytes());
+            e[72..76].copy_from_slice(&[0, 0, 0, 0xff]);
+            e[77..77 + words.len()].copy_from_slice(words);
+            e
+        };
+        for none in [vec![], vec![0; 20], edid(0, b""), edid(0x0101_0101, b"0000000\n  ")] {
+            assert_eq!(super::monitor_key(model, at, &none), "ABC1234-UID4353");
+        }
+        let (a, b) = (super::monitor_key(model, at, &edid(77, b"")), super::monitor_key(model, at, &edid(0, b"H4ZN1\n")));
+        assert!(a != b && a.starts_with("ABC1234-") && !a.contains("UID"));
+        assert_eq!(a, super::monitor_key(model, "7&1&0&UID9", &edid(77, b"")), "on another socket");
+    }
     #[test]
     fn a_file_that_is_too_long_is_not_read() {
         let p = std::env::temp_dir().join(format!("smoothly-read-{}", std::process::id()));

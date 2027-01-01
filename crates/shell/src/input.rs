@@ -397,7 +397,7 @@ impl App {
     /// The island that is held comes along. Returns whether there is one.
     fn carry(&mut self, x: i32, y: i32) -> bool {
         let Some(g) = self.grip.clone() else { return false };
-        let Some((s, name, primary)) = self.screen(g.screen).map(|s| (s, s.m.name.clone(), s.m.primary)) else { return false };
+        let Some((s, name, primary)) = self.screen(g.screen).map(|s| (s, s.m.key.clone(), s.m.primary)) else { return false };
         let ((at, high), from) = (s.flat_point(x, y), s.flat_point(g.from.0, g.from.1));
         let by = (at - from.0, high - from.1);
         if g.carried.is_none() && by.0.abs() < TAKEN && (g.whole || by.1 > -TAKEN) {
@@ -453,7 +453,7 @@ impl App {
         self.dirty = true;
     }
     fn row_of(&self, screen: isize) -> Option<Row> {
-        self.screen(screen).map(|s| self.m.settings.row(&s.m.name, s.m.primary))
+        self.screen(screen).map(|s| self.m.settings.row(&s.m.key, s.m.primary))
     }
     /// Returns whether an island was being carried.
     fn put_down(&mut self) -> bool {
@@ -471,7 +471,7 @@ impl App {
     }
     /// Change what is on the bar of a screen.
     fn arrange(&mut self, screen: isize, change: impl FnOnce(&mut Row)) {
-        if let Some((name, primary)) = self.screen(screen).map(|s| (s.m.name.clone(), s.m.primary)) {
+        if let Some((name, primary)) = self.screen(screen).map(|s| (s.m.key.clone(), s.m.primary)) {
             self.set(|s| s.change_row(&name, primary, change));
         }
     }
@@ -969,7 +969,7 @@ impl App {
                 self.focus = None;
             }
             Act::Usual(tab) => {
-                let on = self.screen(self.m.options.screen.unwrap_or(screen)).map(|s| (s.m.name.clone(), s.m.primary));
+                let on = self.screen(self.m.options.screen.unwrap_or(screen)).map(|s| (s.m.key.clone(), s.m.primary));
                 self.set(|s| crate::modules::options::usual(tab, s, on));
             }
             Act::Settings(tab) => {
@@ -1059,7 +1059,7 @@ impl App {
     }
     /// Stand the bar of a screen somewhere else.
     fn dock(&mut self, screen: isize, change: impl FnOnce(&mut Dock)) {
-        if let Some((name, primary)) = self.screen(screen).map(|s| (s.m.name.clone(), s.m.primary)) {
+        if let Some((name, primary)) = self.screen(screen).map(|s| (s.m.key.clone(), s.m.primary)) {
             self.set(|s| {
                 let mut to = s.dock(&name, primary);
                 change(&mut to);
@@ -1086,7 +1086,7 @@ impl App {
             }
             return;
         }
-        let on = self.screen(self.m.options.screen.unwrap_or(screen)).map(|s| (s.m.name.clone(), s.m.primary));
+        let on = self.screen(self.m.options.screen.unwrap_or(screen)).map(|s| (s.m.key.clone(), s.m.primary));
         self.set(|s| match c {
             Choice::Accent(v) => s.look.accent = format!("#{v:06x}"),
             Choice::Glass(g) => s.look.glass = g,

@@ -329,7 +329,7 @@ impl Screen {
         let (desk, bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let haunt = c.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&desk)?;
-        let dock = model.settings.dock(&m.name, m.primary);
+        let dock = model.settings.dock(&m.key, m.primary);
         hang(&desk, dock.edge, m)?;
         desk.Children()?.InsertAtTop(&bars)?;
         desk.Children()?.InsertAtTop(&haunt)?;
@@ -587,13 +587,13 @@ impl Screen {
     /// Show what there is to see now.
     pub fn update(&mut self, v: View) -> Result<()> {
         let gfx = self.stage.gfx.clone();
-        let dock = v.m.settings.dock(&self.m.name, self.m.primary);
+        let dock = v.m.settings.dock(&self.m.key, self.m.primary);
         if dock != self.room.dock {
             self.turn(dock)?;
         }
         let still = v.panel.is_some() || v.previews.is_some() || v.switcher || v.menu.is_some();
         let cx = Cx { hot: v.hot, still, ..self.eyes(v.m, &gfx) };
-        let own = v.m.settings.row(&self.m.name, self.m.primary);
+        let own = v.m.settings.row(&self.m.key, self.m.primary);
         let mut bar = place::bar(cx, self.room, v.carried.map_or(&own, |c| c.0));
         if let Some((_, i, Some(x))) = v.carried {
             bar.carry(i, x);

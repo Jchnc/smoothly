@@ -313,7 +313,7 @@ pub fn run(args: &[String], film: bool) -> Result<()> {
     let _ = std::fs::create_dir_all(dir);
     let main = util::monitors().into_iter().find(|m| m.primary).ok_or_else(Error::from_thread)?;
     let (w, h) = ((SIZE.w * scale) as i32, (SIZE.h * scale) as i32);
-    let at = Monitor { id: 1, name: "stage".into(), x: main.x + (main.w - w) / 2, y: main.y + (main.h - h) / 3, w, h, scale, primary: true };
+    let at = Monitor { id: 1, name: "stage".into(), key: "stage".into(), x: main.x + (main.w - w) / 2, y: main.y + (main.h - h) / 3, w, h, scale, primary: true };
     win::register()?;
     let gfx = Gfx::new()?;
 

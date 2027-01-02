@@ -3,11 +3,11 @@
 Versions follow [Semantic Versioning](https://semver.org). While Smoothly is below 1.0, a minor version adds features and
 a patch version fixes or refines what is there. The section of a version is also the text of its release.
 
-## [Unreleased]
+## [0.8.1] - 2027-01-01
 
-### Added
+### Changed
 
-- Choose the monitor for the pinned lyrics in *Settings → Music*.
+- The pinned lyrics can go on the monitor you prefer: *Settings → Music*.
 
 ## [0.8.0] - 2027-01-01
 
@@ -116,6 +116,7 @@ a patch version fixes or refines what is there. The section of a version is also
 
 First public version.
 
+[0.8.1]: https://github.com/Jchnc/smoothly/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Jchnc/smoothly/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Jchnc/smoothly/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Jchnc/smoothly/compare/v0.6.0...v0.6.1

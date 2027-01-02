@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). While Smoothly is below 1.0, a minor version adds features and
 a patch version fixes or refines what is there. The section of a version is also the text of its release.
 
-## [Unreleased]
+## [0.8.0] - 2027-01-01
 
 ### Added
 
@@ -110,6 +110,7 @@ a patch version fixes or refines what is there. The section of a version is also
 
 First public version.
 
+[0.8.0]: https://github.com/Jchnc/smoothly/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Jchnc/smoothly/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Jchnc/smoothly/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Jchnc/smoothly/compare/v0.5.2...v0.6.0

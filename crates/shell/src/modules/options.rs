@@ -437,6 +437,17 @@ fn music(m: &Model, l: &mut List) {
         let place = |n, p| one(n, y.place == p, Choice::LyricsPlace(p));
         let how = How::Of(vec![place(t("Junto a la música", "By the music"), Perch::Island), place(t("Arriba", "At the top"), Perch::Top)]);
         l.add(Item::new(Icon::Bar, t("Lugar", "Place"), "", how).also(t("letra fija", "pinned lyrics")));
+        let screens = &m.controls.screens;
+        if screens.len() > 1 {
+            // One that is not there now leaves it to us.
+            let chosen = screens.iter().find(|s| s.device == y.screen).map(|s| s.id);
+            let auto = (t("Automático", "Automatic"), None);
+            let all = std::iter::once(auto).chain(screens.iter().map(|s| (s.name.as_str(), Some(s.id))));
+            let all = all.map(|(n, id)| one(n, id == chosen, Choice::LyricsScreen(id))).collect();
+            // Many do not fit in one line.
+            let how = if screens.len() > 3 { How::Any(all) } else { How::Of(all) };
+            l.add(Item::new(Icon::Desktop, t("Monitor", "Screen"), "", how).also(t("letra fija pantalla mover", "pinned lyrics monitor move")));
+        }
     });
     l.under(y.agreed && (y.panel || y.island || y.pinned), |l| l.knob(Knob::LyricsLater));
     l.bits.push(Bit::Note(t(

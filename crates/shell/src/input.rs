@@ -1088,6 +1088,10 @@ impl App {
             return;
         }
         let on = self.screen(self.m.options.screen.unwrap_or(screen)).map(|s| (s.m.key.clone(), s.m.primary));
+        let sings = match c {
+            Choice::LyricsScreen(Some(id)) => self.screen(id).map(|s| s.m.key.clone()),
+            _ => None,
+        };
         self.set(|s| match c {
             Choice::Accent(v) => s.look.accent = format!("#{v:06x}"),
             Choice::Glass(g) => s.look.glass = g,
@@ -1131,6 +1135,7 @@ impl App {
             Choice::LyricsPinned => (s.lyrics.pinned, s.lyrics.agreed) = (!(s.lyrics.agreed && s.lyrics.pinned), true),
             Choice::LyricsNext(on) => s.lyrics.next = on,
             Choice::LyricsPlace(p) => s.lyrics.place = p,
+            Choice::LyricsScreen(_) => s.lyrics.screen = sings.unwrap_or_default(),
             Choice::HideOn => s.hide.on ^= true,
             Choice::HideScreens(w) => s.hide.screens = w,
             Choice::HideNotices => s.hide.notices ^= true,

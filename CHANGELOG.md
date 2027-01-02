@@ -3,6 +3,12 @@
 Versions follow [Semantic Versioning](https://semver.org). While Smoothly is below 1.0, a minor version adds features and
 a patch version fixes or refines what is there. The section of a version is also the text of its release.
 
+## [Unreleased]
+
+### Added
+
+- Choose the monitor for the pinned lyrics in *Settings → Music*.
+
 ## [0.8.0] - 2027-01-01
 
 ### Added

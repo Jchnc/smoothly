@@ -1194,9 +1194,16 @@ impl App {
         let has = |x: &Screen| self.m.settings.islands(&x.m.key, x.m.primary).contains(&Island::Pill) && !self.m.rest.screens.contains(&x.m.id);
         self.visible && self.screens.iter().any(|x| !x.gone() && !x.tucked() && has(x))
     }
-    /// The screen that shows the line that is sung on a strip: the main one, or else one that has the island of the music.
+    /// The screen that shows the line that is sung on a strip: the one that was chosen, the main one, or else one that has the island of the music.
     fn stage_of_verse(&self) -> Option<isize> {
-        if !self.visible || self.game || !crate::modules::verse::wanted(&self.m) {
+        if !self.visible || !crate::modules::verse::wanted(&self.m) {
+            return None;
+        }
+        // One that was chosen has it even beside a game, but not in front of something in full screen.
+        if let Some(s) = self.screens.iter().find(|s| s.m.key == self.m.settings.lyrics.screen) {
+            return (!s.gone()).then_some(s.m.id);
+        }
+        if self.game {
             return None;
         }
         let free = || self.screens.iter().filter(|s| !s.gone());

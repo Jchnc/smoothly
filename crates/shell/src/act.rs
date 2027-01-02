@@ -142,6 +142,8 @@ pub enum Choice {
     LyricsPinned,
     LyricsNext(bool),
     LyricsPlace(Perch),
+    /// Not there: wherever the music is.
+    LyricsScreen(Option<isize>),
     HideOn,
     HideScreens(Which),
     HideNotices,

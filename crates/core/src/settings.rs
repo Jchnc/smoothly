@@ -546,12 +546,14 @@ pub struct Lyrics {
     pub next: bool,
     #[serde(deserialize_with = "lenient")]
     pub place: Perch,
+    /// The screen it is on, by what it is known by. Empty, or one that is not there: wherever the music is.
+    pub screen: String,
     /// So many seconds later than they say, or earlier.
     pub later: f32,
 }
 impl Default for Lyrics {
     fn default() -> Self {
-        Lyrics { agreed: false, panel: false, island: false, pinned: false, next: true, place: Perch::Island, later: 0.0 }
+        Lyrics { agreed: false, panel: false, island: false, pinned: false, next: true, place: Perch::Island, screen: String::new(), later: 0.0 }
     }
 }
 /// Where the strip with the lyrics is.
@@ -854,25 +856,35 @@ impl Settings {
     /// Give the screens that are there what was kept for them under another name. Each is told by what it is now, and by
     /// what Windows calls it, which older versions went by. Returns whether anything has changed.
     pub fn adopt(&mut self, there: &[(&str, &str)]) -> bool {
-        let before = self.monitors.clone();
+        let before = (self.monitors.clone(), self.lyrics.screen.clone());
         for (key, name) in there.iter().filter(|(key, name)| key != name) {
             // What is left under a name would go to whichever screen has that name next.
             if let Some(old) = self.monitors.remove(*name) {
                 self.monitors.entry(key.to_string()).or_insert(old);
             }
+            if self.lyrics.screen == *name {
+                self.lyrics.screen = key.to_string();
+            }
         }
         // One without a serial number is known by where it is plugged in, and that can be another place now.
         let model = |key: &str| key.split_once("-UID").map(|k| k.0.to_string());
         for (key, _) in there.iter().filter(|(key, name)| key != name) {
-            let Some(kind) = model(key).filter(|_| !self.monitors.contains_key(*key)) else { continue };
+            let Some(kind) = model(key) else { continue };
             let alike = |k: &str| model(k).as_ref() == Some(&kind);
+            let only = there.iter().filter(|t| alike(t.0)).count() == 1;
+            if only && alike(&self.lyrics.screen) {
+                self.lyrics.screen = key.to_string();
+            }
+            if self.monitors.contains_key(*key) {
+                continue;
+            }
             let mut lost = self.monitors.keys().filter(|k| alike(k) && !there.iter().any(|t| t.0 == k.as_str()));
             let (one, more) = (lost.next().cloned(), lost.next().is_some());
-            if let Some(old) = one.filter(|_| !more && there.iter().filter(|t| alike(t.0)).count() == 1).and_then(|k| self.monitors.remove(&k)) {
+            if let Some(old) = one.filter(|_| !more && only).and_then(|k| self.monitors.remove(&k)) {
                 self.monitors.insert(key.to_string(), old);
             }
         }
-        self.monitors != before
+        (&self.monitors, &self.lyrics.screen) != (&before.0, &before.1)
     }
     /// What the bar of a screen is made of.
     pub fn row(&self, screen: &str, primary: bool) -> Row {
@@ -958,6 +970,20 @@ mod tests {
         assert_eq!((s.islands("SMALL-1", false), s.islands("BIG-1", true)), (small, s.bar.islands.clone()));
         assert!(!s.monitors.contains_key("D1") && !s.monitors.contains_key("D2"));
         assert!(!s.adopt(&[("D1", "D1")]), "Windows does not say which one it is");
+    }
+    #[test]
+    fn the_lyrics_stay_on_the_screen_that_was_chosen_for_them() {
+        let on = |screen: &str, there: &[(&str, &str)]| {
+            let mut s = Settings::default();
+            s.lyrics.screen = screen.into();
+            let changed = s.adopt(there);
+            (s.lyrics.screen, changed)
+        };
+        assert_eq!(on("X-UID1", &[("X-UID2", "D1"), ("Y-0a", "D2")]), ("X-UID2".into(), true), "on another socket");
+        assert_eq!(on("D2", &[("Y-0a", "D2")]), ("Y-0a".into(), true), "chosen before it was known");
+        for (screen, there) in [("", [("X-UID2", "D1"), ("Y-0a", "D2")]), ("Y-0a", [("Y-0b", "D1"), ("Y-0c", "D2")]), ("X-UID1", [("X-UID2", "D1"), ("X-UID3", "D2")])] {
+            assert_eq!(on(screen, &there), (screen.into(), false));
+        }
     }
     #[test]
     fn a_screen_without_a_number_may_be_plugged_in_elsewhere() {

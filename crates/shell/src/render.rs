@@ -172,6 +172,8 @@ pub fn run(args: &[String]) -> Result<()> {
     (m.settings.rest.on, m.settings.hide.on, m.settings.windows.on) = (false, false, false);
     m.options.field.set("vol");
     s.shot(dir, "settings-found", &m, None, nothing)?;
+    m.options.field.set(crate::lang::t("letra fija", "pinned lyrics"));
+    s.shot(dir, "settings-found-lyrics", &m, None, nothing)?;
     m.options.field.set("");
     m.panel = Some(Panel::Performance);
     let usual = std::mem::replace(&mut m.settings.bar.stats, Stat::ALL.to_vec());
